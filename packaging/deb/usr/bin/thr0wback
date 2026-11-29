@@ -157,6 +157,7 @@ case "${1:-}" in
       COUNT=$(le32 $((HDR+80))); ESZ=$(le32 $((HDR+84)))
       [ "$ESZ" -ge 128 ] 2>/dev/null || ESZ=128
       echo "  GPT: ${SEC}-byte sectors, $(( (LASTU - FIRSTU + 1) * SEC / 1048576 )) MB usable"
+      echo "  exact: sector=$SEC firstUsableLBA=$FIRSTU lastUsableLBA=$LASTU entryLBA=$(le32 $((HDR+72))) entryCount=$COUNT entrySize=$ESZ"
       MAXLAST=0; I=0
       while [ "$I" -lt "$COUNT" ] && [ "$I" -lt 8 ]; do
         B=$((ENT + I * ESZ))
@@ -177,7 +178,8 @@ case "${1:-}" in
         [ "$L" -le "$MAXLAST" ] || MAXLAST=$L
         T4="${BYTES[B]}${BYTES[B+1]}${BYTES[B+2]}${BYTES[B+3]}"
         case "$T4" in 00534648) TN="HFS" ;; 00464d45) TN="EMF" ;; *) TN="type $T4" ;; esac
-        printf '  #%d %-10s %6d MB  %s\n' "$I" "${NAME:-(no name)}" "$(( (L - F + 1) * SEC / 1048576 ))" "$TN"
+        printf '  #%d %-10s %6d MB  %s  (exact: firstLBA=%d lastLBA=%d entryOffset=%d)\n' \
+          "$I" "${NAME:-(no name)}" "$(( (L - F + 1) * SEC / 1048576 ))" "$TN" "$F" "$L" "$B"
       done
       echo "  free after the last slice: $(( (LASTU - MAXLAST) * SEC / 1048576 )) MB"
     fi
