@@ -254,6 +254,40 @@ bypass — and remain fine to use, as they have been throughout this project.
 - A spare iPhone 4 to rehearse on, if at all possible.
 - A written, reviewed list of exact commands for the 4.1 layout.
 
+## Partitioning: first real poking, from a booted SSH Ramdisk (2026-11-29)
+
+With a kernel actually booted (the SSH Ramdisk milestone) and a real root shell
+in hand, started looking at the real disk directly instead of just reasoning
+about it.
+
+- **Legacy iOS Kit does not have a ready-made dual-boot action.** Its code
+  mentions `TwistedMind2` (the 4tify partitioning tool) in one `case` branch,
+  but nothing in the actual menu ever sets that mode — it's dead code, not a
+  real feature. No `dualboot` menu option exists anywhere in `restore.sh`
+  either. So this tool gets us a working shell, nothing more, for this part.
+- **`fdisk /dev/rdisk0`, run live from the ramdisk, shows exactly what Test 4
+  already found from the normal OS**: a single `id EE` entry covering the
+  whole disk — the GPT protective MBR, not the real table. Consistent, but
+  `fdisk` itself can't read or edit a GPT.
+- **No GPT-aware tool is built into this ramdisk** (`gpt`, `gptv` — neither
+  exists). Also missing: `od`, `head`. It really is a minimal busybox-style
+  shell; raw-byte reads need to be done by chaining plain `dd` with exact
+  byte counts instead of nicer formatting tools.
+- **Read the GPT header by hand anyway, and it checks out.** `dd
+  if=/dev/rdisk0 bs=8192 skip=1 count=1 | dd bs=8 count=1` (8192-byte
+  sectors, so LBA 1 is byte offset 8192) printed `EFI PART` — the real GPT
+  signature, read live off the actual NAND, independent confirmation that
+  Test 5's picture of the disk is accurate and the ramdisk sees the same
+  real disk the normal OS does.
+
+Next: the partition entries themselves (LBA 2 onward) would need the same
+kind of manual `dd` reads to get byte-exact starting LBAs and sizes before
+touching anything — Test 5's numbers are rounded MB figures, fine for
+planning, not for writing. Still completely unanswered: how to safely shrink
+the EMF-typed Data volume on this iOS era, and what exactly overwriting the
+GPT from inside this same ramdisk would need (closest precedent is still
+nyansatan's SSH-ramdisk-plus-`dd`-the-new-table recipe, written for iOS 5/6).
+
 ## Open questions
 
 - ~~Slice names, sizes and free space.~~ Answered (Test 5): fully allocated, 12224 MB
