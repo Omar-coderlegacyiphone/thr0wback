@@ -288,6 +288,33 @@ the EMF-typed Data volume on this iOS era, and what exactly overwriting the
 GPT from inside this same ramdisk would need (closest precedent is still
 nyansatan's SSH-ramdisk-plus-`dd`-the-new-table recipe, written for iOS 5/6).
 
+**Got the exact numbers (`thr0wback disk`, 0.1.11, run on the normal booted
+OS — easier than fighting the ramdisk's missing tools).** Sector size 8192
+bytes throughout.
+
+| # | name        | type | firstLBA | lastLBA | entry offset |
+|---|-------------|------|----------|---------|--------------|
+| 1 | System      | HFS  | 4        | 195075  | 16384 |
+| 2 | Data        | EMF  | 195076   | 1964650 | 16512 |
+| 3 | Apple HFS+  | HFS  | 1964651  | 1965675 | 16640 |
+| 4 | Apple HFS+  | HFS  | 1965676  | 1965740 | 16768 |
+
+Header: firstUsableLBA=4, lastUsableLBA=1965740, entries start at LBA 2,
+128-entry table (only 4 used, so room to add more — the table itself isn't
+the constraint, the fully-allocated LBA range is). `lastUsableLBA` equals
+slot 4's own `lastLBA` exactly: confirmed, byte for byte, zero free space
+anywhere on the disk. `/private/var` (the live HFS volume inside the Data
+partition) separately reports 12191 MB free inside itself (`thr0wback
+info`/`disk`'s own df line) — that's the only place new space can come
+from, by shrinking that filesystem first and only then shrinking Data's GPT
+entry to match.
+
+**What's still missing before any real plan, not just numbers:** whether
+`hfs_resize` (or any HFS-shrinking tool) exists anywhere reachable from this
+phone — not found in the SSH Ramdisk so far, not checked yet on the normal
+OS. Without it, there's no way to actually free the LBA range these numbers
+say is available only inside the filesystem.
+
 ## Open questions
 
 - ~~Slice names, sizes and free space.~~ Answered (Test 5): fully allocated, 12224 MB
