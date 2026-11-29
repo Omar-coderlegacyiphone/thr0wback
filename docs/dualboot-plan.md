@@ -340,6 +340,41 @@ partition table to hold more entries" step — our own GPT already has
 `entryCount=128` with only 4 used (read directly, see table above), so table
 capacity was never our constraint.
 
+## `hfs_resize` found, built, and a real open risk flagged before using it
+
+Owner found the actual link on nyansatan's page: `hfs_resize` is
+[danzatt/hfs_resize](https://github.com/danzatt/hfs_resize) — read the whole
+thing, it's ~70 lines. It is not a filesystem-shrinking implementation at
+all: it just calls one kernel `fsctl()` (`RESIZE_PARTITION`, ioctl code
+`0x80086802`) that the HFS kext already provides, per the README "based on
+reverse engineering of `com.apple.MobileSoftwareUpdate.CleanupPreparePathService`"
+— Apple's own OTA-update cleanup path.
+
+**Real, unconfirmed risk: OTA software updates are an iOS 5+ feature.** If
+this fsctl was added to the kernel specifically to support OTA, iOS 4.1's
+HFS kext may simply not implement it at all. Searched the already-decrypted
+iOS 4.0 kernel (`work/iPhone3,1_8A293/dec/kernel.macho`) for related strings
+— no hits, but that's inconclusive (compiled-in ioctl constants and static
+function names don't reliably show up as kernel strings either way), not a
+real answer.
+
+Built it anyway (same toolchain as the app and `kloader`): one missing SDK
+header (`sys/disk.h` isn't in any public iPhoneOS SDK 9.3 through 16.5,
+confirmed by checking all of them — wrote a 6-line local compat header with
+just the one stable, decades-old ioctl constant it needs, not sourced from
+Apple's SDK). Same `crt1.3.1.o`-missing / iOS 7.0 fallback as before,
+patched the same way (binary's `LC_VERSION_MIN_IPHONEOS` forced back to 4.0,
+re-signed). Gzip, not the Theos default lzma. Shipped as `hfs_resize`
+0.0.1 in the Cydia repo.
+
+**Not yet run.** Given the real chance this fsctl doesn't exist on this
+kernel at all, the fsctl call itself is expected to just fail cleanly
+(ENOTTY-style) if unsupported — ioctls are designed to do that, not
+corrupt anything. Plan: test first with the *same* size `/private/var`
+already reports (a no-op in effect) before ever asking for a real shrink, to
+learn whether iOS 4.1 understands this call at all with the lowest-stakes
+possible call.
+
 ## Open questions
 
 - ~~Slice names, sizes and free space.~~ Answered (Test 5): fully allocated, 12224 MB
