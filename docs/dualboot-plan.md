@@ -313,7 +313,32 @@ entry to match.
 `hfs_resize` (or any HFS-shrinking tool) exists anywhere reachable from this
 phone — not found in the SSH Ramdisk so far, not checked yet on the normal
 OS. Without it, there's no way to actually free the LBA range these numbers
-say is available only inside the filesystem.
+say is available only inside the filesystem. Not on the phone (`which
+hfs_resize` on the normal OS: nothing); not bundled in Legacy iOS Kit either
+(it ships a different, computer-side `hfsplus` tool for building/growing
+ramdisk *image files*, not for resizing a live on-NAND volume). Not found via
+search either — "danzatt" turns up nothing. The tool is named with a link on
+nyansatan's own Partitioning page; the owner has that page open but the link
+text didn't survive copy-paste, so the actual source is still unconfirmed.
+
+**Read nyansatan's "Partitioning" page directly (owner pasted it in full) —
+confirms the whole page is LwVM-only, same mismatch as Addition 3, just in
+the core guide this time.** Its own words: "Since 5.0 iOS has two partition
+tables: LwVM... 'Fake' GPT... We'll work with exactly this table." The
+walkthrough's `gptfdisk /dev/rdisk0s1` target is that *published* fake GPT,
+not a real disk — and the specific attribute-flag rituals (`0003000000000000`
+etc.) are LwVM's own conventions, synced back to the real disk by the LwVM
+kext. None of that exists on our 4.1 host; we'd edit `/dev/rdisk0` (the real
+table) directly, with no translation layer and unknown-whether-the-same
+attribute semantics.
+
+What still transfers from the page regardless of LwVM: the general shape of
+the job (shrink the HFS volume first with `hfs_resize`, leave 400-500 MB
+headroom in the original Data volume, convert the freed space into new GPT
+entries sized in blocks). What doesn't need porting at all: the "resize the
+partition table to hold more entries" step — our own GPT already has
+`entryCount=128` with only 4 used (read directly, see table above), so table
+capacity was never our constraint.
 
 ## Open questions
 
