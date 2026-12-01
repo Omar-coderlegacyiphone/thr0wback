@@ -600,6 +600,42 @@ Not yet confirmed on-device.
 **Next, if we want to actually shrink Data**: a real test with a smaller
 target size, well above current usage, before ever touching the GPT itself.
 
+## Real (non-no-op) resize confirmed working, both directions
+
+Built `resize` (on-device, no arguments): shrinks `/private/var` by exactly
+2 GiB, verifies, then automatically resizes back up to its original size —
+a round-trip so both directions get proven before ever committing to a
+permanent change. Refuses to run at all if the shrink target would land at
+or below currently-used space.
+
+**Confirmed on-device, byte-exact:**
+- Original: 14,156,592 KB (14,496,350,208 bytes)
+- After shrink: 12,059,440 KB = 12,348,866,560 bytes = original − exactly
+  2 GiB (2,147,483,648 bytes). Not approximate — exact.
+- After restore: 14,156,592 KB — exactly the original, byte for byte.
+- Both `fsctl` calls returned `ret=0`.
+
+This closes out the last open question from when `hfs_resize` was first
+built: the resize mechanism isn't just present on iOS 4.1 (confirmed
+earlier via the no-op test) — it actually works correctly in both
+directions with a real size change, and is reversible. Nothing about this
+device's `/private/var` is in an unusual state right now; the round-trip
+left it exactly as it started.
+
+**Real remaining path to actually trying iOS 3** (none of this done yet):
+1. A real, *permanent* shrink of Data (this was a round-trip test, not a
+   commitment — still need to decide final size and actually leave it
+   shrunk).
+2. Rewrite the GPT directly (`/dev/rdisk0`, no LwVM layer): shrink Data's
+   partition entry to match, add 2 new partitions in the freed space.
+3. Format those new partitions.
+4. Obtain the actual iOS 3.1.3 IPSW (iPhone2,1) and extract its userland
+   onto the new partition — not started at all.
+5. The real unknown, bigger than everything above: get iOS 4.0's kernel,
+   after kexec, to hand root off to that iOS 3 partition instead of its
+   own — and find out whether iOS 3's userland binaries run against an
+   iOS 4 kernel's ABI at all. Completely untested.
+
 ## Sources
 
 - https://github.com/Zurac-Apps/4tify
