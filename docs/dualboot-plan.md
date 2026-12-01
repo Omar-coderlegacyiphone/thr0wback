@@ -542,6 +542,64 @@ explicit `--cacert`.
 Once `curl` (or any reliable fetcher) is confirmed present, the decrypt half
 above is ready to wire in as-is — that part doesn't need re-proving.
 
+## Found the real cause of every from-source binary crashing, and confirmed `hfs_resize` actually works
+
+`hfs_resize` kept crashing on-device ("Bus error", then "Illegal instruction"
+on a trivial do-nothing test binary) with zero output — not even the first
+`printf`. Checked the device's own crash logs first (`ReportCrash` itself was
+crash-looping, `bug_type 109`, not useful). Added raw `write()` checkpoints
+bypassing stdio entirely, plus a `SA_SIGINFO` handler reading `ucontext_t`
+for the faulting pc/lr/far/fsr directly — still nothing printed, meaning the
+crash was before `main()` even started, during process load itself.
+
+Root cause: `ld` couldn't find `crt1.3.1.o` (the pre-iOS-6 C runtime startup
+object — the same gap noted earlier re: the "changing to target iOS 7.0"
+warning) and silently substituted a newer one. That substitution doesn't
+just change a version number — it makes `ld` emit **`LC_MAIN`** as the
+entry-point convention instead of the older **`LC_UNIXTHREAD`**. Confirmed
+via comparison with `kloader` (proven to run on this exact device via kexec)
+read directly from its load commands: `kloader` uses `LC_UNIXTHREAD`.
+iOS 4.1's 2010-era dyld almost certainly predates `LC_MAIN` entirely, so it
+had no idea where to actually start executing our binary — explaining a
+crash before any of our own code runs, independent of what that code does.
+
+This meant the version-min-patch-and-resign workaround used all session
+(binary-patching `LC_VERSION_MIN_IPHONEOS` after the fact, re-signing with
+`ldid -S`) was only ever fixing a cosmetic symptom, never the real defect.
+
+Fix: a genuine `crt1.3.1.o` was already present in this sandbox, bundled
+with the Theos SDK collection's `iPhoneOS9.3.sdk` (apparently the last SDK
+version to still ship it) — not a separate download, the same SDK source
+already in use. Copied into the SDK actually being linked against. Result:
+the "file not found" warning is gone, and Theos's own build now emits
+`LC_UNIXTHREAD` with a correct, unpatched `version 4.0` directly — no
+post-processing needed for any future from-source build.
+
+**Confirmed on-device**: with the fix in place, `hello_sanity` (the
+do-nothing test binary) ran clean start to finish — `[p1]` through `[p5]`,
+no crash. `hfs_resize` then ran its entire real logic for the first time:
+opened `/dev/rdisk0s1`, read blocksize (8192, matching our own GPT read),
+and called the actual `RESIZE_PARTITION` fsctl on `/private/var` with the
+volume's own current size (a no-op by construction) — **`fsctl returned,
+ret=0`**. Success, not just "didn't crash."
+
+This resolves the open risk flagged when `hfs_resize` was first built: the
+`RESIZE_PARTITION` fsctl was reverse-engineered from an OTA-cleanup path
+that's nominally an iOS 5+ feature, so it was genuinely unknown whether
+iOS 4.1's kernel implements it at all. It does. Nothing on the volume
+actually changed (same size in, same size out), but the mechanism itself
+is now confirmed real on this exact device and iOS version, not just
+theoretically plausible.
+
+Also rebuilt `Thr0wback.app` (1.7) against the fixed SDK, since the same
+`LC_MAIN`/`LC_UNIXTHREAD` defect could plausibly have been the real cause
+of its black-screen launch all along, separate from (in addition to) the
+pre-2011 CSS/JS incompatibilities already fixed in `setup.html` for 1.6.
+Not yet confirmed on-device.
+
+**Next, if we want to actually shrink Data**: a real test with a smaller
+target size, well above current usage, before ever touching the GPT itself.
+
 ## Sources
 
 - https://github.com/Zurac-Apps/4tify
