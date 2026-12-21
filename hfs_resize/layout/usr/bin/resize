@@ -1,0 +1,31 @@
+#!/bin/sh
+# Shrinks /private/var by 2 GiB, verifies, then automatically resizes back
+# up to its original size -- a round-trip test so a real (non-no-op)
+# resize is validated in both directions before ever committing to a
+# permanent partition change.
+MP=/private/var
+SHRINK_BY=$((2*1024*1024*1024))   # 2 GiB
+
+ORIG_KB=$(df -k "$MP" | awk 'END{print $2}')
+USED_KB=$(df -k "$MP" | awk 'END{print $3}')
+ORIG_BYTES=$((ORIG_KB * 1024))
+USED_BYTES=$((USED_KB * 1024))
+SMALLER=$((ORIG_BYTES - SHRINK_BY))
+
+if [ "$SMALLER" -le "$USED_BYTES" ]; then
+	echo "[-] Refusing: target ($SMALLER bytes) is not comfortably above used space ($USED_BYTES bytes)."
+	exit 1
+fi
+
+echo "Original size of $MP: $ORIG_BYTES bytes (used: $USED_BYTES bytes)"
+echo "Step 1/2: shrinking to $SMALLER bytes (-2 GiB)"
+hfs_resize "$MP" "$SMALLER"
+echo "--- size after shrink ---"
+df -k "$MP"
+
+echo "Step 2/2: resizing back to original $ORIG_BYTES bytes"
+hfs_resize "$MP" "$ORIG_BYTES"
+echo "--- size after restore ---"
+df -k "$MP"
+
+echo "Round-trip test complete."

@@ -1,0 +1,53 @@
+#!/bin/sh
+# Downloads the iOS 3.1.3 (iPhone2,1, build 7E18) IPSW, extracts just the
+# RootFS image, and decrypts it with the published key. Everything happens
+# in a scratch directory; nothing here touches the live system until a
+# later, separate step actually writes it to a partition.
+#
+# This device's own curl can't complete a TLS handshake with Apple's CDN
+# anymore (too old to speak a modern-enough TLS version) -- that's a real,
+# unfixable-by-retrying incompatibility, not a flaky network. So: pass just
+# <host>[:port] of a plain-HTTP server on another device on the same local
+# network already serving the .ipsw under its original filename, e.g.
+#   prep_ios3 192.168.1.23:8080
+# A full http://... URL also works, if the filename on that server differs.
+# Pass "skip" instead if the .ipsw was already placed directly into the
+# work directory below (e.g. pushed over USB/cable rather than WiFi) --
+# this skips curl entirely and uses the file that's already there.
+# Omit the argument to try Apple directly (kept only in case this device's
+# TLS situation ever changes).
+set -e
+APPLE_URL="https://secure-appldnld.apple.com/iPhone/061-7472.20100202.8tugj/iPhone2,1_3.1.3_7E18_Restore.ipsw"
+FILENAME="iPhone2,1_3.1.3_7E18_Restore.ipsw"
+WORK=/private/var/tmp/ios3prep
+RAW_DMG="018-6483-022.dmg"
+KEY="9b3fd35bad7d5307d85ce4b38b8e56bd680ef5a72a8f3b615f8d4f16c14bdcf3c3b24c6c"
+
+mkdir -p "$WORK"
+cd "$WORK"
+
+if [ "$1" = "skip" ]; then
+	if [ ! -f ipsw.ipsw ]; then
+		echo "[-] 'skip' given but $WORK/ipsw.ipsw doesn't exist -- push it first."
+		exit 1
+	fi
+	echo "[1/3] skipping download, using existing $WORK/ipsw.ipsw"
+else
+	case "$1" in
+		http://*|https://*) URL="$1" ;;
+		"") URL="$APPLE_URL" ;;
+		*) URL="http://$1/$FILENAME" ;;
+	esac
+	echo "[1/3] downloading IPSW from $URL ..."
+	rm -f ipsw.ipsw
+	curl -L -o ipsw.ipsw "$URL"
+fi
+
+echo "[2/3] extracting $RAW_DMG..."
+unzip -o ipsw.ipsw "$RAW_DMG"
+
+echo "[3/3] decrypting..."
+decrypt_rootfs "$RAW_DMG" decrypted.dmg "$KEY"
+
+echo "Done. Decrypted image at $WORK/decrypted.dmg"
+ls -la "$WORK"

@@ -1,0 +1,8 @@
+firmware/
+work/
+.theos/
+packages/
+theos
+*.deb
+*.ipsw
+*.dmg

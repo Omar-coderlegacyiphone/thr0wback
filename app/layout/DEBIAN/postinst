@@ -1,0 +1,7 @@
+#!/bin/sh
+# The app's helper runs ios3_boot as root (only go, web, map and prep) and the old tool's info, disk and log, so the app needs no su.
+chown 0:0 /Applications/Thr0wback.app/thr0wback-run 2>/dev/null || true
+chmod 4755 /Applications/Thr0wback.app/thr0wback-run 2>/dev/null || true
+# Respring so the new app icon shows up without a manual reboot.
+killall -9 SpringBoard >/dev/null 2>&1 || true
+exit 0

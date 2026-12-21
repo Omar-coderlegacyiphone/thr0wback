@@ -1,0 +1,13 @@
+#!/bin/sh
+# Resize a mounted volume to its own current size: a safe no-op, to test
+# whether this device's kernel supports the resize ioctl at all.
+MP="$1"
+if [ -z "$MP" ]; then
+	echo "usage: hfs_resize_selftest <mount_point>"
+	exit 1
+fi
+KB=$(df -k "$MP" | awk 'END{print $2}')
+BYTES=$((KB * 1024))
+echo "Current size of $MP: $KB KB ($BYTES bytes)"
+echo "Running: hfs_resize $MP $BYTES"
+exec hfs_resize "$MP" "$BYTES"

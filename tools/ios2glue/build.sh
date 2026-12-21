@@ -1,0 +1,29 @@
+#!/bin/sh
+# (0.1.93) the helpers for iOS 2: armv6, the old file format iOS 2's dyld reads (no compressed binding info: built
+# for iOS 3.0, the last before it), with ios2glue's start and lazy binder in place of crt1.o and dylib1.o.
+# -ffixed-r9 (0.1.95): iOS 2 keeps each thread's pointer in r9 (iOS 3 moved it), so our code must never touch r9.
+# -DIOS2: the SpringBoard helper tells iOS 2 it's on an iPhone 3G (N82AP, iPhone1,2), the phone iOS 2.2.1 is for.
+set -e
+cd "$(dirname "$0")/.."
+T=/home/ubuntu/theos/toolchain/linux/iphone/bin
+SDK=/home/ubuntu/theos/sdks/iPhoneOS16.5.sdk
+O=.theos/obj/ios2
+mkdir -p $O
+CF="-target armv6-apple-ios3.0 -ffixed-r9 -isysroot $SDK -D_FORTIFY_SOURCE=0 -fno-stack-protector -O2 -DIOS2=1 -Wno-deprecated-declarations -Werror=unguarded-availability"
+$T/clang -target armv6-apple-ios3.0 -c ios2glue/dylib6.s -o $O/dylib6.o
+$T/clang -target armv6-apple-ios3.0 -c ios2glue/crt6.s -o $O/crt6.o
+$T/clang $CF -c pid1shim.c -o $O/pid1shim.o
+$T/clang $CF -c pidtest.c -o $O/pidtest.o
+$T/clang $CF -c sbhelper.c -o $O/sbhelper.o
+L="$T/ld -arch armv6 -ios_version_min 3.0 -syslibroot $SDK"
+$L -dylib -install_name /usr/lib/thr0wback-pid1.dylib -o $O/pid1.dylib $O/pid1shim.o $O/dylib6.o -lSystem 2>&1 | grep -v 'is deprecated' || true
+$L -dylib -install_name /usr/lib/thr0wback-sb.dylib -o $O/sb.dylib $O/sbhelper.o $O/dylib6.o -lSystem -lobjc -framework IOKit -framework CoreFoundation 2>&1 | grep -v 'is deprecated' || true
+$L -execute -e start -o $O/pidtest $O/crt6.o $O/pidtest.o -lSystem 2>&1 | grep -v 'is deprecated' || true
+for f in pid1.dylib sb.dylib pidtest; do $T/ldid -S $O/$f; done
+ls -l $O/pid1.dylib $O/sb.dylib $O/pidtest
+# (0.1.95) no r9 anywhere in them (it's iOS 2's thread pointer)
+for f in pid1.dylib sb.dylib pidtest; do
+	n=$($T/otool -tv $O/$f | tail -n +2 | grep -E '[[:space:],{]r9\b|\bsb\b' | grep -cvE 'mov[[:space:]]+r[0-9]+, r9$' || true) # (only reading it, pidtest r9: fine)
+	[ "$n" = 0 ] || { echo "$f uses r9 ($n times)"; exit 1; }
+done
+echo "no r9: ok"

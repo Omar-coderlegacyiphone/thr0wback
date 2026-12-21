@@ -1,0 +1,9 @@
+Package: com.thr0wback.servefile
+Name: Serve file
+Depends: 
+Version: 0.0.1
+Architecture: iphoneos-arm
+Description: Serves one local file over plain HTTP to one connection, then exits. For pulling a file off-device over local WiFi.
+Maintainer: User
+Author: User
+Section: System

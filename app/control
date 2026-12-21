@@ -1,0 +1,10 @@
+Package: com.throwback.app
+Name: Thr0wback Beta
+Version: 2.38
+Architecture: iphoneos-arm
+Description: All in one: makes iOS 3's space, installs iOS 3 (from Apple), then slide to start it. Extras: the screen map, get iOS 3 ready, iOS 3's space, and Delete iOS 3. Tools: send the report, phone info, disk and test log. Includes the iOS 3 tools (ios3_boot, ios3_disk, RootFS decrypt).
+Maintainer: User
+Author: User
+Section: Applications
+Depends: firmware (>= 4.0)
+Replaces: com.thr0wback.decryptrootfs (<< 0.1.80)

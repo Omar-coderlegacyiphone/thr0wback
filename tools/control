@@ -1,0 +1,9 @@
+Package: com.thr0wback.decryptrootfs
+Name: RootFS decrypt
+Depends: 
+Version: 0.1.7
+Architecture: iphoneos-arm
+Description: Decrypts an Apple encrcdsa v2 RootFS disk image on-device, given the published AES+HMAC key.
+Maintainer: User
+Author: User
+Section: System
