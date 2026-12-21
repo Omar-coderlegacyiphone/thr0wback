@@ -2307,6 +2307,36 @@ static int mbx_n;
 static char mbx_names[320];
 static size_t mbx_l;
 static long mbx_nop(void) { return 0; }
+/* (0.1.121) iOS 2's mach_task_self() is the translator's port, not a task: the kernel says no to task_name_for_pid,
+ * task_for_pid and pid_for_task with it (SpringBoard: "Unable to obtain task name port", over and over, its phone app
+ * started again and again, 13000 calls a second). Given the real task port instead */
+static int tp_on, tp_n, tp_calls, tp_fixed;
+static mach_port_t real_task(void);
+typedef int (*tp_fn)(mach_port_t, int, mach_port_t *);
+static int t_task_name_for_pid(mach_port_t t, int pid, mach_port_t *n) {
+	static tp_fn f;
+	mach_port_t r;
+	if (!f) f = (tp_fn)dlsym(RTLD_DEFAULT, "task_name_for_pid");
+	tp_calls++;
+	if (t == mach_task_self() && (r = real_task())) t = r, tp_fixed++;
+	return f ? f(t, pid, n) : 5;
+}
+static int t_task_for_pid(mach_port_t t, int pid, mach_port_t *n) {
+	static tp_fn f;
+	mach_port_t r;
+	if (!f) f = (tp_fn)dlsym(RTLD_DEFAULT, "task_for_pid");
+	tp_calls++;
+	if (t == mach_task_self() && (r = real_task())) t = r, tp_fixed++;
+	return f ? f(t, pid, n) : 5;
+}
+static int t_pid_for_task(mach_port_t t, int *pid) {
+	static int (*f)(mach_port_t, int *);
+	mach_port_t r;
+	if (!f) f = (int (*)(mach_port_t, int *))dlsym(RTLD_DEFAULT, "pid_for_task");
+	tp_calls++;
+	if (t == mach_task_self() && (r = real_task())) t = r, tp_fixed++;
+	return f ? f(t, pid) : 5;
+}
 #endif
 
 /* in one library (or the program), its pointers to the functions in rb that are on made to point here (the
@@ -2346,7 +2376,8 @@ static void rebind_image(const struct mach_header *h, intptr_t slide) {
 				uint32_t si = ind[sc->reserved1 + k], sx;
 				if ((si & (INDIRECT_SYMBOL_LOCAL | INDIRECT_SYMBOL_ABS)) || si >= st->nsyms) continue;
 				if ((sx = sym[si].n_un.n_strx) >= st->strsize || st->strsize - sx < 7 || str[sx] != '_' ||
-				    (str[sx + 1] != 'm' && str[sx + 1] != 's' && str[sx + 1] != 'u' && str[sx + 1] != 'o' && str[sx + 1] != 'I'))
+				    (str[sx + 1] != 'm' && str[sx + 1] != 's' && str[sx + 1] != 'u' && str[sx + 1] != 'o' && str[sx + 1] != 'I' &&
+				     str[sx + 1] != 't' && str[sx + 1] != 'p'))
 					continue;
 				for (r = 0; r < NRB; r++) /* the whole name, NUL too, inside the string table */
 					if (rb[r].on && st->strsize - sx >= rb[r].len && !memcmp(str + sx, rb[r].name, rb[r].len) &&
@@ -2358,6 +2389,13 @@ static void rebind_image(const struct mach_header *h, intptr_t slide) {
 						set_ptr(p + k, rb[r].to);
 					}
 #if IOS2
+				if (tp_on) { /* (0.1.121) */
+					void *w = NULL;
+					if (st->strsize - sx >= 19 && !memcmp(str + sx, "_task_name_for_pid", 19)) w = (void *)t_task_name_for_pid;
+					else if (st->strsize - sx >= 14 && !memcmp(str + sx, "_task_for_pid", 14)) w = (void *)t_task_for_pid;
+					else if (st->strsize - sx >= 14 && !memcmp(str + sx, "_pid_for_task", 14)) w = (void *)t_pid_for_task;
+					if (w && p[k] != w) tp_n++, set_ptr(p + k, w);
+				}
 				if (mbx_on && st->strsize - sx > 7 && !memcmp(str + sx, "_mbx2D", 6)) {
 					if (p[k] != (void *)mbx_nop) {
 						const char *q = str + sx + 1;
@@ -5569,6 +5607,9 @@ static void cpu_meter(double now) {
 			if (n >= (int)sizeof l) break;
 		}
 		note(2, "screen: what changed most: %s (of %u changes) (0.1.75)", l[0] ? l : "nothing", dirty_n);
+#if IOS2
+		note(2, "task ports for other programs: %d calls, %d given the real task port (0.1.121)", tp_calls, tp_fixed);
+#endif
 	}
 	t0 = now, c0 = c, s0 = sw;
 }
@@ -6007,6 +6048,7 @@ static void sb_rebind(void) {
 	for (i = RB_IOKIT; i < NRB; i++) rb[i].on = 1;
 #if IOS2
 	mbx_on = 1; /* (0.1.116) */
+	tp_on = 1;  /* (0.1.121) */
 #endif
 	rebind_on();
 #if IOS2
@@ -6016,6 +6058,7 @@ static void sb_rebind(void) {
 	note(0, "MBX2D: QuartzCore told not to use it (CA_ENABLE_MBX2D=0) (0.1.117)");
 	note(0, "screen: iOS 2 can't draw it: the helper draws SpringBoard's windows itself, even with QuartzCore's screen open (0.1.118)");
 	note(0, "screen: iOS 2: swaps 4 a second, not first (0.1.120)");
+	note(0, "task ports for other programs (task_name_for_pid, task_for_pid, pid_for_task): given the real one: %d pointers (0.1.121)", tp_n);
 #endif
 	for (k = 0; k < 2; k++, l = 0) {
 		for (i = k ? RB_IOKIT : 0; i < (k ? NRB : 2); i++) {
