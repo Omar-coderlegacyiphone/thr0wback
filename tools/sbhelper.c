@@ -1956,7 +1956,13 @@ static void k_rep(mach_msg_header_t *dst, uint32_t rs, mach_msg_return_t r, cons
 		if (!res && cx && sz >= 40) remember(g32(b + 28), c, k->a);
 		if (res) note(0, "open %s type %u: error %x", c, k->a, (unsigned)res);
 		else note(0, "open %s type %u: ok", c, k->a);
+#if IOS2
+		/* (0.1.118) iOS 2's QuartzCore opens the screen too, but has nothing to draw with (no MBX, no SGX driver for it):
+		 * the helper draws it all the same */
+		g = part_kind(c);
+#else
 		if ((g = part_kind(c)) == 3 && !res && !scr_self) fb_open = 1; /* (0.1.32: then the helper doesn't draw it) */
+#endif
 		if (g && *gpu_left(g) > 0) { /* the graphics chip (0.1.29), the picture memory, the screen (0.1.32): what it was opened with */
 			(*gpu_left(g))--;
 			note(2, "gpu open %s type %u (%d): %s; properties: %s", c, k->a, k->id, res ? "error" : "ok",
@@ -5996,6 +6002,7 @@ static void sb_rebind(void) {
 	/* (0.1.117) QuartzCore's own MBX drawing crashed on the empty surfaces: tell it not to use MBX2D */
 	setenv("CA_ENABLE_MBX2D", "0", 1);
 	note(0, "MBX2D: QuartzCore told not to use it (CA_ENABLE_MBX2D=0) (0.1.117)");
+	note(0, "screen: iOS 2 can't draw it: the helper draws SpringBoard's windows itself, even with QuartzCore's screen open (0.1.118)");
 #endif
 	for (k = 0; k < 2; k++, l = 0) {
 		for (i = k ? RB_IOKIT : 0; i < (k ? NRB : 2); i++) {
