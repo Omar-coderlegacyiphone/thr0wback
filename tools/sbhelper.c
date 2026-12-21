@@ -3787,7 +3787,7 @@ static int scr_load(void) {
 			note(2, "screen: can't load %s", strrchr(libs[i], '/') + 1);
 			return 0;
 		}
-	SCRF(main_display, 0, "IOMobileFramebufferGetMainDisplay", 1);
+	SCRF(main_display, 0, "IOMobileFramebufferGetMainDisplay", 0); /* (0.1.119) not in iOS 2: only iOS 3's way needs it */
 	SCRF(default_surface, 0, "IOMobileFramebufferGetLayerDefaultSurface", 1);
 	SCRF(display_size, 0, "IOMobileFramebufferGetDisplaySize", 0);
 	SCRF(swap_begin, 0, "IOMobileFramebufferSwapBegin", 0);
@@ -4246,6 +4246,10 @@ static int scr_start(void) {
 	}
 	scr_close4();
 	note(2, "screen: then iOS 3's way (0.1.32's)");
+	if (!scr.main_display) {
+		note(2, "screen: no IOMobileFramebufferGetMainDisplay here (iOS 2): no other way (0.1.119)");
+		return 0;
+	}
 	scr_self = 1;
 	r = scr.main_display(&scr.fb);
 	scr_self = 0;
