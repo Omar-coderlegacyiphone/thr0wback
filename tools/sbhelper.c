@@ -4951,7 +4951,12 @@ static int scr_swap4(void) {
 /* (0.1.51) 0.1.50's swaps every tenth of a second kept the picture on about 1 s, then it faded to black for about
  * 0.7 s: while the helper drew the next picture (on the main thread) nothing swapped. The screen keeps a picture only
  * while it's swapped: the swaps on a thread of their own, every SW_EVERY microseconds, the drawing or not */
+#if IOS2
+#define SW_EVERY 250000 /* (0.1.120) iOS 2: each swap took long in the kernel, 120 a second kept SpringBoard at 98% (its
+                         * main thread drew a picture every 30 s, then the watchdog stopped it): 4 a second */
+#else
 #define SW_EVERY 8000 /* (0.1.52: 50 ms blinked, faster: about 120 a second, more than the screen's 60) */
+#endif
 static volatile int sw_th_on;
 static int (*sw_usleep)(unsigned);
 /* (0.1.57) the helper is in each app too now, not only SpringBoard. (0.1.58) SpringBoard alone decides who draws
@@ -5160,6 +5165,9 @@ static void *sw_loop(void *x) {
 		struct sched_param sp;
 		int r = -1;
 		memset(&sp, 0, sizeof sp);
+#if IOS2
+		setp = NULL; /* (0.1.120) not first on iOS 2: SpringBoard's main thread must get its turn */
+#endif
 		if (setp && maxp && (sp.sched_priority = maxp(SCHED_RR)) > 0) r = setp(pthread_self(), SCHED_RR, &sp);
 		if (r && setp && maxp && (sp.sched_priority = maxp(SCHED_OTHER)) > 0) r = setp(pthread_self(), SCHED_OTHER, &sp);
 		note(2, "screen: the swap thread first: %s (priority %d) (0.1.55)", r ? "no" : "yes", sp.sched_priority);
@@ -6007,6 +6015,7 @@ static void sb_rebind(void) {
 	setenv("CA_ENABLE_MBX2D", "0", 1);
 	note(0, "MBX2D: QuartzCore told not to use it (CA_ENABLE_MBX2D=0) (0.1.117)");
 	note(0, "screen: iOS 2 can't draw it: the helper draws SpringBoard's windows itself, even with QuartzCore's screen open (0.1.118)");
+	note(0, "screen: iOS 2: swaps 4 a second, not first (0.1.120)");
 #endif
 	for (k = 0; k < 2; k++, l = 0) {
 		for (i = k ? RB_IOKIT : 0; i < (k ? NRB : 2); i++) {
