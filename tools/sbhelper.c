@@ -5106,6 +5106,8 @@ static int app_active_now(void) { /* this app is the one in front */
 /* (0.1.61) the app in front says so itself, in a second file, each tick: SpringBoard checks it's alive and names it */
 static const char *scr_claim = "/private/var/log/thr0wback-app.txt";
 static int front_read_at(const char *f, int *val, long fresh);
+static int front_sw; /* (0.1.127) in an app: 1 while SpringBoard's swap thread swaps for it */
+#define CLAIM_FRESH 1500 /* ms (0.1.127: was 500: an app busy that long lost the screen for a moment, a flash) */
 /* SpringBoard only: who is in front. 0 the home or lock screen (SpringBoard draws), a pid the app in front, -1 an app
  * in front whose pid isn't known */
 static int sb_front_state(void) {
@@ -5139,7 +5141,7 @@ static int sb_front_state(void) {
 		methods_note("SBUIController", words), methods_note("SBApplicationController", words);
 		methods_note("SBApplication", words), methods_note("SBDisplayStack", words), methods_note("SpringBoard", words);
 	}
-	if (!way && front_read_at(scr_claim, &v, 500) && v > 0 && sc_kill && !sc_kill(v, 0)) return v; /* (0.1.61) */
+	if (!way && front_read_at(scr_claim, &v, CLAIM_FRESH) && v > 0 && sc_kill && !sc_kill(v, 0)) return v; /* (0.1.61) */
 	if (!app) return 0;
 	if (answers(app, "pid")) {
 		long pid = (long)oc_send(app, oc_sel("pid"));
@@ -5160,10 +5162,10 @@ static int front_ms(void) { /* (0.1.58) wall-clock ms (gettimeofday): the same f
 }
 static int ms_from(int then, int now) { return (int)((unsigned)now - (unsigned)then); } /* (0.1.126) right when it goes round too */
 static void front_write_to(const char *f, int v) {
-	char b[48];
+	char b[64];
 	int fd, n;
 	int ms = front_ms();
-	n = (int)fmt_(b, sizeof b, "%d %d\n", v, ms);
+	n = (int)fmt_(b, sizeof b, "%d %d %d\n", v, ms, !scr_is_app && sw_th_on && sw_fails < 3);
 	if ((fd = open(f, O_WRONLY | O_CREAT | O_TRUNC, 0644)) >= 0) {
 		(void)write(fd, b, (size_t)n);
 		close(fd);
@@ -5175,7 +5177,7 @@ static void front_write_to(const char *f, int v) {
 }
 static void front_write_val(int v) { front_write_to(scr_front, v); }
 static int front_read_at(const char *f, int *val, long fresh) { /* 1 and the value if it's fresh (written in the last fresh ms) */
-	char b[48], *e;
+	char b[64], *e;
 	int fd, n, ms;
 	long ago;
 	if ((fd = open(f, O_RDONLY)) < 0) return 0;
@@ -5187,6 +5189,7 @@ static int front_read_at(const char *f, int *val, long fresh) { /* 1 and the val
 	ms = (int)strtol(e, &e, 10);
 	ago = ms_from(ms, front_ms());
 	if (ago > fresh || ago < -fresh) return 0;
+	if (f == scr_front) front_sw = strtol(e, &e, 10) == 1;
 	return 1;
 }
 static int front_read(int *val) { return front_read_at(scr_front, val, 1000); }
@@ -5203,7 +5206,14 @@ static int scr_should_draw(void) {
 			app_blacks = 0, quiet = 1, quiet_at = front_ms();
 		}
 		if (quiet && (unsigned)ms_from(quiet_at, front_ms()) >= 1000) quiet = 0;
-		if (act && !quiet) front_write_to(scr_claim, (int)getpid()); /* (0.1.61) "I'm in front" */
+		{
+			static int mine;
+			if (act && !quiet) front_write_to(scr_claim, (int)getpid()), mine = 1; /* (0.1.61) "I'm in front" */
+			else if (mine) { /* (0.1.127) "not any more", once, and only if no other app has said it's in front since */
+				mine = 0;
+				if (front_read_at(scr_claim, &v, CLAIM_FRESH) && v == (int)getpid()) front_write_to(scr_claim, 0);
+			}
+		}
 		if (act != said) said = act, note(2, "screen: this app (%d) is %s (way %d) (0.1.61)", (int)getpid(), act ? "active" : "not active", app_way);
 		{ /* (0.1.84) the camera app (MobileSlideShow) kept running after you left it, and the phone lagged: 6 s after it
 		   * stops being the active app, it quits, as iOS 3's apps do when you leave them (if it's still there 3 s
@@ -5287,7 +5297,9 @@ static void *sw_loop(void *x) {
 		int ok;
 		sw_usleep(SW_EVERY);
 		if (scr.state < 0 || fb_open || scr.noswap || sw_fails >= 3) break;
-		if (!scr_front_ok) continue; /* (0.1.57) another program is in front: wait */
+		/* (0.1.57: waited here while another program was in front. 0.1.127: no: the screen fades to black when nothing swaps,
+		 * and an app swaps only between its pictures, on its main thread. The swap is of the same screen memory, whoever
+		 * drew in it: this thread swaps for the app too, and tells it so (front_write_to's third number)) */
 		pthread_mutex_lock(&swk);
 		sw_in = 1;
 		ok = scr_swap4();
@@ -5736,7 +5748,7 @@ static void scr_tick(void *timer, void *info) {
 	if (a < scr.next) {
 		/* (0.1.50) each swap showed the picture for a quarter of a second only, then black: between pictures, the
 		 * same one swapped again, every tenth of a second */
-		if (scr.way4 && scr.shown && !sw_th_on && !scr.noswap && sw_first_ok && sw_fails < 3) {
+		if (scr.way4 && scr.shown && !sw_th_on && !front_sw && !scr.noswap && sw_first_ok && sw_fails < 3) {
 			int ok;
 			sw_quiet = 1, scr_stage = "swap", scr_in = 1;
 			ok = scr_swap4();
@@ -5802,7 +5814,7 @@ static void scr_tick(void *timer, void *info) {
 			if (scr.frames == 5 || scr.frames == 10 || scr.frames == 20 || scr.frames == 40) scr_light(scr.frames);
 			/* (0.1.49) the screen showed the first picture for about 2 s only, then black (with its light on), while
 			 * the helper's later pictures were in its memory: each picture swapped too, as iOS 4 does */
-			if (scr.way4 && !sw_th_on && !scr.noswap && sw_first_ok && sw_fails < 3) {
+			if (scr.way4 && !sw_th_on && !front_sw && !scr.noswap && sw_first_ok && sw_fails < 3) {
 				int ok;
 				sw_quiet = 1;
 				scr_mark_set("swap"), scr_stage = "swap", scr_in = 1;
@@ -6236,7 +6248,7 @@ __attribute__((constructor)) static void start(void) {
 	                   * just draws its own screen when SpringBoard names it the front app, and sits idle the rest of the
 	                   * time, so apps stay fast and don't crash (0.1.57 put the whole engine in every app: too heavy) */
 		scr.nolight = 1;
-		note(0, "it's light here: it draws only when it's the front app (0.1.60), whatever the date (0.1.126)");
+		note(0, "it's light here: it draws only when it's the front app (0.1.60), whatever the date (0.1.126); SpringBoard's swap thread swaps for it (0.1.127)");
 		app_listen(); scr_arm();
 		return;
 	}
