@@ -1179,7 +1179,9 @@ typedef struct {
 	uint32_t from[3];  /* where it was called from (return addresses outside this library and IOKit) */
 	int nfrom;
 } kcall;
+#if IOS2
 static unsigned vs_calls; /* (0.1.122) kernel calls number 9 (the screen's VSync signal on/off) */
+#endif
 
 /* ---------- 0.1.29: the graphics chip's messages, word by word ---------- */
 
@@ -2108,6 +2110,7 @@ static void kring_dump(long from) {
 	if (!shown) note(2, "screen: IOKit: none of this program's from %ld on", from);
 }
 
+#if IOS2
 /* (0.1.114) iOS 2: a program's mach_task_self() is the memory translator's port, not a task, so the kernel says "bad
  * argument" (e00002c2) to IOKit opens and maps that pass it (the touch screen's open failed so, and SpringBoard waited for
  * ever). The translator gives the program its real task port once; it goes in their place. */
@@ -2163,6 +2166,7 @@ static uint8_t *own_task(const mach_msg_header_t *m, uint32_t ss, uint32_t rs, u
 	if (told < 6) told++, note(0, "kernel call %d %s: given the real task port (0.1.114)", k->id, kname(k->id));
 	return nb;
 }
+#endif
 
 /* an IOKit message on its way to the kernel; dst: where the answer goes */
 static mach_msg_return_t kmsg(mach_msg_header_t *m, mach_msg_option_t o, mach_msg_size_t ss, mach_msg_size_t rs,
@@ -2185,7 +2189,9 @@ static mach_msg_return_t kmsg(mach_msg_header_t *m, mach_msg_option_t o, mach_ms
 	k.port = m->msgh_remote_port;
 	k.ss = ss;
 	nb = k_req(m, ss, rs, &nsz, &rcv, &k);
+#if IOS2
 	if (!nb) nb = own_task(m, ss, rs, &nsz, &k); /* (0.1.114) */
+#endif
 	dest = nb ? ((mach_msg_header_t *)nb)->msgh_remote_port : k.port; /* (a call the converter sent elsewhere: there) */
 	if (k.sel) {
 		char gc[64], lb[80], w[120];
@@ -4926,6 +4932,8 @@ static const char *scr_swapf = "/private/var/log/thr0wback-swap.txt";
 
 /* 1 if all the calls went */
 static int sw_quiet, sw_fails, sw_first_ok, sw_again; /* (0.1.49) the swaps after the first: their notes only when one goes wrong */
+static volatile int sw_pre; /* (0.1.124, iOS 3 too: 0.1.125) the screen's open and its questions went: once, as iOS 4 does, not
+                             * with each swap. Again after a swap that didn't go, and when this program is back in front */
 static int scr_swap4(void) {
 	static uint32_t w[SW_WORDS], ob_buf[1024];
 	static const char *const when_s[4] = {"before it", "SwapBegin's", "SwapSetLayer's", "SwapEnd's"};
@@ -4936,10 +4944,7 @@ static int scr_swap4(void) {
 	kern_return_t r;
 	static char *kept, *work; /* (0.1.52) the file read once, kept: a copy of it to work on each swap */
 	static int kept_n;
-#if IOS2
-	static int pre_done; /* (0.1.124) the screen's open and its questions: once, as iOS 4 does, not again with each swap */
-	if (!sw_quiet) pre_done = 0;
-#endif
+	if (!sw_quiet) sw_pre = 0;
 	if (!sw_quiet && kept) free(kept), free(work), kept = work = NULL; /* (a start's first swap: read again) */
 	if (!kept) {
 		if ((fd = open(scr_swapf, O_RDONLY)) < 0) {
@@ -4964,9 +4969,7 @@ static int scr_swap4(void) {
 		if (strncmp(p, "swapmsg ", 8)) continue;
 		when = (int)strtol(p + 8, &e, 10);
 		id = (int)strtol(e, &e, 10);
-#if IOS2
-		if (!when && pre_done) continue;
-#endif
+		if (!when && sw_pre) continue;
 		for (nw = 0; nw < SW_WORDS; nw++) {
 			char *e2;
 			unsigned long v = strtoul(e, &e2, 16);
@@ -5013,9 +5016,7 @@ static int scr_swap4(void) {
 			}
 		}
 	}
-#if IOS2
-	pre_done = !bad; /* (one that didn't go: all of them again next time) */
-#endif
+	sw_pre = !bad; /* (one that didn't go: all of them again next time) */
 	if (bad) return 0;
 	if (!sw_quiet) note(2, "screen: iOS 4's swap: done (%d calls): the screen shows the helper's picture, if it went as it does in iOS 4", calls);
 	return 1;
@@ -5028,7 +5029,8 @@ static int scr_swap4(void) {
 #define SW_EVERY 17000 /* (0.1.124) under the screen's 60 a second: at 78 the kernel had no swap left to give ("IOMFB
                           fCommandPool->getCommand(false) returned NULL", over and over) */
 #else
-#define SW_EVERY 8000 /* (0.1.52: 50 ms blinked, faster: about 120 a second, more than the screen's 60) */
+#define SW_EVERY 16000 /* (0.1.52: 50 ms blinked: 8 ms; 0.1.125: that was 76 to 105 a second in the reports, more than the
+                          screen's 60, as in iOS 2: 16 ms and the swap itself is about 50) */
 #endif
 static volatile int sw_th_on;
 static int (*sw_usleep)(unsigned);
@@ -5692,7 +5694,7 @@ static void scr_tick(void *timer, void *info) {
 		scr_front_ok = scr_should_draw();
 		if (!scr_front_ok) return;
 		if (!was) { /* (0.1.61) back in front: draw again at once (an app's picture is there) */
-			scr_dirty = 1;
+			scr_dirty = 1, sw_pre = 0;
 			if (hf.prev) memset(hf.prev, 0x5a, (size_t)hf.bpr * hf.h); /* (0.1.63: and not "the same as before") */
 		}
 	}
@@ -5755,11 +5757,8 @@ static void scr_tick(void *timer, void *info) {
 	d = scr.now() - a;
 	if (k >= 0) {
 		scr.frames++, scr.total += d;
-#if IOS2
-		scr.next = a + 1.2 * d; /* (0.1.123) */
-#else
-		scr.next = a + 1.5 * d; /* (0.1.53: twice the time it took, was 3x; 0.1.56: 1.5x, as it's only when something changed) */
-#endif
+		scr.next = a + 1.2 * d; /* (0.1.53: twice the time it took, was 3x; 0.1.56: 1.5x, as it's only when something changed;
+		                         * 0.1.123 in iOS 2, 0.1.125 in iOS 3: 1.2x) */
 		if (sp.was) { /* (0.1.83) a picture from the saved ones: quick, and SpringBoard has little to do while the pages slide */
 			scr.next = a + 1.15 * d;
 			sp.pics++, sp.ptime += d;
@@ -5993,6 +5992,7 @@ static int stw_frames(uint32_t *out, int max, int *mine) {
 	return stw_frames_of(stw.th, (uintptr_t)pthread_get_stackaddr_np(stw.pt), out, max, mine);
 }
 
+#if IOS2
 /* (0.1.112) iOS 2's SpringBoard waits in IOHIDEventSystemOpen for a thread of its own: where all its other threads are */
 static void stw_others(unsigned at) {
 	mach_port_t *ths = NULL;
@@ -6017,6 +6017,7 @@ static void stw_others(unsigned at) {
 		note(2, "%s", t);
 	}
 }
+#endif
 
 static void *stw_run(void *arg) {
 	static const unsigned at[3] = {20, 60, 150};
@@ -6040,7 +6041,9 @@ static void *stw_run(void *arg) {
 		for (j = 0; j < n && l + 12 < sizeof t; j++) l += fmt_(t + l, sizeof t - l, j ? " 0x%x" : " from 0x%x", f[j]);
 		note(2, "%s", t);
 		memcpy(was, f, (size_t)n * sizeof *f), nw = n;
+#if IOS2
 		stw_others(at[k]); /* (0.1.113: every time, so the HID thread shows at 60 s and 150 s too) */
+#endif
 		if (stw.sync) (void)stw.sync(2);
 	}
 	return NULL;
@@ -6146,6 +6149,7 @@ static void sb_rebind(void) {
 	}
 }
 
+#if IOS2
 /* (0.1.115) iOS 2's SpringBoard ends with a bus error a second after it starts, and iOS 2 keeps no crash logs: where
  * it was (pc, lr, the frames up its stack, the address it touched), straight to the log, then the signal goes on
  * (the fault comes again, and the program ends as before) */
@@ -6182,6 +6186,7 @@ static void cr_on(void) {
 	sigemptyset(&a.sa_mask);
 	for (i = 0; i < 5; i++) (void)sigaction(cr_sigs[i], &a, NULL);
 }
+#endif
 
 __attribute__((constructor)) static void start(void) {
 	const char *t = getenv("THR0WBACK_T0");
@@ -6217,7 +6222,11 @@ __attribute__((constructor)) static void start(void) {
 	oc_stret = (void (*)(void *, void *, void *))dlsym(RTLD_DEFAULT, "objc_msgSend_stret");
 	ready = 1;
 	note(0, "the helper (0.1.84) is in %s[%d]%s", getprogname(), (int)getpid(), fake_model ? ": told it's on a 3GS" : "");
+#if IOS2
 	if (!strcmp(tag, "SB")) cr_on(); /* (0.1.115) */
+#else
+	if (!strcmp(tag, "SB")) note(0, "screen: iOS 3: about 50 swaps a second, 2 calls each, not 5; 1.2x between pictures (0.1.125)");
+#endif
 	if (scr_is_app) { /* (0.1.60) light app: no hooks, no converter, no model trick, no backlight, no fast swap thread — it
 	                   * just draws its own screen when SpringBoard names it the front app, and sits idle the rest of the
 	                   * time, so apps stay fast and don't crash (0.1.57 put the whole engine in every app: too heavy) */
