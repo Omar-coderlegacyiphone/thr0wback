@@ -1179,6 +1179,7 @@ typedef struct {
 	uint32_t from[3];  /* where it was called from (return addresses outside this library and IOKit) */
 	int nfrom;
 } kcall;
+static unsigned vs_calls; /* (0.1.122) kernel calls number 9 (the screen's VSync signal on/off) */
 
 /* ---------- 0.1.29: the graphics chip's messages, word by word ---------- */
 
@@ -1980,6 +1981,9 @@ static void k_rep(mach_msg_header_t *dst, uint32_t rs, mach_msg_return_t r, cons
 			note(2, "gpu %s: the kernel's answer: %s%x", k->fix, rc ? "error " : "ok ", (unsigned)rc);
 			save_log();
 		}
+#if IOS2
+		if (k->id == 2865 && k->b == 9) vs_calls++;
+#endif
 		if (k->sel) call_note(k, b, sz, (kern_return_t)rc);
 		else if (rc && !(k->id == 2802 && rc == 0xe00002c0u)) { /* (iterator-next's no-more isn't an error) */
 			nf = callers(f, 4);
@@ -5609,6 +5613,7 @@ static void cpu_meter(double now) {
 		note(2, "screen: what changed most: %s (of %u changes) (0.1.75)", l[0] ? l : "nothing", dirty_n);
 #if IOS2
 		note(2, "task ports for other programs: %d calls, %d given the real task port (0.1.121)", tp_calls, tp_fixed);
+		note(2, "screen: VSync on/off calls so far: %u (0.1.122)", vs_calls);
 #endif
 	}
 	t0 = now, c0 = c, s0 = sw;
@@ -6056,6 +6061,10 @@ static void sb_rebind(void) {
 	/* (0.1.117) QuartzCore's own MBX drawing crashed on the empty surfaces: tell it not to use MBX2D */
 	setenv("CA_ENABLE_MBX2D", "0", 1);
 	note(0, "MBX2D: QuartzCore told not to use it (CA_ENABLE_MBX2D=0) (0.1.117)");
+	/* (0.1.122) its window server has nothing to draw with, but tried on every screen refresh: SpringBoard at 70%
+	 * of the main chip. The helper draws the windows itself, so QuartzCore is told not to */
+	setenv("CA_DISABLE_RENDER", "1", 1);
+	note(0, "screen: QuartzCore told not to draw (CA_DISABLE_RENDER=1): the helper does (0.1.122)");
 	note(0, "screen: iOS 2 can't draw it: the helper draws SpringBoard's windows itself, even with QuartzCore's screen open (0.1.118)");
 	note(0, "screen: iOS 2: swaps 4 a second, not first (0.1.120)");
 	note(0, "task ports for other programs (task_name_for_pid, task_for_pid, pid_for_task): given the real one: %d pointers (0.1.121)", tp_n);
