@@ -4434,6 +4434,9 @@ static void *sp_find(void *v, int d) {
 	void *subs, *r;
 	long n, q;
 	if (!v || d > 8) return NULL;
+#if IOS2
+	if (strstr(cn(v), "Scroll") && sp_pages_in(v) > 0) return v; /* (0.1.123) iOS 2's is a UIScroller, with fewer methods */
+#endif
 	if (answers(v, "contentOffset") && answers(v, "isDragging") && answers(v, "isDecelerating") && answers(v, "contentSize") &&
 	    sp_pages_in(v) > 0)
 		return v;
@@ -4477,8 +4480,14 @@ static int sp_where(void *v, scr_rect *r, sp_pt *off, sp_pt *cs) {
 	void *w = answers(v, "window") ? oc_send(v, oc_sel("window")) : NULL;
 	if (!w || !oc_stret || !answers(v, "bounds") || !answers(v, "convertRect:toView:")) return 0;
 	oc_stret(&b, v, oc_sel("bounds"));
+#if IOS2
+	off->x = b.x, off->y = b.y; /* (0.1.123) what its layer shows from: always right, whatever the class calls it */
+	cs->x = cs->y = 0;
+	if (answers(v, "contentSize")) oc_stret(cs, v, oc_sel("contentSize"));
+#else
 	oc_stret(off, v, oc_sel("contentOffset"));
 	oc_stret(cs, v, oc_sel("contentSize"));
+#endif
 	conv(r, v, oc_sel("convertRect:toView:"), b, NULL); /* (its bounds in its window) */
 	if (answers(w, "frame")) oc_stret(&wf, w, oc_sel("frame"));
 	r->x += wf.x, r->y += wf.y;
@@ -4701,8 +4710,20 @@ static int sp_picture(void) {
 	sp.was = 0;
 	if (sp_off || !sp.ok || !sp.sv || !sp.have_bg || !sp.have_strip || !sp_where(sp.sv, &r, &off, &cs)) return 0;
 	slide = sp_bool(sp.sv, "isDragging") || sp_bool(sp.sv, "isDecelerating");
+#if IOS2
+	{ /* (0.1.123) the pages moved in the last quarter of a second: sliding, whatever its methods say */
+		static sp_pt was;
+		static double moved;
+		double t = scr.now();
+		if (off.x != was.x || off.y != was.y) moved = t, was = off;
+		slide = t - moved < 0.25;
+	}
+#endif
 	if (!slide || !sp_same_rect(r, sp.r) || cs.x != sp.cs.x || cs.y != sp.cs.y) return 0;
 	sp_compose((uint8_t *)hf.buf, off);
+#if IOS2
+	scr_dirty = 1; /* (looked at again soon: a real picture when they've stopped) */
+#endif
 	return sp.was = 1;
 }
 
@@ -4993,14 +5014,35 @@ static int scr_swap4(void) {
 /* (0.1.51) 0.1.50's swaps every tenth of a second kept the picture on about 1 s, then it faded to black for about
  * 0.7 s: while the helper drew the next picture (on the main thread) nothing swapped. The screen keeps a picture only
  * while it's swapped: the swaps on a thread of their own, every SW_EVERY microseconds, the drawing or not */
-#if IOS2
-#define SW_EVERY 250000 /* (0.1.120) iOS 2: each swap took long in the kernel, 120 a second kept SpringBoard at 98% (its
-                         * main thread drew a picture every 30 s, then the watchdog stopped it): 4 a second */
-#else
 #define SW_EVERY 8000 /* (0.1.52: 50 ms blinked, faster: about 120 a second, more than the screen's 60) */
-#endif
 static volatile int sw_th_on;
 static int (*sw_usleep)(unsigned);
+#if IOS2
+/* (0.1.123) iOS 2's usleep comes back at once here (0.1.121's report: 1083 swaps a second with 250 ms between them, 68%
+ * of the main chip): the swap thread never slept. A wait for a message that never comes, with a time limit, does wait
+ * (the run loops wait that way) */
+static mach_port_t nap_port;
+static int nap_us(unsigned us) {
+	struct { mach_msg_header_t h; uint8_t t[64]; } m;
+	unsigned ms = (us + 999) / 1000;
+	return real_msg(&m.h, MACH_RCV_MSG | MACH_RCV_TIMEOUT, 0, sizeof m, nap_port, ms ? ms : 1, MACH_PORT_NULL) == MACH_RCV_TIMED_OUT ? 0 : -1;
+}
+/* how long three 20 ms sleeps take, all (ms) */
+static int nap_ms3(int (*f)(unsigned)) {
+	double t = scr.now();
+	int i;
+	for (i = 0; i < 3; i++) f(20000);
+	return (int)((scr.now() - t) * 1000);
+}
+static int nap_pick(void) { /* 1: sw_usleep really sleeps */
+	int u = nap_ms3(sw_usleep), m = -1;
+	if ((nap_port = mach_reply_port())) m = nap_ms3(nap_us);
+	note(2, "screen: iOS 2: three sleeps of 20 ms: usleep %d ms, waiting for a message %d ms (0.1.123)", u, m);
+	if (m >= 45) sw_usleep = nap_us;
+	else if (u < 45) return 0;
+	return 1;
+}
+#endif
 /* (0.1.57) the helper is in each app too now, not only SpringBoard. (0.1.58) SpringBoard alone decides who draws
  * and writes it to one small file: 0 = SpringBoard (home or lock), a pid = that app, -1 = some app is in front but
  * its pid isn't known. Each app draws only when the file names it (or -1 and the app is the active one). This stops
@@ -5209,6 +5251,11 @@ static void *sw_loop(void *x) {
 		memset(&sp, 0, sizeof sp);
 #if IOS2
 		setp = NULL; /* (0.1.120) not first on iOS 2: SpringBoard's main thread must get its turn */
+		if (!nap_pick()) { /* (never a thread that doesn't sleep: the main thread swaps between pictures then) */
+			note(2, "screen: iOS 2: no sleep works: no swap thread (0.1.123)");
+			sw_th_on = 0;
+			return NULL;
+		}
 #endif
 		if (setp && maxp && (sp.sched_priority = maxp(SCHED_RR)) > 0) r = setp(pthread_self(), SCHED_RR, &sp);
 		if (r && setp && maxp && (sp.sched_priority = maxp(SCHED_OTHER)) > 0) r = setp(pthread_self(), SCHED_OTHER, &sp);
@@ -5693,7 +5740,11 @@ static void scr_tick(void *timer, void *info) {
 	d = scr.now() - a;
 	if (k >= 0) {
 		scr.frames++, scr.total += d;
+#if IOS2
+		scr.next = a + 1.2 * d; /* (0.1.123) */
+#else
 		scr.next = a + 1.5 * d; /* (0.1.53: twice the time it took, was 3x; 0.1.56: 1.5x, as it's only when something changed) */
+#endif
 		if (sp.was) { /* (0.1.83) a picture from the saved ones: quick, and SpringBoard has little to do while the pages slide */
 			scr.next = a + 1.15 * d;
 			sp.pics++, sp.ptime += d;
@@ -6066,7 +6117,7 @@ static void sb_rebind(void) {
 	setenv("CA_DISABLE_RENDER", "1", 1);
 	note(0, "screen: QuartzCore told not to draw (CA_DISABLE_RENDER=1): the helper does (0.1.122)");
 	note(0, "screen: iOS 2 can't draw it: the helper draws SpringBoard's windows itself, even with QuartzCore's screen open (0.1.118)");
-	note(0, "screen: iOS 2: swaps 4 a second, not first (0.1.120)");
+	note(0, "screen: iOS 2: the swap thread really sleeps now, 1.2x between pictures, the swipe trick for iOS 2's pages (0.1.123)");
 	note(0, "task ports for other programs (task_name_for_pid, task_for_pid, pid_for_task): given the real one: %d pointers (0.1.121)", tp_n);
 #endif
 	for (k = 0; k < 2; k++, l = 0) {
