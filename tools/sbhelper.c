@@ -5147,20 +5147,23 @@ static int sb_front_state(void) {
 	}
 	return -1;
 }
-static long front_ms(void) { /* (0.1.58) wall-clock ms (gettimeofday): the same for every program, and in the test
-                              * it's the real clock, so it doesn't move the test's made-up time */
+static int front_ms(void) { /* (0.1.58) wall-clock ms (gettimeofday): the same for every program, and in the test
+                              * it's the real clock, so it doesn't move the test's made-up time.
+                              * (0.1.126) 32 bits: it goes round, and is below 0 for 24.9 days of every 49.7 (from
+                              * 2026-12-16 17:56 UTC): only ever compare two of them with ms_from, never with 0 */
 	static int (*gtod)(struct timeval *, void *);
 	struct timeval tv;
 	static int looked;
 	if (!looked++) gtod = (int (*)(struct timeval *, void *))dlsym(RTLD_DEFAULT, "gettimeofday");
 	if (!gtod || gtod(&tv, NULL)) return 0;
-	return (long)tv.tv_sec * 1000 + (long)div_u((unsigned long)tv.tv_usec, 1000); /* (no signed divide: it'd add an import) */
+	return (int)((unsigned)tv.tv_sec * 1000u + (unsigned)div_u((unsigned long)tv.tv_usec, 1000)); /* (no signed divide: it'd add an import) */
 }
+static int ms_from(int then, int now) { return (int)((unsigned)now - (unsigned)then); } /* (0.1.126) right when it goes round too */
 static void front_write_to(const char *f, int v) {
 	char b[48];
 	int fd, n;
-	long ms = front_ms();
-	n = (int)fmt_(b, sizeof b, "%d %ld\n", v, ms);
+	int ms = front_ms();
+	n = (int)fmt_(b, sizeof b, "%d %d\n", v, ms);
 	if ((fd = open(f, O_WRONLY | O_CREAT | O_TRUNC, 0644)) >= 0) {
 		(void)write(fd, b, (size_t)n);
 		close(fd);
@@ -5173,17 +5176,17 @@ static void front_write_to(const char *f, int v) {
 static void front_write_val(int v) { front_write_to(scr_front, v); }
 static int front_read_at(const char *f, int *val, long fresh) { /* 1 and the value if it's fresh (written in the last fresh ms) */
 	char b[48], *e;
-	int fd, n;
-	long ms, now;
+	int fd, n, ms;
+	long ago;
 	if ((fd = open(f, O_RDONLY)) < 0) return 0;
 	n = (int)read(fd, b, sizeof b - 1);
 	close(fd);
 	if (n <= 0) return 0;
 	b[n] = 0;
 	*val = (int)strtol(b, &e, 10);
-	ms = strtol(e, &e, 10);
-	now = front_ms();
-	if (now - ms > fresh || now - ms < -fresh) return 0;
+	ms = (int)strtol(e, &e, 10);
+	ago = ms_from(ms, front_ms());
+	if (ago > fresh || ago < -fresh) return 0;
 	return 1;
 }
 static int front_read(int *val) { return front_read_at(scr_front, val, 1000); }
@@ -5192,30 +5195,32 @@ static int scr_should_draw(void) {
 	int v, st;
 	if (scr_is_app) {
 		static int said = -2;
-		static long quiet_till;
+		static int quiet, quiet_at; /* (0.1.126) was a time to wait for, 0 at first: below 0 the clock never got there, and no app
+		                             * was ever in front (Settings and Calculator: only their loading pictures) */
 		int act = app_active_now();
 		if (app_blacks >= 3) { /* (0.1.65) it draws only black (opening or closing): SpringBoard's turn for a second */
-			if (!quiet_till) note(2, "screen: this app's pictures are black: SpringBoard draws for a second (0.1.65)");
-			app_blacks = 0, quiet_till = front_ms() + 1000;
+			if (!quiet_at) note(2, "screen: this app's pictures are black: SpringBoard draws for a second (0.1.65)");
+			app_blacks = 0, quiet = 1, quiet_at = front_ms();
 		}
-		if (act && front_ms() >= quiet_till) front_write_to(scr_claim, (int)getpid()); /* (0.1.61) "I'm in front" */
+		if (quiet && (unsigned)ms_from(quiet_at, front_ms()) >= 1000) quiet = 0;
+		if (act && !quiet) front_write_to(scr_claim, (int)getpid()); /* (0.1.61) "I'm in front" */
 		if (act != said) said = act, note(2, "screen: this app (%d) is %s (way %d) (0.1.61)", (int)getpid(), act ? "active" : "not active", app_way);
 		{ /* (0.1.84) the camera app (MobileSlideShow) kept running after you left it, and the phone lagged: 6 s after it
 		   * stops being the active app, it quits, as iOS 3's apps do when you leave them (if it's still there 3 s
 		   * after that, it's stopped for good) */
 			static int cam = -1, was_act;
-			static long off_since, term_at;
+			static int off_since, term_at;
 			if (cam < 0) cam = getprogname() && !strcmp(getprogname(), "MobileSlideShow");
 			if (cam && sc_kill) {
-				long now = front_ms();
+				int now = front_ms();
 				if (act) was_act = 1, off_since = 0, term_at = 0;
 				else if (was_act && !off_since) off_since = now;
-				else if (was_act && !term_at && now - off_since >= 6000) {
+				else if (was_act && !term_at && ms_from(off_since, now) >= 6000) {
 					note(2, "screen: the camera app wasn't in front for 6 s: it quits, as iOS 3's apps do when you leave them (0.1.84)");
 					save_log();
 					term_at = now;
 					(void)sc_kill((int)getpid(), SIGTERM);
-				} else if (term_at && now - term_at >= 3000) {
+				} else if (term_at && ms_from(term_at, now) >= 3000) {
 					note(2, "screen: the camera app didn't quit: stopped (0.1.84)");
 					save_log();
 					(void)sc_kill((int)getpid(), SIGKILL);
@@ -6231,7 +6236,7 @@ __attribute__((constructor)) static void start(void) {
 	                   * just draws its own screen when SpringBoard names it the front app, and sits idle the rest of the
 	                   * time, so apps stay fast and don't crash (0.1.57 put the whole engine in every app: too heavy) */
 		scr.nolight = 1;
-		note(0, "it's light here: it draws only when it's the front app (0.1.60)");
+		note(0, "it's light here: it draws only when it's the front app (0.1.60), whatever the date (0.1.126)");
 		app_listen(); scr_arm();
 		return;
 	}
