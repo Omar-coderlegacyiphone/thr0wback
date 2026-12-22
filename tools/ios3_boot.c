@@ -314,7 +314,7 @@ extern launch_data_t launch_msg(const launch_data_t);
 extern int proc_kmsgbuf(void *buffer, uint32_t buffersize) __attribute__((weak_import));
 #endif
 
-#define VERSION   "0.1.123"
+#define VERSION   "0.1.124"
 #define PAGE      18                          /* report lines per screen */
 #define W         40                          /* screen width */
 #define SHIM_IN   "/usr/lib/thr0wback-pid1.dylib" /* in iOS 3 */
@@ -2951,6 +2951,74 @@ __attribute__((unused)) static void pid1_check(const char *when) {
 	  (int)((b.mrecv - a.mrecv) / wall), (int)((b.csw - a.csw) / wall), b.threads);
 }
 
+/* (0.1.124) 0.1.123's iOS 2 ran for about 4 minutes, then the kernel had no room left for its own small memory ("zalloc:
+ * kalloc.8192 retry fail 3") and the phone crashed. Which part of it grows: the kernel's own list (what zprint shows:
+ * names and sizes only), looked at every 30 s: all of it, and the four that grew the most since the first look */
+#ifdef TEST
+static void zone_watch(long el) { (void)el; }
+#else
+#include <mach_debug/zone_info.h>
+#define ZW_MAX 256
+static void zone_watch(long el) {
+	typedef kern_return_t (*hzi_f)(mach_port_t, zone_name_array_t *, mach_msg_type_number_t *, zone_info_array_t *, mach_msg_type_number_t *);
+	static struct { char name[sizeof(zone_name_t) + 1]; long size, n; } base[ZW_MAX];
+	static int nb = -1, off;
+	static long all0;
+	static hzi_f f;
+	zone_name_array_t nm = NULL;
+	zone_info_array_t zi = NULL;
+	mach_msg_type_number_t nn = 0, ni = 0, zn, i;
+	int top[4] = {-1, -1, -1, -1}, j, k;
+	long grew[4] = {0, 0, 0, 0}, all = 0;
+	char line[420];
+	size_t l;
+	mach_port_t h;
+	kern_return_t r;
+	if (off) return;
+	if (!f && !(f = (hzi_f)dlsym(RTLD_DEFAULT, "host_zone_info"))) {
+		off = 1, L("%5ld kernel memory: no way to ask (0.1.124)\n", el);
+		return;
+	}
+	h = mach_host_self();
+	r = f(h, &nm, &nn, &zi, &ni);
+	(void)mach_port_deallocate(mach_task_self(), h);
+	if (r) {
+		off = 1, L("%5ld kernel memory: the kernel doesn't say (%x) (0.1.124)\n", el, (unsigned)r);
+		return;
+	}
+	zn = ni;
+	if (ni > nn) ni = nn;
+	for (i = 0; i < ni; i++) all += (long)zi[i].zi_cur_size;
+	if (nb < 0) {
+		for (nb = 0; nb < (int)ni && nb < ZW_MAX; nb++) {
+			memcpy(base[nb].name, nm[nb].zn_name, sizeof(zone_name_t));
+			base[nb].name[sizeof(zone_name_t)] = 0;
+			base[nb].size = (long)zi[nb].zi_cur_size, base[nb].n = zi[nb].zi_count;
+		}
+		all0 = all;
+		L("%5ld kernel memory: %ld KB in %d parts (0.1.124)\n", el, all >> 10, (int)ni);
+	} else {
+		/* (the parts are always listed in the same order; a new one comes at the end) */
+		for (i = 0; i < ni && (int)i < nb; i++) {
+			long g = (long)zi[i].zi_cur_size - base[i].size;
+			if (strncmp(base[i].name, nm[i].zn_name, sizeof(zone_name_t))) continue;
+			for (j = 0; j < 4 && g <= grew[j]; j++)
+				;
+			if (j == 4) continue;
+			for (k = 3; k > j; k--) top[k] = top[k - 1], grew[k] = grew[k - 1];
+			top[j] = (int)i, grew[j] = g;
+		}
+		l = (size_t)snprintf(line, sizeof line, "%5ld kernel memory: %ld KB (%+ld):", el, all >> 10, (all - all0) >> 10);
+		for (j = 0; j < 4 && top[j] >= 0 && l < sizeof line; j++)
+			l += (size_t)snprintf(line + l, sizeof line - l, " %s +%ld KB (%d, was %ld)%s", base[top[j]].name, grew[j] >> 10,
+			                      (int)zi[top[j]].zi_count, base[top[j]].n, j < 3 && top[j + 1] >= 0 ? "," : "");
+		L("%s\n", line);
+	}
+	if (nm) (void)vm_deallocate(mach_task_self(), (vm_address_t)nm, nn * sizeof *nm);
+	if (zi) (void)vm_deallocate(mach_task_self(), (vm_address_t)zi, zn * sizeof *zi);
+}
+#endif
+
 /* (0.1.107) 0.1.106's boot log stopped at 10 s and its stall watcher (a thread in this process) wrote nothing:
  * the whole process stopped. So the watcher is now a process of its own (the guard, made before any other thread,
  * in its own session): every second it checks this process and iOS 2's launchd; if one was stopped (a stop
@@ -3186,6 +3254,7 @@ static void watch(pid_t l3, proc_t_ *prev, int np) {
 			if (os2) /* (0.1.103) */
 				L("%5ld translator: programs taken %lu, not %lu%s%s; answered %lu, passed on %lu, unknown %lu; real task ports given %lu\n", el, vmx_adopted,
 				  vmx_nadopt, vmx_lastfail[0] ? ", last: " : "", vmx_lastfail, vmx_done[0], vmx_done[1], vmx_done[2], vmx_selfs);
+			zone_watch(el);
 			save_kmsg();
 			klast = el;
 		}
@@ -3653,7 +3722,7 @@ static void rep_last_start(void) {
 		} else if (strncmp(line, "base:", 5) && strncmp(line, "syslog at: ", 11) && line[0]) {
 			if (!strncmp(line, "iOS 3 launchd: pid", 18)) l3 = 1;
 			if (!strncmp(line, "restart", 7)) ours = 1;
-			PW(line, strstr(line, "launchd[1]") || strstr(line, " cpu, last") ? 5 : 2); /* (0.1.87: these were cut) */
+			PW(line, strstr(line, "launchd[1]") || strstr(line, " cpu, last") || strstr(line, " kernel memory") ? 5 : 2); /* (0.1.87: these were cut) */
 		}
 		if (!*nl) break;
 	}

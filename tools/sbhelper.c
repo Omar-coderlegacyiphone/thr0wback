@@ -4936,6 +4936,10 @@ static int scr_swap4(void) {
 	kern_return_t r;
 	static char *kept, *work; /* (0.1.52) the file read once, kept: a copy of it to work on each swap */
 	static int kept_n;
+#if IOS2
+	static int pre_done; /* (0.1.124) the screen's open and its questions: once, as iOS 4 does, not again with each swap */
+	if (!sw_quiet) pre_done = 0;
+#endif
 	if (!sw_quiet && kept) free(kept), free(work), kept = work = NULL; /* (a start's first swap: read again) */
 	if (!kept) {
 		if ((fd = open(scr_swapf, O_RDONLY)) < 0) {
@@ -4960,6 +4964,9 @@ static int scr_swap4(void) {
 		if (strncmp(p, "swapmsg ", 8)) continue;
 		when = (int)strtol(p + 8, &e, 10);
 		id = (int)strtol(e, &e, 10);
+#if IOS2
+		if (!when && pre_done) continue;
+#endif
 		for (nw = 0; nw < SW_WORDS; nw++) {
 			char *e2;
 			unsigned long v = strtoul(e, &e2, 16);
@@ -5006,6 +5013,9 @@ static int scr_swap4(void) {
 			}
 		}
 	}
+#if IOS2
+	pre_done = !bad; /* (one that didn't go: all of them again next time) */
+#endif
 	if (bad) return 0;
 	if (!sw_quiet) note(2, "screen: iOS 4's swap: done (%d calls): the screen shows the helper's picture, if it went as it does in iOS 4", calls);
 	return 1;
@@ -5014,7 +5024,12 @@ static int scr_swap4(void) {
 /* (0.1.51) 0.1.50's swaps every tenth of a second kept the picture on about 1 s, then it faded to black for about
  * 0.7 s: while the helper drew the next picture (on the main thread) nothing swapped. The screen keeps a picture only
  * while it's swapped: the swaps on a thread of their own, every SW_EVERY microseconds, the drawing or not */
+#if IOS2
+#define SW_EVERY 17000 /* (0.1.124) under the screen's 60 a second: at 78 the kernel had no swap left to give ("IOMFB
+                          fCommandPool->getCommand(false) returned NULL", over and over) */
+#else
 #define SW_EVERY 8000 /* (0.1.52: 50 ms blinked, faster: about 120 a second, more than the screen's 60) */
+#endif
 static volatile int sw_th_on;
 static int (*sw_usleep)(unsigned);
 #if IOS2
@@ -6117,7 +6132,7 @@ static void sb_rebind(void) {
 	setenv("CA_DISABLE_RENDER", "1", 1);
 	note(0, "screen: QuartzCore told not to draw (CA_DISABLE_RENDER=1): the helper does (0.1.122)");
 	note(0, "screen: iOS 2 can't draw it: the helper draws SpringBoard's windows itself, even with QuartzCore's screen open (0.1.118)");
-	note(0, "screen: iOS 2: the swap thread really sleeps now, 1.2x between pictures, the swipe trick for iOS 2's pages (0.1.123)");
+	note(0, "screen: iOS 2: the swap thread really sleeps now, 1.2x between pictures, the swipe trick for iOS 2's pages (0.1.123); under 60 swaps a second, 2 calls each, not 5 (0.1.124)");
 	note(0, "task ports for other programs (task_name_for_pid, task_for_pid, pid_for_task): given the real one: %d pointers (0.1.121)", tp_n);
 #endif
 	for (k = 0; k < 2; k++, l = 0) {
