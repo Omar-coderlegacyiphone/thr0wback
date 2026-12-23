@@ -1564,6 +1564,8 @@ static uint8_t *conv_ool(const mach_msg_header_t *m, uint32_t ss, uint32_t rs, u
  * sets said ok, it stayed 0). So a brightness-0 set of AppleARMBacklight is changed into the level iOS 3 set last
  * (100 if none), backlight-level 255 and FadePeriod 0, the way iOS 3 turns it on: the light stays on in iOS 3 */
 static unsigned long lit_keep_v; /* the last level above 0 iOS 3 set */
+#define DARK_LIT 20               /* (0.1.128) the light while the screen is dark: very low, never 0 (0 never came back) */
+static volatile int dark;         /* (0.1.128) the power button turned the screen off */
 static int lit_kept;              /* how many were kept on */
 
 static unsigned long hex_num(const char *t, const char **end) {
@@ -1620,7 +1622,7 @@ static uint8_t *lit_keep(const mach_msg_header_t *m, uint32_t ss, uint32_t rs, u
 		lit_keep_v = v;
 		return NULL;
 	}
-	to = lit_keep_v ? lit_keep_v : 100;
+	to = dark ? DARK_LIT : lit_keep_v ? lit_keep_v : 100;
 	if (b[36]) { /* (its memory let go by the send: left as it is) */
 		note(2, "screen: iOS 3 turned its light off (%s): left as it is (its memory goes with it)", k->what);
 		return NULL;
@@ -2869,7 +2871,7 @@ static void exc_note(void *x) {
 
 static void *(*oc_getimp)(void *), *(*oc_setimp)(void *, void *); /* method_getImplementation, method_setImplementation */
 
-enum { H_RENDERS, H_START, H_SERVER, H_DETECT, H_ADD, H_LAUNCH, H_EAGL_INIT, H_EAGL_CUR, H_DBOUNDS, H_SBOUNDS, H_SFRAME, H_DIMF, H_DIMF1, H_DIMS, H_ALOCK, H_IDLE, H_BLACK, H_SBDIM, H_TOFF, H_ANIM, H_DIRTY0, H_DIRTY_LAST = H_DIRTY0 + 17, N_HOOKS };
+enum { H_RENDERS, H_START, H_SERVER, H_DETECT, H_ADD, H_LAUNCH, H_EAGL_INIT, H_EAGL_CUR, H_DBOUNDS, H_SBOUNDS, H_SFRAME, H_DIMF, H_DIMF1, H_DIMS, H_ALOCK, H_IDLE, H_BLACK, H_SBDIM, H_TOFF, H_LKDN, H_LKUP, H_LKHELD, H_HOMEDN, H_HOMEUP, H_UNDIM, H_ANIM, H_DIRTY0, H_DIRTY_LAST = H_DIRTY0 + 17, N_HOOKS };
 static signed char h_renders(void *self, void *cmd);
 static void h_start(void *self, void *cmd);
 static void *h_server(void *self, void *cmd);
@@ -2883,6 +2885,7 @@ static void h_sbounds(void *r, void *self, void *cmd);
 static void h_sframe(void *r, void *self, void *cmd);
 static void h_nodim(void *self, void *cmd, void *a);
 static void h_dimscreen(void *self, void *cmd, int yes);
+static void *h_button(void *self, void *cmd, void *a);
 static void h_anim(void *self, void *cmd, void *anim, void *key);
 #define DW uint32_t
 static void h_dirty(void *self, void *cmd, DW, DW, DW, DW, DW, DW, DW, DW, DW, DW, DW, DW, DW, DW, DW, DW, DW, DW);
@@ -2917,6 +2920,13 @@ static struct {
     {"SpringBoard", "dimToBlack", 0, (void *)h_nodim, NULL, 0},
     {"SpringBoard", "dim", 0, (void *)h_nodim, NULL, 0},
     {"SpringBoard", "turnOffBacklightAfterDelay", 0, (void *)h_nodim, NULL, 0},
+    /* (0.1.128) the power button: the screen goes dark, and comes back at the next press (dark_on) */
+    {"SpringBoard", "lockButtonDown:", 0, (void *)h_button, NULL, 0},
+    {"SpringBoard", "lockButtonUp:", 0, (void *)h_button, NULL, 0},
+    {"SpringBoard", "lockButtonWasHeld", 0, (void *)h_button, NULL, 0},
+    {"SpringBoard", "menuButtonDown:", 0, (void *)h_button, NULL, 0},
+    {"SpringBoard", "menuButtonUp:", 0, (void *)h_button, NULL, 0},
+    {"SBAwayController", "undimScreen", 0, (void *)h_button, NULL, 0},
     /* (0.1.76) an animation starts (an app opening or closing, a page sliding): the helper draws what's on its way */
     {"CALayer", "addAnimation:forKey:", 0, (void *)h_anim, NULL, 0},
     /* (0.1.56) what changes the picture: the helper draws a new one only after one of them (or a second went by) */
@@ -5110,19 +5120,21 @@ static int front_sw; /* (0.1.127) in an app: 1 while SpringBoard's swap thread s
 #define CLAIM_FRESH 1500 /* ms (0.1.127: was 500: an app busy that long lost the screen for a moment, a flash) */
 /* SpringBoard only: who is in front. 0 the home or lock screen (SpringBoard draws), a pid the app in front, -1 an app
  * in front whose pid isn't known */
+static int sb_locked(void) {
+	void *awc = oc_class ? oc_class("SBAwayController") : NULL, *inst;
+	if (!awc || !oc_cmethod(awc, oc_sel("sharedAwayController"))) return 0;
+	inst = oc_send(awc, oc_sel("sharedAwayController"));
+	return inst && answers(inst, "isLocked") && ((signed char (*)(void *, void *))oc_send)(inst, oc_sel("isLocked"));
+}
 static int sb_front_state(void) {
 	static const char *const holder[][2] = {{"SBUIController", "sharedInstance"}, {"SBApplicationController", "sharedInstance"},
 	                                        {"SBApplicationController", "sharedInstanceIfExists"}, {NULL, NULL}};
 	static const char *const fsel[] = {"frontmostApplication", "activeApplication", "_accessibilityFrontMostApplication", NULL};
 	static int said_way;
-	void *c, *inst, *app = NULL, *awc;
+	void *c, *inst, *app = NULL;
 	int i, j, way = 0, v;
 	if (!oc_class) return 0;
-	awc = oc_class("SBAwayController"); /* locked: SpringBoard draws, never an app */
-	if (awc && oc_cmethod(awc, oc_sel("sharedAwayController"))) {
-		inst = oc_send(awc, oc_sel("sharedAwayController"));
-		if (inst && answers(inst, "isLocked") && ((signed char (*)(void *, void *))oc_send)(inst, oc_sel("isLocked"))) return 0;
-	}
+	if (sb_locked()) return 0; /* locked: SpringBoard draws, never an app */
 	for (i = 0; holder[i][0] && !app; i++) {
 		c = oc_class(holder[i][0]);
 		if (!c || !oc_cmethod(c, oc_sel(holder[i][1]))) continue;
@@ -5240,6 +5252,10 @@ static int scr_should_draw(void) {
 		if (!front_read(&v)) return 0;    /* SpringBoard isn't saying: don't draw (stay idle) */
 		return v == (int)getpid() && act; /* (0.1.60) only when SpringBoard names me and I'm the active app: two programs never fight */
 	}
+	if (dark) { /* (0.1.128) the screen is off: SpringBoard has it (black), no app draws */
+		front_write_val(0);
+		return 1;
+	}
 	st = sb_front_state(); /* SpringBoard: the one that writes the file */
 	{ /* (0.1.76) an app opening: SpringBoard keeps the screen while its zoom runs (up to 1.5 s after the app came to
 	   * the front), then the app draws */
@@ -5295,7 +5311,7 @@ static void *sw_loop(void *x) {
 	}
 	for (;;) {
 		int ok;
-		sw_usleep(SW_EVERY);
+		sw_usleep(dark ? 100000 : SW_EVERY); /* (0.1.128: the screen is off: 10 a second do, for the battery) */
 		if (scr.state < 0 || fb_open || scr.noswap || sw_fails >= 3) break;
 		/* (0.1.57: waited here while another program was in front. 0.1.127: no: the screen fades to black when nothing swaps,
 		 * and an app swaps only between its pictures, on its main thread. The swap is of the same screen memory, whoever
@@ -5645,6 +5661,100 @@ static void scr_light(int n) {
 	if (!n) save_log();
 }
 
+/* --- dark start --- */
+/* (0.1.128) the power button. iOS 3 turns the light off then (its power too, and nothing turned it on again: lit_keep,
+ * h_nodim), so the helper kept it on, and the last picture stayed there: it looked frozen. Now the helper turns the
+ * screen off itself: a black picture, and the light very low (never 0). The next press of the power or Home button, or
+ * iOS 3 waking the screen itself (undimScreen: an alarm), or the phone unlocked: the light as it was, and a new picture */
+static int dark_at;        /* front_ms() then */
+static long dark_was;      /* the light before it (0: not changed) */
+static int dark_locked;    /* the phone was locked while it's dark */
+static double dark_drew;
+static int lk_woke, lk_held, home_on, home_at;
+
+static void dark_paint(void) {
+	volatile uint32_t *q = (volatile uint32_t *)scr.off; /* (volatile: else it's memset_pattern16, which iOS 2 hasn't) */
+	size_t i, n = scr.size / 4;
+	for (i = 0; i < n; i++) q[i] = 0xff000000u;
+	hf_full = 1; /* (the next picture: all of it) */
+	scr_copy4();
+}
+/* the light to v (0: only read): what it was, or -1 */
+static long dark_light(long v) {
+	long mn = 0, mx = 0, was = 0;
+	char why[240];
+	io_service_t e;
+	int b, ok = 0;
+	if (scr.nolight || !lit_load() || !lit.set || !lit.num) return -1;
+	b = enter();
+	if ((e = IOServiceGetMatchingService(MACH_PORT_NULL, IOServiceMatching("AppleARMBacklight")))) {
+		ok = lit_read(e, &mn, &mx, &was, why, sizeof why);
+		if (ok && v > 0 && v != was) ok = !lit_set(e, v);
+		IOObjectRelease(e);
+	}
+	leave(b);
+	return ok ? was : -1;
+}
+static void dark_on(void) {
+	static int said;
+	long v;
+	if (dark || scr_is_app || scr.state != 1 || !scr.way4 || !scr.off || !scr.shown) return;
+	dark = 1, dark_at = front_ms(), dark_locked = 0, dark_was = 0, dark_drew = scr.now();
+	dark_paint();
+	v = dark_light(0);
+	if (v > DARK_LIT && dark_light(DARK_LIT) >= 0) dark_was = v;
+	if (said++ < 4) note(2, "screen: the power button: the screen goes dark (its light %ld, now %ld) (0.1.128)", v, dark_was ? (long)DARK_LIT : v);
+}
+static void dark_off(const char *why) {
+	static int said;
+	long r = 0;
+	if (!dark) return;
+	dark = 0;
+	if (dark_was) r = dark_light(dark_was);
+	scr_dirty = 1, sw_pre = 0, scr.next = 0;
+	if (hf.prev) memset(hf.prev, 0x5a, (size_t)hf.bpr * hf.h);
+	if (said++ < 4) note(2, "screen: the screen is back (%s): its light %ld%s, dark for %d ms (0.1.128)", why, dark_was, r < 0 ? " (NOT set)" : "", ms_from(dark_at, front_ms()));
+}
+/* 1 while it's dark: nothing else is drawn */
+static int dark_tick(double t) {
+	if (!dark) return 0;
+	if (sb_locked()) dark_locked = 1;
+	else if (dark_locked) { /* (a slide in the dark) */
+		dark_off("unlocked");
+		return 0;
+	}
+	/* (an app may finish a picture it was drawing: black again for a while, then every 2 s) */
+	if ((unsigned)ms_from(dark_at, front_ms()) < 1500 || t - dark_drew >= 2.0) dark_paint(), dark_drew = t;
+	return 1;
+}
+/* what a button does to the screen. before: iOS 3's own part hasn't run yet */
+static void dark_button(int h, int before) {
+	if (scr_is_app) return;
+	if (before) {
+		if (h == H_LKDN) lk_held = 0, lk_woke = dark, dark_off("the power button");
+		else if (h == H_LKHELD) lk_held = 1; /* (the slider to turn it off) */
+		else if (h == H_HOMEDN) home_on = 1, home_at = front_ms(), lk_woke = 1, dark_off("the Home button"); /* (with the power button: a screenshot) */
+		else if (h == H_HOMEUP) home_on = 0;
+		else if (h == H_UNDIM && dark && (unsigned)ms_from(dark_at, front_ms()) >= 1000) dark_off("iOS 3 woke it");
+	} else if (h == H_LKUP) {
+		int home = home_on && (unsigned)ms_from(home_at, front_ms()) < 5000;
+		if (!lk_woke && !lk_held && !home) dark_on();
+		lk_woke = 1; /* (until the next press) */
+	}
+}
+/* --- dark end --- */
+static void *h_button(void *self, void *cmd, void *a) {
+	int i, h = -1;
+	void *r = NULL;
+	for (i = H_LKDN; i <= H_UNDIM; i++)
+		if (oc_sel(hk[i].sel) == cmd) h = i;
+	if (h < 0) return NULL;
+	dark_button(h, 1);
+	if (hk[h].orig) r = ((void *(*)(void *, void *, void *))hk[h].orig)(self, cmd, a);
+	dark_button(h, 0);
+	return r;
+}
+
 /* (0.1.75) how hard the main chip works: every 30 s while the helper draws (the first 4 times, then every 5 minutes),
  * the share of the time this program used it, and the swap thread's share of that. Both from the kernel's own counts */
 static double th_secs(mach_port_t t) {
@@ -5744,6 +5854,7 @@ static void scr_tick(void *timer, void *info) {
 		return;
 	}
 	a = scr.now();
+	if (!scr_is_app && dark_tick(a)) return; /* (0.1.128) */
 	if (!scr_is_app) cpu_meter(a);
 	if (a < scr.next) {
 		/* (0.1.50) each swap showed the picture for a quarter of a second only, then black: between pictures, the
