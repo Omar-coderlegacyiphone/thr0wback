@@ -1566,6 +1566,8 @@ static uint8_t *conv_ool(const mach_msg_header_t *m, uint32_t ss, uint32_t rs, u
 static unsigned long lit_keep_v; /* the last level above 0 iOS 3 set */
 #define DARK_LIT 20               /* (0.1.128) the light while the screen is dark: very low, never 0 (0 never came back) */
 static volatile int dark;         /* (0.1.128) the power button turned the screen off */
+/* (0.1.129) iOS 3 set the light itself, on whatever thread: 1 off, 2 on again. The main thread does it (dark_asked) */
+static volatile int dark_ask, ios_off;
 static int lit_kept;              /* how many were kept on */
 
 static unsigned long hex_num(const char *t, const char **end) {
@@ -1620,8 +1622,10 @@ static uint8_t *lit_keep(const mach_msg_header_t *m, uint32_t ss, uint32_t rs, u
 	if (e == k->what + 13 || (*e && *e != ',')) return NULL;
 	if (v) {
 		lit_keep_v = v;
+		if (ios_off) ios_off = 0, dark_ask = 2; /* (0.1.129) */
 		return NULL;
 	}
+	ios_off = 1, dark_ask = 1; /* (0.1.129) */
 	to = dark ? DARK_LIT : lit_keep_v ? lit_keep_v : 100;
 	if (b[36]) { /* (its memory let go by the send: left as it is) */
 		note(2, "screen: iOS 3 turned its light off (%s): left as it is (its memory goes with it)", k->what);
@@ -1641,8 +1645,58 @@ static uint8_t *lit_keep(const mach_msg_header_t *m, uint32_t ss, uint32_t rs, u
 	k->mem = x;
 	if (lit_kept++ < 5) note(2, "screen: iOS 3 turned its light off (%s): kept on at %lu instead (0.1.36)", k->what, to);
 	else if (lit_kept == 6) note(2, "screen: iOS 3 turned its light off again: kept on (not noted from now on)");
+	save_log(); /* (0.1.129: the phone stopped after one) */
 	return nb;
 }
+
+/* --- nosleep start --- */
+/* (0.1.129) the phone must not sleep while the old iOS runs: 2.54's report has iOS 3 turning its light off, then the
+ * phone stopped ("IOP watchdog panic"), most likely as it went to sleep. The kernel sleeps when nothing keeps it awake
+ * and "System Idle Seconds" went by: SpringBoard sets that to 5 at its start. Three ways to stop it: that time made 30
+ * days (idle_keep; not 0, so the kernel starts its timer again after a "no"), a "no" each time the kernel asks
+ * (nosleep_th), and SpringBoard's own "sleep now" sent as a call the kernel hasn't (sleep_no) */
+#define IDLE_LONG 2592000u
+static uint8_t *idle_keep(const mach_msg_header_t *m, uint32_t ss, uint32_t rs, uint32_t *nsz, kcall *k) {
+	const uint8_t *b = (const uint8_t *)m;
+	const char *e;
+	uint8_t *nb;
+	uint32_t n, cap;
+	char *x;
+	if (strncmp(k->what, "SystemIdleSeconds=0x", 20)) return NULL;
+	(void)hex_num(k->what + 20, &e);
+	if (e == k->what + 20 || *e) return NULL; /* (only that, alone) */
+	if (b[36] || !(x = malloc(256))) {
+		note(2, "screen: sleep: %s left as it is (0.1.129)", k->what);
+		return NULL;
+	}
+	n = (uint32_t)fmt_(x, 256, "<dict><key>System Idle Seconds</key><integer size=\"32\">0x%lx</integer></dict>", (unsigned long)IDLE_LONG) + 1;
+	if (n < 2 || n >= 256 || !(nb = copy_msg(m, ss, rs, &cap))) {
+		free(x);
+		return NULL;
+	}
+	note(2, "screen: sleep: iOS 3 wanted the phone to sleep when idle (%s): made 30 days (0.1.129)", k->what);
+	s32(nb + 28, (uint32_t)(uintptr_t)x);
+	s32(nb + 32, n);
+	s32(nb + 48, n);
+	*nsz = ss;
+	free(k->mem);
+	k->mem = x;
+	return nb;
+}
+/* call 2 to IOPMrootDomain is "sleep now": sent as call 64, which it hasn't (it says "bad argument") */
+static uint8_t *sleep_no(const mach_msg_header_t *m, uint32_t ss, uint32_t rs, kcall *k) {
+	static int said;
+	char c[64];
+	uint32_t cap;
+	uint8_t *nb;
+	if (k->b != 2) return NULL;
+	conn_class(k->port, c);
+	if (strcmp(c, "IOPMrootDomain") || !(nb = copy_msg(m, ss, rs, &cap))) return NULL;
+	s32(nb + 32, 64);
+	if (said++ < 5) note(2, "screen: sleep: iOS 3 said \"sleep now\" (%d): not sent (0.1.129)", said), save_log();
+	return nb;
+}
+/* --- nosleep end --- */
 
 static uint8_t *k_req(const mach_msg_header_t *m, uint32_t ss, uint32_t rs, uint32_t *nsz, uint32_t *rcv, kcall *k) {
 	const uint8_t *b = (const uint8_t *)m;
@@ -1698,7 +1752,7 @@ static uint8_t *k_req(const mach_msg_header_t *m, uint32_t ss, uint32_t rs, uint
 	case 2828: /* properties set (0.1.34: noted with what's in them; iOS 3 sets the screen's light this way) */
 		if (cx && ss >= 52 && g32(b + 24) == 1 && b[39] == MACH_MSG_OOL_DESCRIPTOR && g32(b + 28) && (n = g32(b + 32)) && n <= 65536) {
 			xml_sum((const char *)(uintptr_t)g32(b + 28), n, k->what, sizeof k->what);
-			if (g32(b + 48) == n) nb = lit_keep(m, ss, rs, nsz, k); /* (0.1.36) */
+			if (g32(b + 48) == n && !(nb = lit_keep(m, ss, rs, nsz, k))) nb = idle_keep(m, ss, rs, nsz, k); /* (0.1.36, 0.1.129) */
 		}
 		break;
 	case 2855: /* a property, up or down the tree (a plane, then the name) */
@@ -1724,6 +1778,7 @@ static uint8_t *k_req(const mach_msg_header_t *m, uint32_t ss, uint32_t rs, uint
 			if (!nb) nb = gpu_picture(m, ss, rs, nsz, k); /* (0.1.69) */
 		} else
 			old_shape(k, b, ss);
+		if (!nb && (nb = sleep_no(m, ss, rs, k))) *nsz = ss; /* (0.1.129) */
 		break;
 	case 2845: case 2846: case 2847: case 2848: case 2866: /* calls answered later (a port, the reference, the number) */
 		if (cx && ss >= 52 && g32(b + 24) == 1 && (c = g32(b + 48)) <= 8) {
@@ -5670,7 +5725,7 @@ static int dark_at;        /* front_ms() then */
 static long dark_was;      /* the light before it (0: not changed) */
 static int dark_locked;    /* the phone was locked while it's dark */
 static double dark_drew;
-static int lk_woke, lk_held, home_on, home_at;
+static int lk_woke, lk_held, home_on, home_at, home_ups;
 
 static void dark_paint(void) {
 	volatile uint32_t *q = (volatile uint32_t *)scr.off; /* (volatile: else it's memset_pattern16, which iOS 2 hasn't) */
@@ -5695,25 +5750,37 @@ static long dark_light(long v) {
 	leave(b);
 	return ok ? was : -1;
 }
-static void dark_on(void) {
+static void dark_on(const char *why) {
 	static int said;
 	long v;
-	if (dark || scr_is_app || scr.state != 1 || !scr.way4 || !scr.off || !scr.shown) return;
+	if (dark || scr_is_app) return;
+	if (scr.state != 1 || !scr.way4 || !scr.off || !scr.shown) {
+		if (said++ < 20) note(2, "screen: can't go dark (%s): drawing %d, the iOS 4 way %d, pictures shown %d (%d) (0.1.129)", why, scr.state, scr.way4, scr.shown, said);
+		return;
+	}
 	dark = 1, dark_at = front_ms(), dark_locked = 0, dark_was = 0, dark_drew = scr.now();
 	dark_paint();
 	v = dark_light(0);
 	if (v > DARK_LIT && dark_light(DARK_LIT) >= 0) dark_was = v;
-	if (said++ < 4) note(2, "screen: the power button: the screen goes dark (its light %ld, now %ld) (0.1.128)", v, dark_was ? (long)DARK_LIT : v);
+	if (said++ < 20) note(2, "screen: the screen goes dark (%s): its light %ld, now %ld (%d) (0.1.128)", why, v, dark_was ? (long)DARK_LIT : v, said), save_log();
 }
 static void dark_off(const char *why) {
 	static int said;
 	long r = 0;
 	if (!dark) return;
-	dark = 0;
+	dark = 0, dark_ask = 0, ios_off = 0;
 	if (dark_was) r = dark_light(dark_was);
 	scr_dirty = 1, sw_pre = 0, scr.next = 0;
 	if (hf.prev) memset(hf.prev, 0x5a, (size_t)hf.bpr * hf.h);
-	if (said++ < 4) note(2, "screen: the screen is back (%s): its light %ld%s, dark for %d ms (0.1.128)", why, dark_was, r < 0 ? " (NOT set)" : "", ms_from(dark_at, front_ms()));
+	if (said++ < 20) note(2, "screen: the screen is back (%s): its light %ld%s, dark for %d ms (%d) (0.1.128)", why, dark_was, r < 0 ? " (NOT set)" : "", ms_from(dark_at, front_ms()), said), save_log();
+}
+/* (0.1.129) iOS 3 turned its light off or on itself (lit_keep): the screen follows, whichever button it was */
+static void dark_asked(void) {
+	int q = dark_ask;
+	if (!q) return;
+	dark_ask = 0;
+	if (q == 1) dark_on("iOS 3 turned its light off");
+	else dark_off("iOS 3 turned its light on");
 }
 /* 1 while it's dark: nothing else is drawn */
 static int dark_tick(double t) {
@@ -5729,16 +5796,26 @@ static int dark_tick(double t) {
 }
 /* what a button does to the screen. before: iOS 3's own part hasn't run yet */
 static void dark_button(int h, int before) {
+	static int said, last;
 	if (scr_is_app) return;
+	if (before && said < 60 && (h != H_UNDIM || dark)) { /* (0.1.129) each press, on the disk at once */
+		int now = front_ms();
+		said++;
+		note(2, "screen: button %d: %s, %d ms after the one before%s (0.1.129)", said, hk[h].sel, said > 1 ? ms_from(last, now) : 0, dark ? ", the screen is dark" : "");
+		last = now;
+		save_log();
+	}
 	if (before) {
 		if (h == H_LKDN) lk_held = 0, lk_woke = dark, dark_off("the power button");
 		else if (h == H_LKHELD) lk_held = 1; /* (the slider to turn it off) */
 		else if (h == H_HOMEDN) home_on = 1, home_at = front_ms(), lk_woke = 1, dark_off("the Home button"); /* (with the power button: a screenshot) */
-		else if (h == H_HOMEUP) home_on = 0;
+		else if (h == H_HOMEUP) home_on = 0, home_ups = 1;
 		else if (h == H_UNDIM && dark && (unsigned)ms_from(dark_at, front_ms()) >= 1000) dark_off("iOS 3 woke it");
 	} else if (h == H_LKUP) {
-		int home = home_on && (unsigned)ms_from(home_at, front_ms()) < 5000;
-		if (!lk_woke && !lk_held && !home) dark_on();
+		/* (0.1.129: Home is still held only if iOS 3 says when it's let go at all, and it went down just before) */
+		int home = home_on && home_ups && (unsigned)ms_from(home_at, front_ms()) < 2000;
+		if (!lk_woke && !lk_held && !home) dark_on("the power button");
+		else if (said < 60) note(2, "screen: button %d: the screen stays on:%s%s%s (0.1.129)", said, lk_woke ? " it was dark, or Home was pressed too" : "", lk_held ? " held long" : "", home ? " Home is held" : ""), save_log();
 		lk_woke = 1; /* (until the next press) */
 	}
 }
@@ -5810,12 +5887,69 @@ static void cpu_meter(double now) {
 	t0 = now, c0 = c, s0 = sw;
 }
 
+/* --- nosleep thread start --- */
+/* (0.1.129) the kernel asks every program that wants to know before it sleeps when idle: this one always says no. Its own
+ * thread: the kernel takes no answer in 30 s as a yes, and SpringBoard's main thread can be busy */
+static struct {
+	unsigned (*reg)(void *, void **, void (*)(void *, unsigned, uint32_t, void *), unsigned *);
+	int (*yes)(unsigned, long), (*no)(unsigned, long);
+	void *(*src)(void *), *(*loop)(void);
+	void (*add)(void *, void *, const void *), (*run)(void);
+	const void *const *common;
+	unsigned root;
+} ns;
+static void nosleep_cb(void *x, unsigned sv, uint32_t type, void *arg) {
+	static int said;
+	int r = 0;
+	const char *w = "";
+	(void)x, (void)sv;
+	if (type == 0xe0000270u) r = ns.no(ns.root, (long)arg), w = "the kernel asks if the phone may sleep: no";
+	else if (type == 0xe0000280u) r = ns.yes(ns.root, (long)arg), w = "the phone GOES TO SLEEP (nobody could say no)"; /* (no answer: 30 s of waiting) */
+	else if (type == 0xe0000290u) w = "the phone stays awake";
+	else if (type == 0xe0000300u) w = "the phone woke up";
+	else return;
+	if (said < 30) note(2, "screen: sleep: %s (%d, %x) (0.1.129)", w, ++said, (unsigned)r), save_log();
+}
+static void *nosleep_th(void *x) {
+	void *port = NULL;
+	unsigned it = 0;
+	(void)x;
+	ns.root = ns.reg(NULL, &port, nosleep_cb, &it);
+	note(2, "screen: sleep: the helper %s (0.1.129)", ns.root && port ? "says no when the kernel asks" : "can't listen for the kernel's question");
+	if (!ns.root || !port) return NULL;
+	ns.add(ns.loop(), ns.src(port), *ns.common);
+	ns.run();
+	note(2, "screen: sleep: the helper stopped listening (0.1.129)");
+	return NULL;
+}
+static void nosleep_start(void) {
+	int (*mk)(pthread_t *, const pthread_attr_t *, void *(*)(void *), void *) =
+	    (int (*)(pthread_t *, const pthread_attr_t *, void *(*)(void *), void *))dlsym(RTLD_DEFAULT, "pthread_create");
+	pthread_t t;
+	ns.reg = (unsigned (*)(void *, void **, void (*)(void *, unsigned, uint32_t, void *), unsigned *))dlsym(RTLD_DEFAULT, "IORegisterForSystemPower");
+	ns.yes = (int (*)(unsigned, long))dlsym(RTLD_DEFAULT, "IOAllowPowerChange");
+	ns.no = (int (*)(unsigned, long))dlsym(RTLD_DEFAULT, "IOCancelPowerChange");
+	ns.src = (void *(*)(void *))dlsym(RTLD_DEFAULT, "IONotificationPortGetRunLoopSource");
+	ns.loop = (void *(*)(void))dlsym(RTLD_DEFAULT, "CFRunLoopGetCurrent");
+	ns.add = (void (*)(void *, void *, const void *))dlsym(RTLD_DEFAULT, "CFRunLoopAddSource");
+	ns.run = (void (*)(void))dlsym(RTLD_DEFAULT, "CFRunLoopRun");
+	ns.common = (const void *const *)dlsym(RTLD_DEFAULT, "kCFRunLoopCommonModes");
+	if (!mk || !ns.reg || !ns.yes || !ns.no || !ns.src || !ns.loop || !ns.add || !ns.run || !ns.common || mk(&t, NULL, nosleep_th, NULL))
+		note(2, "screen: sleep: the helper can't say no to the kernel (not all of it is there) (0.1.129)");
+}
+/* --- nosleep thread end --- */
+
 /* the run loop's timer (SpringBoard's main thread): the first time the start, then a picture when it's time */
 static void scr_tick(void *timer, void *info) {
 	double a, d;
 	int k, marked, ok;
 	(void)timer, (void)info;
+	if (!scr_is_app) { /* (0.1.129) */
+		static int once;
+		if (!once++) nosleep_start();
+	}
 	if (scr.state < 0) return;
+	if (!scr_is_app && dark_ask) dark_asked(); /* (0.1.129) */
 	if (apps_on) { /* (0.1.60) whoever's in front draws; the rest stay idle (an app doesn't even open the screen until it's named) */
 		int was = scr_front_ok;
 		scr_front_ok = scr_should_draw();
