@@ -22,8 +22,9 @@ $L -execute -e start -o $O/pidtest $O/crt6.o $O/pidtest.o -lSystem 2>&1 | grep -
 for f in pid1.dylib sb.dylib pidtest; do $T/ldid -S $O/$f; done
 ls -l $O/pid1.dylib $O/sb.dylib $O/pidtest
 # (0.1.95) no r9 anywhere in them (it's iOS 2's thread pointer)
+# (0.1.130: a small number between the code, 0000xxxx, reads as "andeq": that's data, not code)
 for f in pid1.dylib sb.dylib pidtest; do
-	n=$($T/otool -tv $O/$f | tail -n +2 | grep -E '[[:space:],{]r9\b|\bsb\b' | grep -cvE 'mov[[:space:]]+r[0-9]+, r9$' || true) # (only reading it, pidtest r9: fine)
+	n=$($T/otool -tv $O/$f | tail -n +2 | grep -vE '^[0-9a-f]+[[:space:]]+0000[0-9a-f]{4}[[:space:]]+andeq' | grep -E '[[:space:],{]r9\b|\bsb\b' | grep -cvE 'mov[[:space:]]+r[0-9]+, r9$' || true) # (only reading it, pidtest r9: fine)
 	[ "$n" = 0 ] || { echo "$f uses r9 ($n times)"; exit 1; }
 done
 echo "no r9: ok"

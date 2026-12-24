@@ -1566,6 +1566,8 @@ static uint8_t *conv_ool(const mach_msg_header_t *m, uint32_t ss, uint32_t rs, u
 static unsigned long lit_keep_v; /* the last level above 0 iOS 3 set */
 #define DARK_LIT 20               /* (0.1.128) the light while the screen is dark: very low, never 0 (0 never came back) */
 static volatile int dark;         /* (0.1.128) the power button turned the screen off */
+/* (0.1.130) if SpringBoard gets stuck after a button (stw_stuck): how many buttons, how many ticks of its main thread */
+static volatile unsigned btn_n, tick_n;
 /* (0.1.129) iOS 3 set the light itself, on whatever thread: 1 off, 2 on again. The main thread does it (dark_asked) */
 static volatile int dark_ask, ios_off;
 static int lit_kept;              /* how many were kept on */
@@ -2926,7 +2928,7 @@ static void exc_note(void *x) {
 
 static void *(*oc_getimp)(void *), *(*oc_setimp)(void *, void *); /* method_getImplementation, method_setImplementation */
 
-enum { H_RENDERS, H_START, H_SERVER, H_DETECT, H_ADD, H_LAUNCH, H_EAGL_INIT, H_EAGL_CUR, H_DBOUNDS, H_SBOUNDS, H_SFRAME, H_DIMF, H_DIMF1, H_DIMS, H_ALOCK, H_IDLE, H_BLACK, H_SBDIM, H_TOFF, H_LKDN, H_LKUP, H_LKHELD, H_HOMEDN, H_HOMEUP, H_UNDIM, H_ANIM, H_DIRTY0, H_DIRTY_LAST = H_DIRTY0 + 17, N_HOOKS };
+enum { H_RENDERS, H_START, H_SERVER, H_DETECT, H_ADD, H_LAUNCH, H_EAGL_INIT, H_EAGL_CUR, H_DBOUNDS, H_SBOUNDS, H_SFRAME, H_DIMF, H_DIMF1, H_DIMS, H_ALOCK, H_IDLE, H_BLACK, H_SBDIM, H_TOFF, H_BLANK, H_LKDN, H_LKUP, H_LKHELD, H_HOMEDN, H_HOMEUP, H_UNDIM, H_ANIM, H_DIRTY0, H_DIRTY_LAST = H_DIRTY0 + 17, N_HOOKS };
 static signed char h_renders(void *self, void *cmd);
 static void h_start(void *self, void *cmd);
 static void *h_server(void *self, void *cmd);
@@ -2940,6 +2942,7 @@ static void h_sbounds(void *r, void *self, void *cmd);
 static void h_sframe(void *r, void *self, void *cmd);
 static void h_nodim(void *self, void *cmd, void *a);
 static void h_dimscreen(void *self, void *cmd, int yes);
+static void h_blank(void *self, void *cmd, int yes);
 static void *h_button(void *self, void *cmd, void *a);
 static void h_anim(void *self, void *cmd, void *anim, void *key);
 #define DW uint32_t
@@ -2975,6 +2978,8 @@ static struct {
     {"SpringBoard", "dimToBlack", 0, (void *)h_nodim, NULL, 0},
     {"SpringBoard", "dim", 0, (void *)h_nodim, NULL, 0},
     {"SpringBoard", "turnOffBacklightAfterDelay", 0, (void *)h_nodim, NULL, 0},
+    /* (0.1.130) iOS 3's window server isn't asked to blank its screen: it never answers (h_blank) */
+    {"CAWindowServerDisplay", "setBlanked:", 0, (void *)h_blank, NULL, 0},
     /* (0.1.128) the power button: the screen goes dark, and comes back at the next press (dark_on) */
     {"SpringBoard", "lockButtonDown:", 0, (void *)h_button, NULL, 0},
     {"SpringBoard", "lockButtonUp:", 0, (void *)h_button, NULL, 0},
@@ -3808,6 +3813,23 @@ static void h_dimscreen(void *self, void *cmd, int yes) {
 	}
 	((void (*)(void *, void *, int))hk[H_DIMS].orig)(self, cmd, yes);
 }
+/* --- blank start --- */
+/* (0.1.130) why the power button froze the screen: 2.55's report has SpringBoard's main thread in lockButtonUp: ->
+ * dimScreen: -> setBacklightFactor: -> -[CAWindowServerDisplay setBlanked:] -> CA::WindowServer::Server::set_blanked,
+ * waiting for iOS 3's window server to say its screen is blank. It never does: the helper draws the screen, not that
+ * server. So a "blank" isn't passed on, and neither is the "not blank" after it: for the server nothing changed */
+static int blank_held; /* a "blank" was kept from it */
+static void h_blank(void *self, void *cmd, int yes) {
+	static int said;
+	yes = (yes & 0xff) != 0;
+	if (yes || blank_held) {
+		blank_held = yes;
+		if (said++ < 20) note(2, "screen: iOS 3 wanted its window server's screen %s: not passed on, it never answers (%d) (0.1.130)", yes ? "blank" : "back", said), save_log();
+		return;
+	}
+	((void (*)(void *, void *, int))hk[H_BLANK].orig)(self, cmd, 0);
+}
+/* --- blank end --- */
 
 static struct {
 	/* IOMobileFramebuffer's, CoreSurface's, CoreGraphics' (dlsym: none is one of the helper's imports) */
@@ -5798,6 +5820,7 @@ static int dark_tick(double t) {
 static void dark_button(int h, int before) {
 	static int said, last;
 	if (scr_is_app) return;
+	btn_n++;
 	if (before && said < 60 && (h != H_UNDIM || dark)) { /* (0.1.129) each press, on the disk at once */
 		int now = front_ms();
 		said++;
@@ -5944,6 +5967,7 @@ static void scr_tick(void *timer, void *info) {
 	double a, d;
 	int k, marked, ok;
 	(void)timer, (void)info;
+	tick_n++;
 	if (!scr_is_app) { /* (0.1.129) */
 		static int once;
 		if (!once++) nosleep_start();
@@ -6281,32 +6305,50 @@ static void stw_others(unsigned at) {
 }
 #endif
 
+/* --- stuck start --- */
+/* (0.1.130) each second: 1 when SpringBoard's main thread did nothing for 4 s after a button (once each time, 5 at most) */
+static int stw_stuck(void) {
+	static unsigned was;
+	static int still, said;
+	if (!btn_n || scr.state != 1 || tick_n != was) {
+		was = tick_n, still = 0;
+		return 0;
+	}
+	return ++still == 4 && said++ < 5;
+}
+/* --- stuck end --- */
+
 static void *stw_run(void *arg) {
 	static const unsigned at[3] = {20, 60, 150};
 	uint32_t f[12], was[12];
 	char t[400];
 	size_t l;
-	int k, n, nw = -1, mine, j;
+	unsigned sec = 0;
+	int k, n, nw = -1, mine, j, stuck;
 	(void)arg;
 	{
 		mach_port_t (*me)(void) = (mach_port_t(*)(void))dlsym(RTLD_DEFAULT, "mach_thread_self");
 		if (me) stw.me = me();
 	}
-	for (k = 0; k < 3; k++) {
-		(void)stw.nap(at[k] - (k ? at[k - 1] : 0));
+	for (k = 0;;) { /* (0.1.130: every second, to the end: if it gets stuck after a button too) */
+		(void)stw.nap(1);
+		sec++;
+		stuck = stw_stuck();
+		if (!stuck && (k >= 3 || sec < at[k])) continue;
 		if ((n = stw_frames(f, 12, &mine)) < 0) {
 			note(2, "where SpringBoard's main thread is: it can't be read");
 			break;
 		}
-		l = fmt_(t, sizeof t, "where SpringBoard's main thread is, %u s after it started%s%s", at[k],
+		l = fmt_(t, sizeof t, "where SpringBoard's main thread is, %u s after it started%s%s%s", sec, stuck ? ", stuck after a button (0.1.130)" : "",
 		         n == nw && !memcmp(f, was, (size_t)n * sizeof *f) ? " (the same place)" : "", mine ? " (the helper is in it too)" : "");
 		for (j = 0; j < n && l + 12 < sizeof t; j++) l += fmt_(t + l, sizeof t - l, j ? " 0x%x" : " from 0x%x", f[j]);
 		note(2, "%s", t);
 		memcpy(was, f, (size_t)n * sizeof *f), nw = n;
 #if IOS2
-		stw_others(at[k]); /* (0.1.113: every time, so the HID thread shows at 60 s and 150 s too) */
+		stw_others(sec); /* (0.1.113: every time, so the HID thread shows at 60 s and 150 s too) */
 #endif
 		if (stw.sync) (void)stw.sync(2);
+		if (k < 3 && sec >= at[k]) k++;
 	}
 	return NULL;
 }
