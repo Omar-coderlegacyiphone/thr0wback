@@ -219,6 +219,10 @@ static int gets_helper(const char *path) {
 	const char *b = base(path);
 	if (!strcmp(b, "CommCenter")) return 0; /* never the modem */
 	if (!strcmp(b, "SpringBoard") || !strcmp(b, "mediaserverd")) return 1;
+#ifndef IOS2
+	/* (0.1.131) configd: Wi-Fi. Not again in this start if it stopped in its first 40 s with the helper in it */
+	if (!strcmp(b, "configd")) return access("/private/var/log/thr0wback-net.try", F_OK) != 0;
+#endif
 	return strstr(path, ".app/") != NULL; /* (0.1.60) GUI apps too, but the helper is light in them: it only draws when in front */
 }
 

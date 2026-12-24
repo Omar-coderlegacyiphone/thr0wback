@@ -1,33 +1,78 @@
 # Thr0wback
 
-Run an old iOS userland (iOS 3.1.3 or iOS 2.2.1) on a jailbroken iPhone 4 (iPhone3,1) on iOS 4.1.
+**Run iOS 3.1.3 on an iPhone 4, on top of the iOS 4.1 it already has.**
 
-It's a warm switch: iOS 4's kernel and launchd stay in charge. The old iOS's programs run inside a
-chroot. Nothing in the bootchain, the kernel or the baseband is changed.
+Apple never made iOS 3 for the iPhone 4. Thr0wback starts it anyway: slide to start, and iOS 3's home screen
+comes up. To go back to iOS 4, hold Power and Home for 10 seconds.
 
-Install it from the Cydia repo: https://omar-coderlegacyiphone.github.io/Cydia-repo/
+Made by Omar. Free, and still a beta.
 
-## Status
+## What you need
 
-- iOS 3.1.3: boots to its SpringBoard.
-- iOS 2.2.1: work in progress. SpringBoard starts, the screen isn't drawn yet.
+- An iPhone 4 GSM (iPhone3,1), jailbroken, on **iOS 4.1**. Other phones and versions aren't supported.
+- Wi-Fi and a charger. Installing takes about 30 to 60 minutes.
+- A backup. This is a beta, and it hasn't been tested on many phones.
+
+## Install
+
+1. In Cydia, add this source: `http://omar-coderlegacyiphone.github.io/Cydia-repo/`
+2. Install **Thr0wback Beta**.
+3. Open it and follow the steps. It downloads iOS 3 from Apple on the phone.
+4. Slide to start iOS 3.
+
+In iOS 3, don't use Erase or Reset, and don't connect it to iTunes.
+
+## What works
+
+| | iOS 3.1.3 | iOS 2.2.1 (only a test) |
+|---|---|---|
+| Home screen, touch | Yes | Yes |
+| Apps | Settings, Calculator, Notes, Clock, Photos | Not yet |
+| Sound | Yes | Not tested |
+| Power button turns the screen dark | Yes | Not tested |
+| Wi-Fi | First try in 2.57, being tested | No |
+| Phone calls, mobile data | Off on purpose | Off on purpose |
+
+Also good to know:
+
+- The screen still flashes a little in iOS 3 apps.
+- The main chip draws the screen, not the graphics chip, so it's slower than iOS 4.
+- The phone doesn't really sleep in iOS 3, so it uses more battery.
+
+## How it works
+
+It isn't a normal dual boot. iOS 4's kernel keeps running, and iOS 3's own programs run on top of it in a
+separate folder (a chroot). iOS 3 and iOS 4's kernel don't always speak the same language, so a helper sits
+between them:
+
+- It draws iOS 3's screen on the iPhone 4's display.
+- When iOS 3 asks for a part from the iPhone 3GS, it gives it the iPhone 4's.
+- It tells iOS 3 that it's on an iPhone 3GS.
+
+The startup files, the kernel and the baseband aren't changed.
 
 ## Folders
 
-- `tools/` – the command-line tools (Theos project):
-  - `ios3_boot.c` – installs, starts and reports on the old iOS (`ios3_boot go`, `go2`, `web`).
-  - `sbhelper.c` – the helper loaded into the old SpringBoard (IOKit converter, screen, notes).
-  - `ios3_disk.c`, `ios2_disk.c`, `decrypt_rootfs.c`, `unpack_ios3.c` – disk and install steps.
-  - `pid1shim.c`, `pidtest.c`, `gpuprobe.c` and small test tools.
-  - `ios2glue/` – the armv6 build for iOS 2's helper.
-- `app/` – the Thr0wback app (slider, install screens, report).
-- `hfs_resize/`, `serve_file/` – small helper tools.
+- `tools/`: the command-line tools (Theos)
+  - `ios3_boot.c`: installs and starts the old iOS, and makes the report
+  - `sbhelper.c`: the helper (screen, converter, sound, Wi-Fi)
+  - `pid1shim.c`: lets iOS 3's launchd run next to iOS 4's
+  - `ios3_disk.c`, `ios2_disk.c`, `decrypt_rootfs.c`, `unpack_ios3.c`: the install steps
+  - `ios2glue/`: builds the helper for iOS 2
+- `app/`: the Thr0wback app
+- `hfs_resize/`, `serve_file/`: small extra tools
 
 ## Build
 
-Needs Theos. In `tools/`: `make` (and `sh ios2glue/build.sh` for the iOS 2 helper). In `app/`: `make package`.
+You need [Theos](https://theos.dev). In `tools/`, run `make`, then `sh ios2glue/build.sh` for iOS 2's helper.
+In `app/`, run `make package`.
 
-## Notes
+## Something broke?
 
-- Apple's firmware isn't in this repo. The install step downloads it from Apple on the phone.
-- The activation screen is left as it is.
+Hold Power and Home for 10 seconds to go back to iOS 4. Then open Thr0wback, Extras, Tools, Send report.
+Read the report before you share it, and don't post it in public: it's a log from your phone.
+
+## Credits
+
+Made by Omar with Claude, an AI by Anthropic, which wrote much of the code.
+Apple's firmware isn't in this repo. Not made or approved by Apple.

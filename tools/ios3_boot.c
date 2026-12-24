@@ -314,7 +314,7 @@ extern launch_data_t launch_msg(const launch_data_t);
 extern int proc_kmsgbuf(void *buffer, uint32_t buffersize) __attribute__((weak_import));
 #endif
 
-#define VERSION   "0.1.130"
+#define VERSION   "0.1.131"
 #define PAGE      18                          /* report lines per screen */
 #define W         40                          /* screen width */
 #define SHIM_IN   "/usr/lib/thr0wback-pid1.dylib" /* in iOS 3 */
@@ -682,6 +682,22 @@ static int word_at(const char *line, const char *w) {
 	return 0;
 }
 
+/* (0.1.131) an IPv6 address others on the internet could know this phone by, or one made from its MAC: how long it
+ * is at p, 0 if it isn't one. (::1, times like 12:34:56 and MAC addresses aren't) */
+static size_t is_ip6(const char *p, size_t n) {
+	size_t i, d = 0;
+	int c = 0, two = 0;
+	if (n < 6 || !strchr("23fF", p[0])) return 0;
+	for (i = 0; i < n && (hexc((unsigned char)p[i]) || p[i] == ':'); i++) {
+		if (p[i] == ':') {
+			if (!c && d != 4) return 0; /* 2001:, fe80:, fd12: */
+			if (i && p[i - 1] == ':') two = 1;
+			c++, d = 0;
+		} else if (++d > 4) return 0;
+	}
+	return c == 7 || (two && c >= 2) ? i : 0;
+}
+
 static int is_mac(const char *p) {
 	int k;
 	for (k = 0; k < 6; k++)
@@ -715,6 +731,12 @@ static size_t scrub(const char *in, size_t n, char *out, size_t cap) {
 					const char *x = "xx:xx:xx:xx:xx:xx";
 					for (; *x && o + 1 < cap; x++) out[o++] = *x;
 					j += 17;
+					continue;
+				}
+				if ((j == i || (!hexc((unsigned char)in[j - 1]) && in[j - 1] != ':')) && (l = is_ip6(in + j, e - j))) { /* (0.1.131) */
+					const char *x = "(IPv6)";
+					for (; *x && o + 1 < cap; x++) out[o++] = *x;
+					j += l;
 					continue;
 				}
 				while (r < e && hexc((unsigned char)in[r])) r++;
@@ -2111,6 +2133,34 @@ static int helper_put(char *err, size_t esz) {
 	return 0;
 }
 
+/* (0.1.131) for the helper in iOS 3's configd: iOS 4's DNS servers (its resolv.conf, IPv4 only), while iOS 4 is
+ * still there; and its try mark off, so this start tries it */
+static void L(const char *fmt, ...);
+static void net_ready(void) {
+	const char *conf = "/private/var/run/resolv.conf";
+	char p[1100], b[2048], out[128] = "";
+	size_t l = 0;
+	char *s;
+	int fd, n = -1, k = 0;
+#ifdef TEST
+	conf = getenv("TEST_RESOLV") ? getenv("TEST_RESOLV") : "/nonexistent";
+#endif
+	if (!in3(p, sizeof p, "/private/var/log/thr0wback-net.try")) (void)unlink(p);
+	if ((fd = open(conf, O_RDONLY)) >= 0) n = (int)read(fd, b, sizeof b - 1), close(fd);
+	b[n > 0 ? n : 0] = 0;
+	for (s = strtok(b, "\r\n"); s && k < 3; s = strtok(NULL, "\r\n")) {
+		unsigned a[4];
+		int e = 0;
+		if (sscanf(s, "nameserver %u.%u.%u.%u%n", &a[0], &a[1], &a[2], &a[3], &e) != 4 || !e || (s[e] && s[e] != ' ')) continue;
+		if (a[0] > 255 || a[1] > 255 || a[2] > 255 || a[3] > 255 || !a[0] || a[0] == 127) continue;
+		l += (size_t)snprintf(out + l, sizeof out - l, "%u.%u.%u.%u\n", a[0], a[1], a[2], a[3]), k++;
+	}
+	if (in3(p, sizeof p, "/private/var/log/thr0wback-dns.txt")) return;
+	(void)unlink(p); /* (never an old network's) */
+	if (l && (fd = open(p, O_WRONLY | O_CREAT | O_TRUNC, 0644)) >= 0) (void)write_all(fd, out, l), close(fd);
+	L("Wi-Fi: iOS 4 has %d DNS server%s (0.1.131)\n", k, k == 1 ? "" : "s");
+}
+
 /* after the test: the SpringBoard helper stays on #5 (so SpringBoard gets it) only if iOS 3 could load it */
 static void sb_keep(void) {
 	char p[1100], t[sizeof sb_res];
@@ -3400,6 +3450,7 @@ static int go(void) {
 	stamp(when, sizeof when, t0);
 	L("started %s (%s)%s\n", when, VERSION, os2 ? ": iOS 2, in its folder" : "");
 	L("SpringBoard helper: %s\n", sb_res);
+	if (!os2) net_ready();
 	if (os2) L("iOS 2: loader: %s, memory translator: %s (0.1.101)\n", dyld_now, vmx_ok ? "on" : "off");
 	{
 		unsigned long long fr, all;
@@ -4023,7 +4074,7 @@ static void line_prog(const char *s, const char *end, char *out, size_t cap) {
 /* a helper's note line ("SB 12: ...", "MS 3: ...", "H? 40: ..."): 0 SpringBoard's, 1 mediaserverd's, 2 another's;
  * -1 if it isn't one */
 static int note_kind(const char *s) {
-	int k = !strncmp(s, "SB ", 3) ? 0 : !strncmp(s, "MS ", 3) ? 1 : !strncmp(s, "H? ", 3) ? 2 : -1;
+	int k = !strncmp(s, "SB ", 3) ? 0 : !strncmp(s, "MS ", 3) ? 1 : !strncmp(s, "H? ", 3) ? 2 : !strncmp(s, "CD ", 3) ? 3 : -1; /* (0.1.131: configd) */
 	return k >= 0 && s[3] >= '0' && s[3] <= '9' && strstr(s, ": ") ? k : -1;
 }
 
@@ -4032,11 +4083,12 @@ static int note_kind(const char *s) {
 static void rep_out(void) {
 	static char buf[262144], eprog[16][32];
 	static uline_t ue[16], up[512], ud[24], um[8], ug[32], us[32], ub[8], uf[16];
-	static uniq_t qe, qp, qd, qm, qg, qs, qb, qf;
+	static uline_t uw[48];
+	static uniq_t qe, qp, qd, qm, qg, qs, qb, qf, qw;
 	static char mk[64];
 	const char *lastpic = NULL;
 	char p[1100], prog[64] = "", clean[1400], line[1440], lp[32];
-	int lines = 0, starts = 0, e, notes[3] = {0, 0, 0}, nk, k, bmore = 0;
+	int lines = 0, starts = 0, e, notes[4] = {0, 0, 0, 0}, nk, k, bmore = 0;
 	long zeros;
 	unsigned i;
 	char *s;
@@ -4045,7 +4097,8 @@ static void rep_out(void) {
 	uniq_init(&qs, us, 32); /* (its numbers: not counted, so each start's same notes are one, with how many) */
 	uniq_init(&qb, ub, 8); /* (0.1.34: the same way) */
 	uniq_init(&qf, uf, 16); /* (0.1.79: how fast the helper draws: first, so the short report always has it) */
-	qd.exact = qm.exact = qg.exact = 1;
+	uniq_init(&qw, uw, 48); /* (0.1.131) Wi-Fi: configd's notes, but the ones about files */
+	qd.exact = qm.exact = qg.exact = qw.exact = 1;
 	P("-- 6. what iOS 3's programs printed --\n");
 	if (in3(p, sizeof p, OUT3) || read_tail(p, buf, sizeof buf) < 0) {
 		P("nothing saved yet (go 0.1.15+ does)\n");
@@ -4062,7 +4115,10 @@ static void rep_out(void) {
 		} else if ((nk = note_kind(s)) >= 0) { /* the helper's: ios3_boot web shows them all */
 			char *t = strstr(s, ": ") + 2, *f;
 			notes[nk]++;
-			if (strstr(t, "main thread")) { /* where SpringBoard's main thread was (0.1.27) */
+			if (nk == 3) {
+				if ((f = strstr(t, " from 0x"))) *f = 0;
+				if (strncmp(t, "open /", 6) && strncmp(t, "stat ", 5) && strncmp(t, "lstat ", 6) && strncmp(t, "access ", 7)) (void)uniq_add(&qw, t);
+			} else if (strstr(t, "main thread")) { /* where SpringBoard's main thread was (0.1.27) */
 				static const char wh[] = "where SpringBoard's main thread is, ";
 				if ((f = strstr(t, " from 0x"))) *f = 0;
 				(void)uniq_add(&qm, strncmp(t, wh, sizeof wh - 1) ? t : t + sizeof wh - 1);
@@ -4147,6 +4203,13 @@ static void rep_out(void) {
 		squeeze(clean);
 		counted(line, sizeof line, uf[i].n, clean);
 		PW(line, 4);
+	}
+	if (qw.n) P("Wi-Fi (the helper in configd):\n"); /* (0.1.131) */
+	for (i = 0; i < qw.n; i++) {
+		scrub(uw[i].s, strlen(uw[i].s), clean, sizeof clean);
+		squeeze(clean);
+		counted(line, sizeof line, uw[i].n, clean);
+		PW(line, 3);
 	}
 	if (qs.n || lastpic) P("the screen, drawn by the helper with the main chip:\n");
 	for (i = 0; i < qs.n && i < 28; i++) { /* (0.1.33: 20, the swap's calls; 0.1.34: 28, the light) */
@@ -5319,9 +5382,10 @@ static const struct {
 	char tag[3];
 	const char *title, *prog;
 	mimg_t *img;
-} hl[3] = {{"SB", "SpringBoard", SB_DIR "/SpringBoard", &sb_img},
+} hl[4] = {{"SB", "SpringBoard", SB_DIR "/SpringBoard", &sb_img},
            {"MS", "mediaserverd", "/usr/sbin/mediaserverd", &ms_img},
-           {"H?", "other programs", NULL, NULL}};
+           {"H?", "other programs", NULL, NULL},
+           {"CD", "configd (Wi-Fi, 0.1.131)", NULL, NULL}};
 
 /* the return addresses after " from " in a note (at most max): how many; *tl: the length of the text before them */
 static int hl_frames(const char *s, size_t *tl, uint32_t *a, int max) {
@@ -5377,7 +5441,7 @@ static void W_helper(void) {
 		int u;
 		long t;
 		if (nl) *nl = 0;
-		for (g = 0; g < 3 && (strncmp(s, hl[g].tag, 2) || s[2] != ' '); g++)
+		for (g = 0; g < 4 && (strncmp(s, hl[g].tag, 2) || s[2] != ' '); g++)
 			;
 		if (g < 3 && (c = strstr(s, ": ")) && strncmp(c + 2, "gpu ", 4)) { /* (gpu notes: the graphics chip's section) */
 			t = atol(s + 3);

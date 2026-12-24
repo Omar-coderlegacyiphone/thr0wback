@@ -829,9 +829,43 @@ static int stem_class(const char *a, char *out) {
 	return n;
 }
 
+/* --- wlan start --- */
+/* (0.1.131) Wi-Fi: iOS 3's configd looks for "AppleWireless80211"; iOS 4's kernel has the same driver family as
+ * "AppleBCMWLAN" (2.55's report). The name in list (NUL after each, an empty one at the end) of the Wi-Fi chip's
+ * driver itself, not one of its helpers (out: 128 bytes) */
+static int wlan_pick(const char *list, char *out) {
+	static const char *const not_it[] = {"client", "manager", "interface", "event", "firmware", "queue", "skywalk"};
+	const char *c;
+	int n = 0;
+	unsigned i;
+	for (c = list; c && *c; c += strlen(c) + 1) {
+		if (!strcmp(c, "AppleBCMWLAN")) {
+			strcpy(out, c);
+			return 1;
+		}
+		if (!ci_has(c, "wlan") || strlen(c) > 63) continue;
+		for (i = 0; i < sizeof not_it / sizeof not_it[0] && !ci_has(c, not_it[i]); i++)
+			;
+		if (i == sizeof not_it / sizeof not_it[0] && !n++) strcpy(out, c);
+	}
+	return n == 1; /* (more than one: don't guess) */
+}
+/* --- wlan end --- */
+#if !IOS2
+static int is_net(void) { return !strcmp(tag, "CD"); }
+static int wlan_class(const char *a, char *out) {
+	if (!is_net() || !ci_has(a, "80211")) return 0;
+	load_klist();
+	return wlan_pick(klist, out);
+}
+#endif
+
 /* the class to give instead of one this phone doesn't have (out: 128 bytes); 0 if there's none */
 static int find_alt(const char *a, char *out) {
 	unsigned i;
+#if !IOS2
+	if (is_net()) return wlan_class(a, out); /* (0.1.131) configd: the Wi-Fi chip only, nothing else swapped */
+#endif
 	for (i = 0; i < sizeof renamed / sizeof renamed[0]; i++)
 		if (!strcmp(a, renamed[i][0])) {
 			if (!has_class(renamed[i][1])) return 0;
@@ -914,6 +948,9 @@ static int name_swap(const char *a, char *g) {
 	if (!*a || strlen(a) > 63) return 0;
 	if (!(st = sw_get(1, a, g))) {
 		if (has_name(a)) st = 1;
+#if !IOS2
+		else if (is_net()) st = wlan_class(a, g) && has_name(g) ? 2 : 3; /* (0.1.131) */
+#endif
 		else if (ci_has(a, "clcd") && lcd_name(g)) st = 2;
 		else if (safe_part(a) && chip_name(a, g) && has_name(g)) st = 2;
 		else st = 3;
@@ -6492,6 +6529,196 @@ static void cr_on(void) {
 }
 #endif
 
+
+#if !IOS2
+/* ---------- iOS 3's configd: Wi-Fi and the internet (0.1.131) ---------- */
+
+/* iOS 4 joined the network, and its kernel keeps the link up: in iOS 3 en0 has its address and router (2.55's
+ * report). Two things are missing: iOS 3 doesn't find the Wi-Fi chip (no list, no bars: wlan_pick), and maybe no
+ * server that turns names into numbers (DNS). This part gives it the second, only if iOS 3 has none. */
+#define NET_TRY "/private/var/log/thr0wback-net.try" /* there: this is in configd, less than 40 s so far (pid1shim.c) */
+#define NET_DNS "/private/var/log/thr0wback-dns.txt" /* iOS 4's servers, one a line (ios3_boot go) */
+
+/* --- net start --- */
+/* an IPv4 address in s (up to a space or the line's end), in out (16 bytes) */
+static int net_ip(const char *s, char *out) {
+	int k, n = 0;
+	for (k = 0; k < 4; k++) {
+		int v = 0, d = 0;
+		while (s[n] >= '0' && s[n] <= '9' && d < 3) v = v * 10 + (s[n] - '0'), n++, d++;
+		if (!d || v > 255 || (k < 3 && s[n++] != '.')) return 0;
+	}
+	if (s[n] && s[n] != '\n' && s[n] != '\r' && s[n] != ' ') return 0;
+	memcpy(out, s, (size_t)n);
+	out[n] = 0;
+	return strcmp(out, "0.0.0.0") && strncmp(out, "127.", 4);
+}
+/* the servers to give (at most 3): iOS 4's while it's the network iOS 4 was on (first: its router), else the router */
+static int net_pick(const char *file, const char *first, const char *router, char out[3][16]) {
+	int n = 0;
+	const char *p = strcmp(first, router) ? NULL : file;
+	while (p && *p && n < 3) {
+		if (net_ip(p, out[n])) n++;
+		p = strchr(p, '\n');
+		if (p) p++;
+	}
+	if (!n && net_ip(router, out[0])) n = 1;
+	return n;
+}
+/* give them now? has: iOS 3 has some; ours: this gave them, for the router was */
+static int net_need(int has, int ours, const char *was, const char *router) {
+	if (!router[0]) return 0;
+	return !has || (ours && strcmp(was, router));
+}
+/* --- net end --- */
+
+typedef const void *(*sc_new_f)(const void *, CFStringRef, void *, void *);
+typedef const void *(*sc_get_f)(const void *, CFStringRef);
+typedef unsigned char (*sc_set_f)(const void *, CFStringRef, const void *);
+static struct {
+	unsigned (*nap)(unsigned);
+	int (*del)(const char *);
+	sc_new_f mk;
+	sc_get_f get;
+	sc_set_f set;
+	const void *(*arr)(const void *, const void **, long, const void *);
+	const void *(*dict)(const void *, const void **, const void **, long, const void *, const void *);
+	const void *cb_arr, *cb_key, *cb_val;
+	char file[256];
+} net;
+
+/* the text of k in the dictionary d; for a list, how many it has (s: its first) */
+static int net_get(const void *d, const char *k, char *s, size_t cap) {
+	CFStringRef key;
+	const void *v;
+	int n = 0;
+	s[0] = 0;
+	if (!d || !(key = CFStringCreateWithCString(NULL, k, UTF8))) return 0;
+	if ((v = CFDictionaryGetValue((CFDictionaryRef)d, key))) {
+		if (CFGetTypeID(v) == CFStringGetTypeID()) n = CFStringGetCString((CFStringRef)v, s, (long)cap, UTF8) != 0;
+		else n = (int)CFArrayGetCount(v);
+	}
+	CFRelease(key);
+	return n;
+}
+static const void *net_value(const void *st, const char *name) {
+	CFStringRef k = CFStringCreateWithCString(NULL, name, UTF8);
+	const void *v = k ? net.get(st, k) : NULL;
+	if (k) CFRelease(k);
+	return v;
+}
+static int net_give(const void *st, const char *svc, char ip[3][16], int n) {
+	const void *a[3], *arr, *d = NULL;
+	CFStringRef k, key;
+	char name[160];
+	int i, m = 0, ok = 0;
+	snprintf(name, sizeof name, "State:/Network/Service/%s/DNS", svc);
+	for (i = 0; i < n; i++)
+		if ((a[m] = CFStringCreateWithCString(NULL, ip[i], UTF8))) m++;
+	arr = m ? net.arr(NULL, a, m, net.cb_arr) : NULL;
+	k = CFStringCreateWithCString(NULL, "ServerAddresses", UTF8);
+	key = CFStringCreateWithCString(NULL, name, UTF8);
+	if (arr && k && key) {
+		const void *ks[1], *vs[1];
+		ks[0] = k, vs[0] = arr;
+		if ((d = net.dict(NULL, ks, vs, 1, net.cb_key, net.cb_val))) ok = net.set(st, key, d) != 0;
+	}
+	if (d) CFRelease(d);
+	if (key) CFRelease(key);
+	if (k) CFRelease(k);
+	if (arr) CFRelease(arr);
+	for (i = 0; i < m; i++) CFRelease(a[i]);
+	return ok;
+}
+static void *net_run(void *arg) {
+	static char first[64], was[64], ours[80];
+	const void *st = NULL;
+	int t = 0, gave = 0, step = 3, before = -1;
+	(void)arg;
+	for (;;) {
+		char router[64], svc[80], x[64], ip[3][16];
+		const void *g, *d;
+		int has, n;
+		(void)net.nap((unsigned)step);
+		t += step;
+		if (t >= 40 && net.del) (void)net.del(NET_TRY), net.del = NULL; /* it runs well with this in it */
+		if (t > 60) step = 10;
+		if (!st) {
+			CFStringRef me = CFStringCreateWithCString(NULL, "thr0wback", UTF8);
+			if (me) st = net.mk(NULL, me, NULL, NULL), CFRelease(me);
+			if (!st) continue;
+		}
+		g = net_value(st, "State:/Network/Global/IPv4");
+		(void)net_get(g, "Router", router, sizeof router);
+		(void)net_get(g, "PrimaryService", svc, sizeof svc);
+		if (g) CFRelease(g);
+		if (!g || !svc[0]) {
+			if (before) before = 0, note(2, "wifi: iOS 3 has no network now (0.1.131)");
+			continue;
+		}
+		if (!first[0]) cpy(first, sizeof first, router);
+		d = net_value(st, "State:/Network/Global/DNS");
+		has = net_get(d, "ServerAddresses", x, sizeof x) > 0;
+		if (d) CFRelease(d);
+		if (before != 1 + has) {
+			before = 1 + has;
+			note(2, "wifi: iOS 3 has a network, %s (0.1.131)", !has ? "but no DNS server" : gave ? "and a DNS server (given)" : "and its own DNS server");
+		}
+		if (gave < 20 && net_need(has, !strcmp(ours, svc), was, router) && (n = net_pick(net.file, first, router, ip))) {
+			int ok = net_give(st, svc, ip, n);
+			gave++;
+			cpy(was, sizeof was, router), cpy(ours, sizeof ours, svc);
+			note(2, "wifi: gave iOS 3 %d DNS server%s (%s): %s (0.1.131)", n, n == 1 ? "" : "s", strcmp(first, router) || !net.file[0] ? "the router" : "iOS 4's", ok ? "ok" : "it said no");
+		}
+	}
+	return NULL;
+}
+static void net_on(void) {
+	int (*mk)(pthread_t *, const pthread_attr_t *, void *(*)(void *), void *) =
+	    (int (*)(pthread_t *, const pthread_attr_t *, void *(*)(void *), void *))dlsym(RTLD_DEFAULT, "pthread_create");
+	pthread_t t;
+	int fd = open(NET_TRY, O_WRONLY | O_CREAT, 0644);
+	ssize_t l;
+	if (fd >= 0) close(fd);
+	if ((fd = open(NET_DNS, O_RDONLY)) >= 0) {
+		if ((l = read(fd, net.file, sizeof net.file - 1)) > 0) net.file[l] = 0;
+		close(fd);
+	}
+	net.nap = (unsigned (*)(unsigned))dlsym(RTLD_DEFAULT, "sleep");
+	net.del = (int (*)(const char *))dlsym(RTLD_DEFAULT, "unlink");
+	net.mk = (sc_new_f)dlsym(RTLD_DEFAULT, "SCDynamicStoreCreate");
+	net.get = (sc_get_f)dlsym(RTLD_DEFAULT, "SCDynamicStoreCopyValue");
+	net.set = (sc_set_f)dlsym(RTLD_DEFAULT, "SCDynamicStoreSetValue");
+	net.arr = (const void *(*)(const void *, const void **, long, const void *))dlsym(RTLD_DEFAULT, "CFArrayCreate");
+	net.dict = (const void *(*)(const void *, const void **, const void **, long, const void *, const void *))dlsym(RTLD_DEFAULT, "CFDictionaryCreate");
+	net.cb_arr = dlsym(RTLD_DEFAULT, "kCFTypeArrayCallBacks");
+	net.cb_key = dlsym(RTLD_DEFAULT, "kCFTypeDictionaryKeyCallBacks");
+	net.cb_val = dlsym(RTLD_DEFAULT, "kCFTypeDictionaryValueCallBacks");
+	if (!mk || !net.nap || !net.mk || !net.get || !net.set || !net.arr || !net.dict || !net.cb_arr || !net.cb_key || !net.cb_val)
+		note(2, "wifi: can't look after the DNS (a function isn't there) (0.1.131)");
+	else if (mk(&t, NULL, net_run, NULL)) note(2, "wifi: can't look after the DNS (no thread) (0.1.131)");
+}
+
+/* configd's talk with the Wi-Fi driver, each kind once: the number of what it asks and the answer. Never what's
+ * in it (network names, addresses, keys) */
+extern int ioctl(int, unsigned long, ...);
+static int t_ioctl(int fd, unsigned long req, ...) {
+	va_list ap;
+	void *arg;
+	int r, e;
+	va_start(ap, req);
+	arg = va_arg(ap, void *);
+	va_end(ap);
+	r = ioctl(fd, req, arg);
+	if (!ready || !is_net() || ((req & 0xffff) != 0x69c8 && (req & 0xffff) != 0x69c9) || !arg) return r;
+	e = errno;
+	note(0, "wifi: %s %u (%u bytes): %s", (req & 0xffff) == 0x69c8 ? "set" : "get", (unsigned)g32((char *)arg + 16),
+	     (unsigned)g32((char *)arg + 24), r < 0 ? strerror(e) : "ok");
+	errno = e;
+	return r;
+}
+#endif
+
 __attribute__((constructor)) static void start(void) {
 	const char *t = getenv("THR0WBACK_T0");
 	int inserted = t != NULL; /* put into SpringBoard by the pid1 helper (not just opened by a test) */
@@ -6510,6 +6737,9 @@ __attribute__((constructor)) static void start(void) {
 	if ((q = dlsym(RTLD_DEFAULT, "CACurrentMediaTime")) && dladdr(q, &di)) qc_hdr = (const struct mach_header *)di.dli_fbase;
 	if (getprogname() && !strcmp(getprogname(), "mediaserverd")) memcpy(tag, "MS", 3), fake_model = inserted;
 	else if (getprogname() && !strcmp(getprogname(), "SpringBoard")) fake_model = inserted;
+#if !IOS2
+	else if (inserted && getprogname() && !strcmp(getprogname(), "configd")) memcpy(tag, "CD", 3); /* (0.1.131) */
+#endif
 	else memcpy(tag, "H?", 3), scr_is_app = inserted && apps_on; /* (0.1.57) a normal app; (0.1.60) light, and no model trick */
 	sc_kill = (int (*)(int, int))dlsym(RTLD_DEFAULT, "kill");
 	vm_read_f = (vm_read_ow_f)dlsym(RTLD_DEFAULT, "vm_read_overwrite");
@@ -6530,6 +6760,12 @@ __attribute__((constructor)) static void start(void) {
 	if (!strcmp(tag, "SB")) cr_on(); /* (0.1.115) */
 #else
 	if (!strcmp(tag, "SB")) note(0, "screen: iOS 3: about 50 swaps a second, 2 calls each, not 5; 1.2x between pictures (0.1.125)");
+#endif
+#if !IOS2
+	if (is_net()) { /* (0.1.131) configd: no screen, no converter, no model trick */
+		net_on();
+		return;
+	}
 #endif
 	if (scr_is_app) { /* (0.1.60) light app: no hooks, no converter, no model trick, no backlight, no fast swap thread — it
 	                   * just draws its own screen when SpringBoard names it the front app, and sits idle the rest of the
@@ -6575,5 +6811,8 @@ __attribute__((used, section("__DATA,__interpose"))) static const interpose_t in
     {(const void *)t_stat, (const void *)stat},
     {(const void *)t_lstat, (const void *)lstat},
     {(const void *)t_access, (const void *)access},
+#if !IOS2
+    {(const void *)t_ioctl, (const void *)ioctl}, /* (0.1.131) */
+#endif
 };
 #endif
