@@ -61,10 +61,19 @@ static int out_test(void) {
 	if (stat(OUT_FILE, &sb) == 0) from = sb.st_size;
 	if ((c = fork()) == 0) {
 		char *argv[] = {ME, "say", NULL};
+#ifdef IOS1
+		static short af[64]; /* (0.1.141: iOS 1 may have no posix_spawnattr_...; the helper's posix_spawn starts it) */
+		posix_spawnattr_t a = (posix_spawnattr_t)af;
+#else
 		posix_spawnattr_t a;
+#endif
 		int nul = open("/dev/null", O_RDONLY); /* stdin as launchd gives it (a socket would be left alone) */
 		if (nul > 0) dup2(nul, 0), close(nul);
+#ifdef IOS1
+		af[0] = POSIX_SPAWN_SETEXEC;
+#else
 		if (posix_spawnattr_init(&a) == 0 && posix_spawnattr_setflags(&a, POSIX_SPAWN_SETEXEC) == 0)
+#endif
 			posix_spawn(NULL, ME, NULL, &a, argv, environ);
 		_exit(4);
 	}
@@ -147,6 +156,21 @@ int main(int argc, char **argv) {
 	pid_t real = (pid_t)syscall(SYS_getpid), c = -1;
 	struct kinfo_proc kp;
 	size_t len = sizeof kp;
+#ifdef IOS1
+	{ /* (0.1.141) in place of iOS 1's programs that check, mount or erase disks (the disks here are iOS 4's) */
+		const char *b = strrchr(argv[0], '/');
+		b = b ? b + 1 : argv[0];
+		if (!strncmp(b, "fsck", 4) || !strncmp(b, "newfs", 5) || !strncmp(b, "mount", 5)) {
+			(void)write(1, "(not done here: ", 16), (void)write(1, b, strlen(b)), (void)write(1, ")\n", 2);
+			return 0;
+		}
+	}
+	{ /* (0.1.141) iOS 1's programs do this first themselves (their crt1.o): without it no Mach call works */
+		int (*mi)(void) = (int (*)(void))dlsym(RTLD_DEFAULT, "mach_init");
+		if (mi) (void)mi();
+		else printf("no mach_init\n");
+	}
+#endif
 #ifdef IOS2
 	if (argc == 2 && !strcmp(argv[1], "r9")) return r9_test();
 #endif

@@ -315,7 +315,7 @@ extern launch_data_t launch_msg(const launch_data_t);
 extern int proc_kmsgbuf(void *buffer, uint32_t buffersize) __attribute__((weak_import));
 #endif
 
-#define VERSION   "0.1.140"
+#define VERSION   "0.1.141"
 #define PAGE      18                          /* report lines per screen */
 #define W         40                          /* screen width */
 #define SHIM_IN   "/usr/lib/thr0wback-pid1.dylib" /* in iOS 3 */
@@ -339,11 +339,13 @@ static const char *step2_file = "/private/var/root/thr0wback-step2.txt";
 static const char *s2_dev = "/dev/rdisk0s5"; /* (0.1.91: step2_ok's volume: #6 for iOS 2) */
 /* (0.1.93) iOS 2: go2 and prep2 work in its folder (/private/var/ios2) as go and prep do on #5: nothing to mount */
 static int os2;
-static int os1; /* (0.1.135) iOS 1.0, in a folder too (os2 is set with it): installed and tested, not started */
+static int os1; /* (0.1.135) iOS 1.0, in a folder too (os2 is set with it): installed, tested, started (go1, 0.1.141) */
 static const char *dyld_now; /* (0.1.99) the loader in iOS 2's folder */
 static int vmx_ok; /* (0.1.101) the memory translator runs */
 static int bind_now; /* (0.1.98) iOS 2: DYLD_BIND_AT_LAUNCH=1 (everything bound before main, as iOS 2's own prebound programs) */
 static int os_ok(void);
+static const char *ios1go = "/private/var/root/thr0wback-ios1-go.txt"; /* (0.1.141) iOS 1's last start: its crashes */
+static time_t t0;
 static const char *last_os = "/private/var/root/thr0wback-last-os.txt"; /* which iOS go started last: the report's */
 static const char *os_name = "iOS 3", *os_full = "iOS 3.1.3", *os_part = "#5", *os_room = "1 GB", *os_cmd = "";
 static const char *model_src = "N88AP.plist"; /* SpringBoard's model file copied for the iPhone 4: the 3GS's (iOS 2: the 3G's) */
@@ -1354,7 +1356,12 @@ static int vmx_settle(pid_t pid, mach_port_t t, char *how, size_t hsz) {
 	kern_return_t k;
 	int ok = 0;
 	if (!task_get_special_port(t, TASK_KERNEL_PORT, &x) && vmx_ours(x)) {
+		int i;
 		snprintf(how, hsz, "kept");
+		pthread_mutex_lock(&vmx_mu);
+		for (i = 0; i < VMX_MAX; i++)
+			if (vmx_t[i].ours == x) vmx_t[i].cleared = 0; /* (0.1.141) another program now: its libraries' place again */
+		pthread_mutex_unlock(&vmx_mu);
 		(void)mach_port_deallocate(mach_task_self(), x);
 		(void)mach_port_deallocate(mach_task_self(), t);
 		ok = 1;
@@ -1857,6 +1864,51 @@ static void xc_region(task_t t, uint32_t a) {
 	       bi.protection & 2 ? "w" : "-", bi.protection & 4 ? "x" : "-", bi.max_protection & 1 ? "r" : "-", bi.max_protection & 2 ? "w" : "-",
 	       bi.max_protection & 4 ? "x" : "-");
 }
+/* (0.1.141) iOS 1 running: a program's file by its (short) name, and what stopped it or where it waits, into one
+ * file for the report. At most 2 of each program, 24 in all */
+static int xc_going, xc_said;
+static struct { char n[20]; int c; } xc_seen[32];
+static const char *xc_file(const char *name) {
+	static char f[300];
+	static const char *const at[] = {"/usr/sbin", "/usr/libexec", "/sbin", "/usr/bin", "/bin", SB_DIR, "/System/Library/CoreServices", NULL};
+	int i;
+	char q[1100];
+	for (i = 0; at[i]; i++) {
+		snprintf(f, sizeof f, "%s/%.17s", at[i], name);
+		if (!in3(q, sizeof q, f) && !access(q, F_OK)) return f;
+	}
+	snprintf(f, sizeof f, "%.17s", name);
+	return f;
+}
+static void xc_save(const char *head) {
+	int fd = open(ios1go, O_WRONLY | O_CREAT | O_APPEND, 0644);
+	if (fd < 0) return;
+	(void)write_all(fd, head, strlen(head));
+	(void)write_all(fd, xcd, strlen(xcd));
+	(void)fsync(fd);
+	close(fd);
+}
+static int xc_name(task_t t, char *nm, size_t cap) { /* the program's name; its number */
+	struct kinfo_proc k;
+	size_t n = sizeof k;
+	int pid = -1, mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_PID, 0};
+	snprintf(nm, cap, "?");
+	if (pid_for_task(t, &pid)) return -1;
+	mib[3] = pid;
+	memset(&k, 0, sizeof k);
+	if (!sysctl(mib, 4, &k, &n, NULL, 0) && n == sizeof k) snprintf(nm, cap, "%.17s", k.kp_proc.p_comm);
+	return pid;
+}
+static int xc_new(const char *nm) { /* 1: written down */
+	int i;
+	if (xc_said >= 24) return 0;
+	for (i = 0; i < 32 && xc_seen[i].c && strcmp(xc_seen[i].n, nm); i++)
+		;
+	if (i == 32 || xc_seen[i].c >= 2) return 0;
+	snprintf(xc_seen[i].n, sizeof xc_seen[i].n, "%s", nm);
+	xc_seen[i].c++, xc_said++;
+	return 1;
+}
 /* a crash waiting at the port: written down (the first two), then it goes on as always */
 static void xc_look(void) {
 	static int seen;
@@ -1871,13 +1923,25 @@ static void xc_look(void) {
 		uint8_t rest[256];
 	} m;
 	struct { mach_msg_header_t h; NDR_record_t ndr; kern_return_t ret; } r;
-	if (!xcn) seen = 0;
+	if (!xcn || xc_going) seen = 0;
 	while (xc_port && !mach_msg(&m.h, MACH_RCV_MSG | MACH_RCV_TIMEOUT, 0, sizeof m, xc_port, 0, MACH_PORT_NULL)) {
-		if (m.h.msgh_id == 2401 && (m.h.msgh_bits & MACH_MSGH_BITS_COMPLEX) && m.b.msgh_descriptor_count == 2 && seen++ < 2) {
+		if (m.h.msgh_id == 2401 && (m.h.msgh_bits & MACH_MSGH_BITS_COMPLEX) && m.b.msgh_descriptor_count == 2 && (xc_going || seen++ < 2)) {
+			char nm[40], hd[120];
+			int pid = 0;
+			if (xc_going) {
+				pid = xc_name(m.t.name, nm, sizeof nm);
+				if (!xc_new(nm)) goto next;
+				xcn = 0, xcd[0] = 0, xc_prog = xc_file(nm);
+			}
 			X("   the crash: kind %d, code %x %x\n", (int)m.exc, m.cnt > 0 ? (unsigned)m.code[0] : 0, m.cnt > 1 ? (unsigned)m.code[1] : 0);
 			if (m.cnt > 1) xc_region(m.t.name, (uint32_t)m.code[1]);
 			xc_thread(m.t.name, m.th.name);
+			if (xc_going) {
+				snprintf(hd, sizeof hd, "%ld s: %s[%d] crashed:\n", (long)(time(NULL) - t0), nm, pid);
+				xc_save(hd);
+			}
 		}
+	next:
 		memset(&r, 0, sizeof r);
 		r.h.msgh_bits = MACH_MSGH_BITS(MACH_MSGH_BITS_REMOTE(m.h.msgh_bits), 0);
 		r.h.msgh_size = sizeof r, r.h.msgh_remote_port = m.h.msgh_remote_port, r.h.msgh_id = m.h.msgh_id + 100;
@@ -1900,6 +1964,13 @@ static void xc_stuck(pid_t c) {
 		(void)vm_deallocate(mach_task_self(), (vm_address_t)th, n * sizeof th[0]);
 	}
 	(void)mach_port_deallocate(mach_task_self(), t);
+}
+static void xc_waits(const char *name, pid_t c) { /* (0.1.141) while iOS 1 runs: where this program is now */
+	char hd[120];
+	xcn = 0, xcd[0] = 0, xc_prog = xc_file(name);
+	xc_stuck(c);
+	snprintf(hd, sizeof hd, "%ld s: %s[%d] is running:\n", (long)(time(NULL) - t0), name, (int)c);
+	xc_save(hd);
 }
 #define XC_MASK (EXC_MASK_BAD_ACCESS | EXC_MASK_BAD_INSTRUCTION | EXC_MASK_ARITHMETIC | EXC_MASK_SOFTWARE | EXC_MASK_BREAKPOINT)
 static struct { exception_mask_t m[EXC_TYPES_COUNT]; mach_port_t p[EXC_TYPES_COUNT]; exception_behavior_t b[EXC_TYPES_COUNT]; thread_state_flavor_t f[EXC_TYPES_COUNT]; mach_msg_type_number_t n; } xc_old;
@@ -2114,7 +2185,12 @@ static int dyld_put(int which) {
 	char d[1100], k[1100], src[1100];
 	struct stat st;
 	int we = 0, r;
-	if (in3(d, sizeof d, "/usr/lib/dyld") || in3(k, sizeof k, DYLD2_KEEP)) return -1;
+	if (in3(d, sizeof d, "/usr/lib/dyld") || in3(k, sizeof k, os1 ? "/usr/lib/dyld.ios1" : DYLD2_KEEP)) return -1;
+	if (os1) { /* (0.1.141) iOS 1: its own (written over by ios1_fix), never another one */
+		if (which || stat(k, &st) || copy_file(k, d, 0755, 0, 0)) return -1;
+		dyld_now = "iOS 1's";
+		return 0;
+	}
 	if (stat(k, &st)) { /* first time: keep iOS 2's own */
 		if (stat(d, &st) || copy_file(d, k, 0755, 0, 0)) return -1;
 	}
@@ -2445,7 +2521,7 @@ static int prep(void) {
 	int r = 1, n;
 	printf("ios3_boot %s prep%s\n", VERSION, os_cmd);
 	if (!(s2_ok = os_ok())) {
-		if (os2) printf("NOT STARTED: iOS 2 isn't installed.\nFirst: Extras, New operating system.\n");
+		if (os2) printf("NOT STARTED: %s isn't installed.\nFirst: Extras, New operating system.\n", os_name);
 		else printf("NOT STARTED: %s.\nFirst: ios3_disk install\n", s2_why);
 		return 1;
 	}
@@ -2513,7 +2589,6 @@ typedef struct {
 
 static int logfd = -1, log_full;
 static size_t log_size;
-static time_t t0;
 
 static void L(const char *fmt, ...) { /* to the boot log */
 	char b[600];
@@ -2653,6 +2728,7 @@ static long tnap_us;
 static void nap_us(unsigned us) { tnap_us += us; }
 static void remount_ro(void) { L("iOS 4 /: read-only\n"); }
 static pid_t start_ios3(void) { return 4242; }
+static void xc_waits(const char *name, pid_t c) { L("(test: where %s[%d] waits)\n", name, (int)c); }
 static pid_t wait_ios3(pid_t p, int *st) {
 	(void)p;
 	if (tdone == 2) return *st = texit << 8, 4242;
@@ -2777,9 +2853,11 @@ static void remount_ro(void) {
 /* iOS 3's launchd: in a chroot on #5, with no bootstrap port (as process 1 has none) and the helper. Its
  * own output goes to OUT3 too; THR0WBACK_T0 tells the helper when this start began */
 static pid_t start_ios3(void) {
+	int i, nul, out, top, xc = os1 && xc_on(); /* (0.1.141: iOS 1's programs' crashes come here first) */
 	pid_t c = fork();
-	int i, nul, out, top;
 	sigset_t s;
+	if (c && xc) xc_off();
+	if (c && os1) xc_going = 1;
 	if (c) {
 		if (c > 0 && os2) vmx_adopt(c); /* (0.1.102) */
 		return c;
@@ -2827,7 +2905,14 @@ static void save_kmsg(void) {
 	}
 }
 
-static void nap(long el) { sleep(el < 180 ? 2 : el < 1800 ? 10 : 60); }
+static void nap(long el) {
+	if (os1) { /* (0.1.141) */
+		int i;
+		for (i = 0; i < 20; i++) xc_look(), nap_ms(100);
+		return;
+	}
+	sleep(el < 180 ? 2 : el < 1800 ? 10 : 60);
+}
 
 /* the newest lines of a file iOS 3's programs write, on the disk now: a restart can lose them (0.1.23) */
 static void fsync_in3(const char *path) {
@@ -3482,7 +3567,7 @@ static void wd_launchd(pid_t p) { (void)p; }
 static void watch(pid_t l3, proc_t_ *prev, int np) {
 	static proc_t_ cur[1024];
 	int nc, i, st = 0, sb_n = 0, sb_pid = 0, sb_ok = 0, gt = 0;
-	long el, klast = 0, sb_t = 0;
+	long el, klast = 0, sb_t = 0, w1 = 0;
 	for (;;) {
 		pid_t w = wait_ios3(l3, &st);
 		wd_round();
@@ -3509,8 +3594,23 @@ static void watch(pid_t l3, proc_t_ *prev, int np) {
 			if (sb_pid && has_pid(cur, nc, sb_pid) && el - sb_t >= 60) sb_ok = 1; /* up for a minute: let it run */
 			cpu_meter(el, cur, nc); /* (0.1.84) */
 			/* (0.1.81) the graphics chip test: once, when the home screen has been up 40 s (or at 150 s anyway) */
-			if (!gt && ((sb_pid && has_pid(cur, nc, sb_pid) && el - sb_t >= 40) || el >= 150))
+			if (os1 && ((!w1 && el >= 25) || (w1 == 1 && el >= 70) || (w1 == 2 && el >= 130))) { /* (0.1.141) who waits, and where */
+				static const char *const who[] = {"SpringBoard", "launchctl", "launchd", NULL};
+				int k, j;
+				w1++;
+				for (k = 0; who[k]; k++)
+					for (j = 0; j < nc; j++)
+						if (cur[j].pid > 1 && !strcmp(cur[j].name, who[k])) {
+							xc_waits(who[k], cur[j].pid);
+							break;
+						}
+			}
+			if (!os1 && !gt && ((sb_pid && has_pid(cur, nc, sb_pid) && el - sb_t >= 40) || el >= 150))
 				gt = 1, gpu_test(el, sb_pid && has_pid(cur, nc, sb_pid) ? el - sb_t : -1);
+		}
+		if (os1 && el >= 180) { /* (0.1.141) a try: back to iOS 4 by itself */
+			L("%5ld end: iOS 1's 3 minutes are over\n", el);
+			break;
 		}
 		/* a SpringBoard that keeps crashing won't get better, and about 5.5 minutes without one the
 		 * watchdog restarts the phone (0.1.11), which leaves #5 not closed properly: stop first, cleanly */
@@ -3573,6 +3673,10 @@ static void out_start(const char *when) {
 	}
 }
 
+static int ios1_disks(char *err, size_t esz);
+static int ios1_fix(char *err, size_t esz);
+static int ios1_ready(int helper);
+static void ios1_dirs(void);
 static int go(void) {
 	static proc_t_ base[1024];
 	char err[1200] = "", when[32], names[600] = "";
@@ -3583,14 +3687,14 @@ static int go(void) {
 	int ld[2], nld = 0; /* (0.1.100) iOS 2: the newer loaders that could be put in its folder */
 	printf("ios3_boot %s go%s\n", VERSION, os_cmd);
 	if (!(s2_ok = os_ok())) {
-		if (os2) printf("NOT STARTED: iOS 2 isn't installed.\nFirst: Extras, New operating system.\n");
+		if (os2) printf("NOT STARTED: %s isn't installed.\nFirst: Extras, New operating system.\n", os_name);
 		else printf("NOT STARTED: %s.\nFirst: ios3_disk install\n", s2_why);
 		return 1;
 	}
 	if (mount5(1, err, sizeof err)) goto not_started;
 	prep_status();
 	if (pr.missing[0]) {
-		snprintf(err, sizeof err, "iOS 3 file missing: %s", pr.missing);
+		snprintf(err, sizeof err, "%s file missing: %s", os_name, pr.missing);
 		goto not_started;
 	}
 	if (!pr.record || pr.risky_left || !pr.helper) {
@@ -3612,6 +3716,7 @@ static int go(void) {
 	       "Back to iOS 4: hold Power + Home\nfor 10 s. Then Send report (in\nThr0wback: Extras, Tools).\n"
 	       "In %s: don't use Erase or Reset,\nand don't connect it to iTunes.\n",
 	       os_name, n, os_name, os_name, os_name);
+	if (os1) printf("iOS 1: a first try, 3 minutes, then the\nphone restarts into iOS 4 by itself.\n");
 	if (!ask_yes()) {
 		dev_down();
 		unmount5();
@@ -3619,7 +3724,8 @@ static int go(void) {
 		return 1;
 	}
 	if (prep_now) { /* (0.1.93) iOS 2's prep, in its folder: the phone and erase programs off first */
-		printf("Getting iOS 2 ready (first time)...\n");
+		printf("Getting %s ready (first time)...\n", os_name);
+		if (os1) ios1_dirs();
 		if (turn_off(err, sizeof err) < 0) goto not_started;
 		prep_status();
 		if (pr.risky_left) {
@@ -3629,12 +3735,20 @@ static int go(void) {
 		printf("   off: phone program %s, erase program %s\n", pr.off_cc ? "yes" : "(none found)", pr.off_ob ? "yes" : "(none found)");
 		if (model_file(err, sizeof err) < 0 || syslog_on(err, sizeof err)) goto not_started;
 	}
+	if (os1 && ios1_disks(err, sizeof err)) goto not_started; /* (0.1.141) never iOS 4's disks */
 	if (helper_put(err, sizeof err) || dev_up(err, sizeof err)) goto not_started; /* the helper: this package's */
+	if (os1 && ios1_fix(err, sizeof err)) goto not_started;
 	if (os2) sb_hide(1); /* (0.1.96) the SpringBoard helper is checked on its own, after */
 	if (os2) { /* (0.1.101) iOS 2's own loader again (0.1.99's newer ones don't keep r9), its memory requests translated */
 		char k[1100];
 		struct stat st;
-		if (!in3(k, sizeof k, DYLD2_KEEP) && !stat(k, &st) && dyld_put(0)) printf("Can't put iOS 2's loader back\n");
+		if (os1) {
+			if (dyld_put(0)) {
+				snprintf(err, sizeof err, "can't put iOS 1's loader");
+				goto not_started;
+			}
+			vmx_clron = 1;
+		} else if (!in3(k, sizeof k, DYLD2_KEEP) && !stat(k, &st) && dyld_put(0)) printf("Can't put iOS 2's loader back\n");
 		vmx_ok = !vmx_start();
 		printf("Memory translator: %s\n", vmx_ok ? "on" : "can't start");
 		ld[0] = 0, nld = 1;
@@ -3642,6 +3756,13 @@ static int go(void) {
 	n = shim_test();
 	if (os2) printf("Translator: %s\n", vmx_note()); /* (0.1.102) */
 	if (os2) sb_hide(0);
+	if (os1) { /* (0.1.141) iOS 1: what counts is whether its own launchd runs with the helper in it */
+		if (!ios1_ready(n)) {
+			snprintf(err, sizeof err, "iOS 1's launchd doesn't run with\nour helper. Send the report");
+			goto not_started;
+		}
+		n = 1;
+	}
 	if (!n) {
 		snprintf(err, sizeof err, "helper test: %s", shim_out);
 		if (os2) ios2_probe(ld, nld); /* (0.1.94) why (0.1.100: with the newer loaders, then iOS 2's back) */
@@ -3657,7 +3778,7 @@ static int go(void) {
 	sb_keep();
 	{ /* (0.1.93) which iOS this start is: the report reads its logs */
 		int fd = open(last_os, O_WRONLY | O_CREAT | O_TRUNC, 0644);
-		if (fd >= 0) (void)write_all(fd, os2 ? "2\n" : "3\n", 2), fsync(fd), close(fd);
+		if (fd >= 0) (void)write_all(fd, os1 ? "1\n" : os2 ? "2\n" : "3\n", 2), fsync(fd), close(fd);
 	}
 	(void)unlink(gpulog); /* (0.1.81: this start's, if it gets that far) */
 	(void)rename(bootlog, bootlog_old);
@@ -3667,13 +3788,13 @@ static int go(void) {
 	}
 	t0 = time(NULL);
 	stamp(when, sizeof when, t0);
-	L("started %s (%s)%s\n", when, VERSION, os2 ? ": iOS 2, in its folder" : "");
+	L("started %s (%s)%s\n", when, VERSION, os1 ? ": iOS 1, in its folder" : os2 ? ": iOS 2, in its folder" : "");
 	L("SpringBoard helper: %s\n", sb_res);
 	if (!os2) net_ready();
 	if (os2) L("iOS 2: loader: %s, memory translator: %s (0.1.101)\n", dyld_now, vmx_ok ? "on" : "off");
 	{
 		unsigned long long fr, all;
-		if (space5(&fr, &all) == 0) L("%s: %llu MB free of %llu MB\n", os2 ? "iOS 4's storage (iOS 2's folder)" : "#5", mb(fr), mb(all));
+		if (space5(&fr, &all) == 0) L("%s: %llu MB free of %llu MB\n", os2 ? "iOS 4's storage (its folder)" : "#5", mb(fr), mb(all));
 	}
 	{ /* (0.1.31) */
 		char sp[1100];
@@ -4549,6 +4670,7 @@ static const char *result(int inside) {
 	if (!inside) return "can't look inside #5 (see 1.)";
 	if (pr.missing[0]) return "NOT READY: iOS 3 file missing";
 	if (!pr.record || pr.risky_left || !pr.helper) return "READY for: ios3_boot prep";
+	if (os1) return "READY: ios3_boot go1 (iOS 1, a try)";
 	return os2 ? "READY: ios3_boot go2 (iOS 2)" : "READY: ios3_boot go";
 }
 
@@ -4576,7 +4698,7 @@ static int show_page(int page) {
 static int gather(char *head, size_t hsz) {
 	char err[1200] = "";
 	int inside = 0;
-	if (os2) P("-- 1. iOS 2 in its folder --\n");
+	if (os2) P("-- 1. %s in its folder --\n", os_name);
 	else P("-- 1. iOS 3 on #5 --\n");
 	if ((s2_ok = os_ok())) {
 		if (!os2) P("step 2 done: %llu files, %llu MB\n", s2_files, mb(s2_bytes));
@@ -4595,7 +4717,7 @@ static int gather(char *head, size_t hsz) {
 		rep_prep();
 	}
 	rep_last_start();
-	if (os2) { /* (0.1.94) */
+	if (os2 && !os1) { /* (0.1.94) */
 		static char tb[24000];
 		P("-- iOS 2 tests (last go2 the helper test stopped) --\n");
 		if (read_file(ios2test, tb, sizeof tb) < 0) P("none\n");
@@ -4608,7 +4730,8 @@ static int gather(char *head, size_t hsz) {
 		rep_syslog();
 		rep_daemons();
 	}
-	if (os2) S(s2_ok ? "ok" : "!!", s2_ok ? "iOS 2 is in its folder (the last start was iOS 2)" : "iOS 2 isn't installed");
+	if (os1) S(s2_ok ? "ok" : "!!", s2_ok ? "iOS 1 is in its folder (the last start was iOS 1)" : "iOS 1 isn't installed");
+	else if (os2) S(s2_ok ? "ok" : "!!", s2_ok ? "iOS 2 is in its folder (the last start was iOS 2)" : "iOS 2 isn't installed");
 	else S(s2_ok ? "ok" : "!!", s2_ok ? "iOS 3 is on #5 (step 2)" : "iOS 3 isn't on #5 yet");
 	if (inside) {
 		if (pr.missing[0]) S("!!", "iOS 3 file missing: %.30s", pr.missing);
@@ -5584,6 +5707,10 @@ static void W_stuck1(const char *name, const char *path, mimg_t *im_app) {
 static const char *ios1test;
 static void W_ios1(void) { /* (0.1.135) */
 	static char b[24001];
+	if (read_file(ios1go, b, sizeof b) >= 0 && b[0]) { /* (0.1.141) */
+		WF("\n== iOS 1 tests: its last start (go1) ==\n");
+		WA(b, strlen(b));
+	}
 	if (read_file(ios1test, b, sizeof b) >= 0 && b[0]) {
 		WF("\n== iOS 1 tests (its last install or test) ==\n");
 		WA(b, strlen(b));
@@ -9306,6 +9433,20 @@ static void os1_setup(void) { /* (0.1.135) iOS 2's way (a folder), its own place
 	mnt = inst_folder;
 	ipsw_path = IPSW1_PATH, raw_dmg = RAW1_DMG, fs_key = FS1_KEY;
 	os_name = "iOS 1", os_full = "iOS 1.0", os_cmd = "1";
+	model_src = "M68AP.plist"; /* (0.1.141: the only iPhone it knows) */
+#ifdef TEST
+	{
+		static char ss[1024], ts[1024], sbs[1024], g[1024];
+		snprintf(ss, sizeof ss, "%s/ios1-pid1.dylib", inst_var), shim_src = ss;
+		snprintf(ts, sizeof ts, "%s/ios1-pidtest", inst_var), test_src = ts;
+		snprintf(sbs, sizeof sbs, "%s/ios1-sb.dylib", inst_var), sb_src = sbs;
+		snprintf(g, sizeof g, "%s/ios1-go.txt", inst_var), ios1go = g;
+	}
+#else
+	shim_src = "/usr/libexec/thr0wback/ios1/pid1.dylib";
+	test_src = "/usr/libexec/thr0wback/ios1/pidtest";
+	sb_src = "/usr/libexec/thr0wback/ios1/sb.dylib"; /* (there is none yet: its Objective-C is the old kind) */
+#endif
 	os_min_files = 1000; /* (the smallest one: English only) */
 }
 
@@ -10071,6 +10212,116 @@ static void t1_facts(const char *rel) {
 	if (fd >= 0) close(fd);
 	free(b);
 }
+/* (0.1.138) this phone's chip in all of iOS 1's programs and libraries, then their signatures to the kernel (put: the
+ * test program too) */
+static void ios1_chip(int put) {
+	int sub = 0;
+	char t[1100];
+	const char *dwhy = "";
+	size_t sl = sizeof sub;
+	struct rlimit rl;
+	if (sysctlbyname("hw.cpusubtype", &sub, &sl, NULL, 0) || sub < 6 || sub > 12) sub = 9;
+	memset(&cpu1, 0, sizeof cpu1), nsegs = 0;
+	printf(" writing this phone's chip in them...\n");
+	cpu_all(inst_folder, 0, (uint32_t)sub);
+	if (in3(t, sizeof t, TEST_IN) || (put && copy_file(test_src, t, 0755, 0, 0))) T1("the test program: can't copy it: %s\n", strerror(errno));
+	else if (mo_cpu(t, (uint32_t)sub, &dwhy) < 0) T1("the test program's chip: %s\n", dwhy);
+	T1("this phone's chip (%d) written now: %u (%u with a shorter end), couldn't: %u%s%s\n", sub, cpu1.done, cpu1.trim, cpu1.bad, cpu1.bad ? ", the first: " : "", cpu1.first);
+	if (!getrlimit(RLIMIT_NOFILE, &rl) && rl.rlim_cur < 1024) rl.rlim_cur = rl.rlim_max < 1024 ? rl.rlim_max : 1024, (void)setrlimit(RLIMIT_NOFILE, &rl);
+	cpu_all(inst_folder, 0, 0);
+	T1("signatures given to the kernel: %u, couldn't: %u%s%s\n", cpu1.kept, cpu1.kbad, cpu1.kbad ? ", the first: " : "", cpu1.kbad ? strerror(cpu1.kerr) : "");
+	seg_say();
+}
+/* ---------- (0.1.141) starting iOS 1 ---------- */
+/* the folders of iOS 1's storage: on a real one they are on another disk */
+static void ios1_dirs(void) {
+	static const char *const ds[] = {"/private", "/private/etc", "/private/var", "/private/var/log", "/private/var/run", "/private/var/db", "/private/var/root",
+	                                 "/private/var/root/Library", "/private/var/mobile", "/private/var/mobile/Library", "/private/var/tmp", "/private/var/vm",
+	                                 "/private/var/logs", "/private/tmp", NULL};
+	char p[1100];
+	int i;
+	mode_t o = umask(0);
+	for (i = 0; ds[i]; i++)
+		if (!in3(p, sizeof p, ds[i])) (void)mkdir(p, strstr(ds[i], "tmp") ? 0777 : 0755);
+	(void)umask(o);
+}
+/* iOS 1 looks for its disks by their numbers, and here those are iOS 4's: its list of disks is made empty (the old one is kept),
+ * and its programs that check, mount or erase disks are put aside, each replaced by ours, which does nothing */
+static int ios1_disks(char *err, size_t esz) {
+	static const char *const tools[] = {"/sbin/fsck", "/sbin/fsck_hfs", "/sbin/fsck_msdos", "/sbin/newfs_hfs", "/sbin/newfs_msdos", "/sbin/mount", "/sbin/mount_hfs",
+	                                    "/usr/sbin/fsck", "/usr/sbin/fsck_hfs", "/usr/sbin/newfs_hfs", "/usr/bin/fsck", "/bin/mount", "/usr/libexec/fsck_hfs",
+	                                    "/System/Library/Filesystems/hfs.fs/fsck_hfs", "/System/Library/Filesystems/hfs.fs/newfs_hfs",
+	                                    "/System/Library/Filesystems/hfs.fs/hfs.util", NULL};
+	static const char none[] = "# iOS 1 runs in a folder of iOS 4's storage: it has no disks of its own\n";
+	char a[1100], b[1100], t[1200];
+	struct stat st;
+	int i, fd, n = 0;
+	if (in3(a, sizeof a, "/Thr0wback") || (mkdir(a, 0755) && errno != EEXIST) || in3(a, sizeof a, "/Thr0wback/disks") || (mkdir(a, 0755) && errno != EEXIST))
+		return snprintf(err, esz, "can't make /Thr0wback/disks: %s", strerror(errno)), -1;
+	if (in3(a, sizeof a, "/private/etc/fstab") || in3(b, sizeof b, "/Thr0wback/disks/fstab")) return snprintf(err, esz, "path too long"), -1;
+	if (!lstat(a, &st) && lstat(b, &st) && rename(a, b)) return snprintf(err, esz, "its list of disks: %s", strerror(errno)), -1;
+	(void)unlink(a);
+	if ((fd = open(a, O_WRONLY | O_CREAT | O_EXCL, 0644)) < 0 || write_all(fd, none, sizeof none - 1)) {
+		snprintf(err, esz, "its list of disks: %s", strerror(errno));
+		if (fd >= 0) close(fd);
+		return -1;
+	}
+	close(fd);
+	for (i = 0; tools[i]; i++) {
+		char nm[200];
+		size_t k;
+		if (in3(a, sizeof a, tools[i]) || lstat(a, &st)) continue;
+		snprintf(nm, sizeof nm, "/Thr0wback/disks/%s", tools[i] + 1);
+		for (k = 17; nm[k]; k++)
+			if (nm[k] == '/') nm[k] = '_';
+		if (in3(b, sizeof b, nm)) return snprintf(err, esz, "path too long"), -1;
+		if (lstat(b, &st) && rename(a, b)) return snprintf(err, esz, "%s: %s", tools[i], strerror(errno)), -1;
+		if (snprintf(t, sizeof t, "%s.new", a) >= (int)sizeof t || copy_file(test_src, t, 0755, 0, 0) || rename(t, a))
+			return snprintf(err, esz, "%s: %s", tools[i], strerror(errno)), -1;
+		n++;
+	}
+	printf("   its disk programs: %d put aside\n", n);
+	return 0;
+}
+/* its loader, its way to ask for memory, its chip and its signatures: as the test left them, made sure of again */
+static int ios1_fix(char *err, size_t esz) {
+	char k[1100], lb[1100];
+	const char *why = "";
+	struct stat st;
+	t1n = 0, t1f[0] = 0, sgn.done = sgn.bad = 0, sgn.first[0] = 0;
+	if (in3(k, sizeof k, DYLD1_KEEP) || stat(k, &st)) return snprintf(err, esz, "first tap Test (Extras, New\noperating system, iOS 1)"), -1;
+	if (dy_fix(k, &why) < 0 || dy_map(k, &why) < 0) return snprintf(err, esz, "its loader: %s", why), -1;
+	if (in3(lb, sizeof lb, "/usr/lib/libSystem.B.dylib") || lib_fix(lb, &why) < 0) return snprintf(err, esz, "its libSystem: %s", why), -1;
+	sign_all(inst_folder, 0);
+	ios1_chip(0);
+	return 0;
+}
+/* its launchd and its launchctl with the helper in them, before iOS 4 stops: 1 launchd runs. Into the file for the report */
+static int ios1_ready(int helper) {
+	static char out[8192];
+	char *a1[] = {"/sbin/launchd", "-h", NULL}, *a2[] = {"/bin/launchctl", "help", NULL};
+	char *e1[] = {"DYLD_INSERT_LIBRARIES=" SHIM_IN, "DYLD_FORCE_FLAT_NAMESPACE=1", NULL};
+	char *e2[] = {"DYLD_INSERT_LIBRARIES=" SHIM_IN, "DYLD_FORCE_FLAT_NAMESPACE=1", "THR0WBACK_KID=1", NULL};
+	char res[80], lg[900], when[40], p[1100];
+	int st, ok, fd, k;
+	stamp(when, sizeof when, time(NULL));
+	T1("iOS 1's start, %s, %s\nthe helper's own test: %s (%s)\n", VERSION, when, helper ? "ok" : "no", shim_out);
+	st = probe_exec(a1[0], a1, e1, out, sizeof out), ok = probe_ran(st, out);
+	probe_tail(out, lg, sizeof lg, 12, 800);
+	T1("launchd with the helper: %s: %s\n  (translator: %s)\n%s", probe_res(st, out, res, sizeof res), lg, vmx_note(), xcd);
+	printf("launchd with the helper: %s\n", res);
+	st = probe_exec(a2[0], a2, e2, out, sizeof out), k = probe_ran(st, out);
+	probe_tail(out, lg, sizeof lg, 6, 500);
+	T1("launchctl with the helper: %s: %s\n%s", probe_res(st, out, res, sizeof res), lg, xcd);
+	printf("launchctl with the helper: %s\n", res);
+	if (!in3(p, sizeof p, "/Thr0wback/kid.txt")) {
+		(void)unlink(p);
+		if (k && (fd = open(p, O_WRONLY | O_CREAT | O_TRUNC, 0644)) >= 0) close(fd);
+	}
+	T1("%s\n", ok ? "now it starts:" : "NOT STARTED");
+	if ((fd = open(ios1go, O_WRONLY | O_CREAT | O_TRUNC, 0644)) >= 0) (void)write_all(fd, t1f, t1n), fsync(fd), close(fd);
+	return ok;
+}
 /* the tests: how far iOS 1 gets (0 nothing ran, 1 the test program, 2 its own program too) */
 static int ios1_test(void) {
 	static const char *const fs[] = {"/sbin/launchd", "/bin/launchctl", "/usr/lib/dyld", "/usr/lib/libSystem.B.dylib", "/usr/lib/libobjc.A.dylib",
@@ -10124,22 +10375,7 @@ static int ios1_test(void) {
 			T1("its way to ask for memory: %s\n", i > 0 ? "the new one now" : i ? dwhy : "the new one already");
 			printf(" its way to ask for memory: %s\n", i > 0 ? "the new one now" : i ? dwhy : "the new one already");
 		}
-		{ /* (0.1.138) */
-			int sub = 0;
-			size_t sl = sizeof sub;
-			struct rlimit rl;
-			if (sysctlbyname("hw.cpusubtype", &sub, &sl, NULL, 0) || sub < 6 || sub > 12) sub = 9;
-			memset(&cpu1, 0, sizeof cpu1), nsegs = 0;
-			printf(" writing this phone's chip in them...\n");
-			cpu_all(inst_folder, 0, (uint32_t)sub);
-			if (copy_file(test_src, t, 0755, 0, 0)) T1("the test program: can't copy it: %s\n", strerror(errno));
-			else if (mo_cpu(t, (uint32_t)sub, &dwhy) < 0) T1("the test program's chip: %s\n", dwhy);
-			T1("this phone's chip (%d) written now: %u (%u with a shorter end), couldn't: %u%s%s\n", sub, cpu1.done, cpu1.trim, cpu1.bad, cpu1.bad ? ", the first: " : "", cpu1.first);
-			if (!getrlimit(RLIMIT_NOFILE, &rl) && rl.rlim_cur < 1024) rl.rlim_cur = rl.rlim_max < 1024 ? rl.rlim_max : 1024, (void)setrlimit(RLIMIT_NOFILE, &rl);
-			cpu_all(inst_folder, 0, 0);
-			T1("signatures given to the kernel: %u, couldn't: %u%s%s\n", cpu1.kept, cpu1.kbad, cpu1.kbad ? ", the first: " : "", cpu1.kbad ? strerror(cpu1.kerr) : "");
-			seg_say();
-		}
+		ios1_chip(1);
 		for (i = 0; i < 2 && got < 2; i++) {
 			int a, b;
 			if (i && stat(ios1dyld2, &st)) {
@@ -10387,7 +10623,7 @@ int main(int argc, char **argv) {
 	if (cmd[0] && strcmp(cmd, "prep") && strcmp(cmd, "go") && strcmp(cmd, "web") && strcmp(cmd, "map") && strcmp(cmd, "update") &&
 	    strcmp(cmd, "space") && strcmp(cmd, "status") && strcmp(cmd, "install") && strcmp(cmd, "erase") && strcmp(cmd, "make") &&
 	    strcmp(cmd, "status2") && strcmp(cmd, "install2") && strcmp(cmd, "erase2") && strcmp(cmd, "make2") && strcmp(cmd, "go2") &&
-	    strcmp(cmd, "prep2") && strcmp(cmd, "status1") && strcmp(cmd, "install1") && strcmp(cmd, "erase1")) {
+	    strcmp(cmd, "prep2") && strcmp(cmd, "go1") && strcmp(cmd, "status1") && strcmp(cmd, "install1") && strcmp(cmd, "erase1")) {
 		printf("Usage: ios3_boot (a report; ios3_boot p2, p3 ... for the next pages)\n"
 		       "       ios3_boot web (all of it at once, on another phone)\n"
 		       "       ios3_boot map (how iOS 3's screen code starts, on another phone)\n"
@@ -10400,7 +10636,7 @@ int main(int argc, char **argv) {
 		       "       ios3_boot make (makes iOS 3's space, #5: ios3_disk make, asks first)\n"
 		       "       ios3_boot status (one line each: installed, room, work, free)\n"
 		       "       ios3_boot install2, erase2, status2, prep2, go2 (the same for iOS 2.2.1, in a folder)\n"
-		       "       ios3_boot install1, erase1, status1 (iOS 1.0, in a folder: tested only, it doesn't start yet)\n");
+		       "       ios3_boot install1, erase1, status1, go1 (iOS 1.0, in a folder; go1: a try, 3 minutes)\n");
 		return 1;
 	}
 #ifndef TEST
@@ -10414,7 +10650,7 @@ int main(int argc, char **argv) {
 		snprintf(c1, sizeof c1, "%.*s", (int)strlen(cmd) - 1, cmd);
 		os2_setup();
 		cmd = c1;
-	} else if (cmd[0] && cmd[strlen(cmd) - 1] == '1') { /* (0.1.135) iOS 1's: install1, erase1, status1 */
+	} else if (cmd[0] && cmd[strlen(cmd) - 1] == '1') { /* (0.1.135) iOS 1's: install1, erase1, status1 (0.1.141: go1) */
 		static char c1[16];
 		snprintf(c1, sizeof c1, "%.*s", (int)strlen(cmd) - 1, cmd);
 		os1_setup();
@@ -10427,6 +10663,7 @@ int main(int argc, char **argv) {
 			close(fd);
 		}
 		if (b[0] == '2') os2_setup();
+		else if (b[0] == '1') os1_setup();
 	}
 	if (!strcmp(cmd, "space")) return space(); /* (quick and read-only: no update first) */
 	if (!strcmp(cmd, "status")) return status_cmd(); /* (0.1.78, the same) */

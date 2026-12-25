@@ -42,6 +42,7 @@
 #include <unistd.h>
 #include <fcntl.h>
 #include <spawn.h>
+#include <signal.h>
 #include <sys/types.h>
 #include <sys/stat.h>
 #ifndef LINUX_TEST /* a test on a computer: shimtest.c */
@@ -75,8 +76,16 @@ static void *real(const char *name) {
 	if (!h) h = dlopen(LIBSYSTEM, RTLD_LAZY);
 	return h ? dlsym(h, name) : NULL;
 }
+#ifdef IOS1
+/* (0.1.141) iOS 1.0: older still. Its libSystem may have no posix_spawn (then its launchd starts programs with execv),
+ * so the kernel is asked directly (ios2glue/sys1.s) */
+int t0_sys(int n, const void *a, const void *b, const void *c, const void *d, const void *e);
+static pid_t r_getpid(void) { return (pid_t)t0_sys(20, 0, 0, 0, 0, 0); }
+static pid_t r_getppid(void) { return (pid_t)t0_sys(39, 0, 0, 0, 0, 0); }
+#else
 static pid_t r_getpid(void) { return (pid_t)syscall(SYS_getpid); }
 static pid_t r_getppid(void) { return (pid_t)syscall(SYS_getppid); }
+#endif
 #ifndef LINUX_TEST
 static int r_sysctl(int *n, u_int l, void *o, size_t *ol, void *nw, size_t nl) {
 	static int (*f)(int *, u_int, void *, size_t *, void *, size_t);
@@ -85,23 +94,65 @@ static int r_sysctl(int *n, u_int l, void *o, size_t *ol, void *nw, size_t nl) {
 	return f(n, l, o, ol, nw, nl);
 }
 #endif
+#ifdef IOS1
+/* the program at path in place of this one or as a child, as the attributes say. The kernel reads more of them than
+ * iOS 1 has (its own 16 bytes are taken): the rest is 0. An error number, or 0 */
+static int k_spawn(pid_t *pid, const char *path, const void *at, char *const argv[], char *const envp[]) {
+	static unsigned long a[64];
+	struct { unsigned long asz; const void *a; unsigned long fsz; const void *f; unsigned long psz; const void *p; } d = {0, NULL, 0, NULL, 0, NULL};
+	int r;
+	memset(a, 0, sizeof a);
+	if (at) memcpy(a, at, 16), d.asz = sizeof a, d.a = a;
+	r = t0_sys(244, pid, path, &d, argv, envp);
+	return r < 0 ? -r : 0;
+}
+#endif
 typedef int (*spawn_f)(pid_t *, const char *, const posix_spawn_file_actions_t *, const posix_spawnattr_t *, char *const[], char *const[]);
 static int r_posix_spawn(pid_t *pid, const char *path, const posix_spawn_file_actions_t *fa, const posix_spawnattr_t *at,
                          char *const argv[], char *const envp[]) {
 	static spawn_f f;
+#ifdef IOS1
+	if (!fa) return k_spawn(pid, path, at ? *(void *const *)at : NULL, argv, envp);
+#endif
 	if (!f) f = (spawn_f)real("posix_spawn");
 	if (!f) return ENOSYS;
 	return f(pid, path, fa, at, argv, envp);
 }
+#ifdef IOS1
+/* where the program called file is, into p: as execvp looks. NULL: nowhere */
+static const char *find1(const char *file, char *p, size_t sz) {
+	static const char *const dirs[] = {"/usr/bin/", "/bin/", "/usr/sbin/", "/sbin/", "/usr/libexec/", NULL};
+	int i;
+	if (strchr(file, '/')) return file;
+	for (i = 0; dirs[i]; i++) {
+		size_t d = strlen(dirs[i]), l = strlen(file);
+		if (d + l + 1 > sz) break;
+		memcpy(p, dirs[i], d), memcpy(p + d, file, l + 1);
+		if (!access(p, X_OK)) return p;
+	}
+	return NULL;
+}
+#endif
 static int r_posix_spawnp(pid_t *pid, const char *file, const posix_spawn_file_actions_t *fa, const posix_spawnattr_t *at,
                           char *const argv[], char *const envp[]) {
 	static spawn_f f;
+#ifdef IOS1
+	char fp[600];
+	const char *w = find1(file, fp, sizeof fp);
+	if (!fa) return w ? k_spawn(pid, w, at ? *(void *const *)at : NULL, argv, envp) : ENOENT;
+#endif
 	if (!f) f = (spawn_f)real("posix_spawnp");
 	if (!f) return ENOSYS;
 	return f(pid, file, fa, at, argv, envp);
 }
 static int r_execve(const char *path, char *const argv[], char *const envp[]) {
+#ifdef IOS1
+	int r = t0_sys(59, path, argv, envp, 0, 0);
+	if (r < 0) errno = -r;
+	return r < 0 ? -1 : r;
+#else
 	return (int)syscall(SYS_execve, path, argv, envp);
+#endif
 }
 #else
 #define r_getpid getpid
@@ -114,21 +165,36 @@ static int r_execve(const char *path, char *const argv[], char *const envp[]) {
 
 static pid_t me;  /* the real pid of the program this was loaded into */
 static time_t t0; /* when ios3_boot started iOS 3, 0 if it didn't say */
+#ifdef IOS1
+/* (0.1.141) in launchctl: the programs it starts itself need ios3_boot's translator too (iOS 1's loader gets no memory
+ * without it). There it is only that: launchctl's numbers are its real ones */
+static int kid;
+#define KID_FILE "/Thr0wback/kid.txt" /* ios3_boot makes it when launchctl runs with the helper in it */
+#else
+#define kid 0
+#endif
 
+#ifdef IOS1
+static void note1(const char *what, const char *name, int e);
+#endif
 static pid_t t_getpid(void) {
 	pid_t p = r_getpid();
-	return p == me ? 1 : p;
+#ifdef IOS1
+	static int said;
+	if (p == me && !kid && !said) said = 1, note1("asked its number, told 1", NULL, 0);
+#endif
+	return p == me && !kid ? 1 : p;
 }
 
 static pid_t t_getppid(void) {
 	pid_t p = r_getppid();
-	return p == me && r_getpid() != me ? 1 : p;
+	return p == me && !kid && r_getpid() != me ? 1 : p;
 }
 
 #ifndef LINUX_TEST
 static int t_sysctl(int *name, u_int namelen, void *oldp, size_t *oldlenp, void *newp, size_t newlen) {
 	int r = r_sysctl(name, namelen, oldp, oldlenp, newp, newlen);
-	if (r == 0 && namelen >= 3 && name[0] == CTL_KERN && name[1] == KERN_PROC && oldp && oldlenp && r_getpid() == me) {
+	if (r == 0 && !kid && namelen >= 3 && name[0] == CTL_KERN && name[1] == KERN_PROC && oldp && oldlenp && r_getpid() == me) {
 		struct kinfo_proc *k = oldp;
 		size_t left = *oldlenp;
 		for (; left >= sizeof *k; left -= sizeof *k, k++)
@@ -157,6 +223,44 @@ static const char *base(const char *path) {
 	const char *b = path ? strrchr(path, '/') : NULL;
 	return b ? b + 1 : path ? path : "?";
 }
+
+#ifdef IOS1
+/* (0.1.141) a line in OUT_FILE from launchd or a copy of it */
+static void note1(const char *what, const char *name, int e) {
+	char b[300], *p = b;
+	size_t l = strlen(what);
+	int fd = open(OUT_FILE, O_WRONLY | O_APPEND | O_CREAT | O_NOCTTY, 0666);
+	if (fd < 0) return;
+	memcpy(p, "-- helper: ", 11), p += 11;
+	memcpy(p, what, l), p += l;
+	if (name) {
+		*p++ = ' ';
+		if ((l = strlen(name)) > 150) l = 150;
+		memcpy(p, name, l), p += l;
+	}
+	if (e) memcpy(p, ": error ", 8), p = put_num(p + 8, (unsigned long)e);
+	*p++ = '\n';
+	(void)write(fd, b, (size_t)(p - b));
+	close(fd);
+}
+/* never started: the modem's programs, and the ones that erase */
+static int never1(const char *path) {
+	static const char *const no[] = {"CommCenter", "bbupdater", "obliteration", NULL};
+	const char *b = base(path);
+	int i;
+	for (i = 0; no[i]; i++)
+		if (!strcmp(b, no[i])) {
+			note1("never started here:", b, 0);
+			return 1;
+		}
+	return 0;
+}
+static void never(const char *path) {
+	if (never1(path)) _exit(0);
+}
+#else
+#define never(path) ((void)0)
+#endif
 
 /* in a copy of launchd about to become the program at path: its stdout and stderr go to OUT_FILE, after a
  * line that names it. Not when the program has files of its own for them, nor when its stdin is a socket.
@@ -231,7 +335,7 @@ static int gets_helper(const char *path) {
  * the time isn't known: it tells the helper it was put there by us) */
 static char *const *env_for(const char *path, char *const envp[], char **buf, int cap, int out) {
 	static char t0s[40];
-	char *add[3];
+	char *add[5];
 	int n, k, na = 0;
 	if (!envp) return envp;
 	if (out && !has_var(envp, "CFLOG_FORCE_STDERR=")) add[na++] = (char *)"CFLOG_FORCE_STDERR=1";
@@ -243,6 +347,16 @@ static char *const *env_for(const char *path, char *const envp[], char **buf, in
 			add[na++] = t0s;
 		}
 	}
+#ifdef IOS1
+	if (!strcmp(base(path), "launchctl") && !access(KID_FILE, F_OK) && !has_var(envp, "DYLD_INSERT_LIBRARIES=")) {
+		add[na++] = (char *)"DYLD_INSERT_LIBRARIES=/usr/lib/thr0wback-pid1.dylib";
+		add[na++] = (char *)"DYLD_FORCE_FLAT_NAMESPACE=1";
+		add[na++] = (char *)"THR0WBACK_KID=1";
+		memcpy(t0s, "THR0WBACK_T0=", 13);
+		*put_num(t0s + 13, (unsigned long)t0) = 0;
+		add[na++] = t0s;
+	}
+#endif
 	if (!na) return envp;
 	for (n = 0; envp[n]; n++)
 		;
@@ -280,7 +394,7 @@ static int in_copy(void) { return r_getpid() != me; }
 #ifndef POSIX_SPAWN_SETEXEC
 #define POSIX_SPAWN_SETEXEC 0x0040
 #endif
-static int vmx_ask(void) {
+static int vmx_ask_for(int pid) {
 	mach_port_array_t ports = NULL;
 	mach_msg_type_number_t n = 0;
 	struct { mach_msg_header_t h; NDR_record_t ndr; int pid; } m;
@@ -291,22 +405,39 @@ static int vmx_ask(void) {
 	m.h.msgh_remote_port = ports[0];
 	m.h.msgh_id = VMX_ADOPT;
 	m.ndr = NDR_record;
-	m.pid = r_getpid();
+	m.pid = pid;
 	return mach_msg(&m.h, MACH_SEND_MSG | MACH_SEND_TIMEOUT, sizeof m, 0, MACH_PORT_NULL, 1000, MACH_PORT_NULL) ? -1 : 0;
 }
+static int vmx_ask(void) { return vmx_ask_for(r_getpid()); }
 /* the copy's start in place (SETEXEC): stopped, after telling ios3_boot */
 static void vmx_stopped(const posix_spawnattr_t *at) {
 	short fl = 0;
+#ifdef IOS1
+	short *f = at ? *(short *const *)at : NULL; /* (the flags come first in it) */
+	if (f && (*f & POSIX_SPAWN_SETEXEC) && !vmx_ask()) *f = (short)(*f | POSIX_SPAWN_START_SUSPENDED);
+	(void)fl;
+	return;
+#endif
 	if (!at || posix_spawnattr_getflags(at, &fl) || !(fl & POSIX_SPAWN_SETEXEC)) return;
 	if (!vmx_ask()) (void)posix_spawnattr_setflags((posix_spawnattr_t *)at, (short)(fl | POSIX_SPAWN_START_SUSPENDED));
 }
 static int vmx_execve(const char *path, char *const argv[], char *const envp[]) {
+#ifdef IOS1
+	short b[32];
+	memset(b, 0, sizeof b);
+	if (vmx_ask()) return note1("ios3_boot doesn't answer for", path, 0), -1;
+	b[0] = POSIX_SPAWN_SETEXEC | POSIX_SPAWN_START_SUSPENDED;
+	b[0] = (short)k_spawn(NULL, path, b, argv, envp);
+	note1("can't start", path, b[0]);
+	return -1;
+#else
 	posix_spawnattr_t a;
 	if (posix_spawnattr_init(&a)) return -1;
 	if (posix_spawnattr_setflags(&a, POSIX_SPAWN_SETEXEC) || vmx_ask() ||
 	    posix_spawnattr_setflags(&a, POSIX_SPAWN_SETEXEC | POSIX_SPAWN_START_SUSPENDED))
 		return -1;
 	return r_posix_spawn(NULL, path, NULL, &a, argv, envp); /* (back only if it failed) */
+#endif
 }
 #else
 #define vmx_stopped(at) ((void)0)
@@ -316,10 +447,28 @@ static int t_posix_spawn(pid_t *pid, const char *path, const posix_spawn_file_ac
                          char *const argv[], char *const envp[]) {
 	char *ab[64], *eb[512];
 	if (in_copy()) {
+		never(path);
 		envp = env_for(path, envp, eb, 512, !fa && out_to_file(path));
 		argv = args_for(path, argv, ab, 64);
 		vmx_stopped(at); /* (0.1.103) */
 	}
+#ifdef IOS1
+	else if (!fa) { /* (0.1.141) a child made in one step: stopped too, then ios3_boot gets its number */
+		short b[32];
+		pid_t c = 0;
+		int e;
+		if (never1(path)) return EPERM;
+		memset(b, 0, sizeof b);
+		if (at && *(void *const *)at) memcpy(b, *(void *const *)at, 16);
+		if (!(b[0] & POSIX_SPAWN_SETEXEC)) {
+			b[0] = (short)(b[0] | POSIX_SPAWN_START_SUSPENDED);
+			if ((e = k_spawn(&c, path, b, argv, envp))) return e;
+			if (pid) *pid = c;
+			if (vmx_ask_for(c)) (void)kill(c, SIGCONT);
+			return 0;
+		}
+	}
+#endif
 	return r_posix_spawn(pid, path, fa, at, argv, envp);
 }
 
@@ -327,16 +476,25 @@ static int t_posix_spawnp(pid_t *pid, const char *file, const posix_spawn_file_a
                           char *const argv[], char *const envp[]) {
 	char *ab[64], *eb[512];
 	if (in_copy()) {
+		never(file);
 		envp = env_for(file, envp, eb, 512, !fa && out_to_file(file));
 		argv = args_for(file, argv, ab, 64);
 		vmx_stopped(at); /* (0.1.103) */
 	}
+#ifdef IOS1
+	else if (!fa) {
+		char fp[600];
+		const char *w = find1(file, fp, sizeof fp);
+		return w ? t_posix_spawn(pid, w, fa, at, argv, envp) : ENOENT;
+	}
+#endif
 	return r_posix_spawnp(pid, file, fa, at, argv, envp);
 }
 
 static int t_execve(const char *path, char *const argv[], char *const envp[]) {
 	char *ab[64], *eb[512];
 	if (in_copy()) {
+		never(path);
 		envp = env_for(path, envp, eb, 512, out_to_file(path));
 		argv = args_for(path, argv, ab, 64);
 #if defined(IOS2) && !defined(LINUX_TEST)
@@ -464,6 +622,10 @@ __attribute__((constructor)) static void start(void) {
 	unsetenv("DYLD_INSERT_LIBRARIES");
 	unsetenv("DYLD_FORCE_FLAT_NAMESPACE"); /* (0.1.97, iOS 2) only launchd itself */
 	unsetenv("THR0WBACK_T0");
+#ifdef IOS1
+	kid = getenv("THR0WBACK_KID") != NULL;
+	unsetenv("THR0WBACK_KID");
+#endif
 }
 
 #ifdef IOS2
@@ -484,6 +646,18 @@ int posix_spawnp(pid_t *pid, const char *file, const posix_spawn_file_actions_t 
 	return t_posix_spawnp(pid, file, fa, at, argv, envp);
 }
 int execve(const char *path, char *const argv[], char *const envp[]) { return t_execve(path, argv, envp); }
+#ifdef IOS1
+/* (0.1.141) libSystem's own execv and execvp would go past execve() above */
+extern char ***_NSGetEnviron(void);
+int execv(const char *path, char *const argv[]) { return t_execve(path, argv, *_NSGetEnviron()); }
+int execvp(const char *file, char *const argv[]) {
+	char p[600];
+	const char *w = find1(file, p, sizeof p);
+	if (w) return t_execve(w, argv, *_NSGetEnviron());
+	errno = ENOENT;
+	return -1;
+}
+#endif
 #elif !defined(LINUX_TEST)
 typedef struct {
 	const void *replacement, *replacee;

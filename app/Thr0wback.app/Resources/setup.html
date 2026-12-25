@@ -468,6 +468,7 @@ html,body{height:100%;margin:0;padding:0;background:#1c1d1f;overflow:hidden;-web
 
   var busy=null, where=null, lines=[], url=null, dots=null, ndots=0, sawStart=false;
   var off=0, hidden=0, tools=false; /* 1.13: lines dragged out of view below, lines not shown above; the Tools rows */
+  var GO_TIPS1="A first try of iOS 1. You'll probably see only a black screen.\nWait 4 minutes: the iPhone restarts into iOS 4 by itself. Still black after 5? Hold Power + Home for 10 seconds.\nThen open Thr0wback: Extras, Tools, Send report."; /* 2.67 */
   var GO_TIPS="The screen goes black, then iOS 3 starts. In iOS 3, don't use Erase or Reset, and don't connect it to iTunes.\nBack to iOS 4: hold Power + Home for 10 seconds. Then open Thr0wback: Extras, Tools, Send report.";
   function working(id,s){
     if(dots)clearInterval(dots);
@@ -541,14 +542,14 @@ html,body{height:100%;margin:0;padding:0;background:#1c1d1f;overflow:hidden;-web
   }
 
   function xOff(on){ cls($("extras_btn"),"off",on); cls($("os_btn"),"off",on); }
-  var slideOs="", have2=null; /* 2.17: the iOS the slide starts ("" iOS 3, "2" iOS 2), picked by the slide */
-  try{ if(window.localStorage.getItem("t0_slide_os")==="2")slideOs="2"; }catch(err){}
-  function slideName(){ return slideOs?"iOS 2":"iOS 3"; }
+  var slideOs="", have2=null, have1=null; /* 2.17: the iOS the slide starts ("" iOS 3, "2" iOS 2, 2.67: "1" iOS 1), picked by the slide */
+  try{ var so=window.localStorage.getItem("t0_slide_os"); if(so==="2"||so==="1")slideOs=so; }catch(err){}
+  function slideName(){ return slideOs==="1"?"iOS 1":slideOs?"iOS 2":"iOS 3"; }
   function osBtn(){ $("os_btn").innerHTML=slideName()+" &#9662;"; }
   osBtn();
   function go(){
     if(!start("go"+slideOs,"go")){ sliderBack(); return; }
-    show("go_ok",false); say("go_tips",GO_TIPS.replace(/iOS 3/g,slideName()));
+    show("go_ok",false); say("go_tips",slideOs==="1"?GO_TIPS1:GO_TIPS.replace(/iOS 3/g,slideName()));
     working("go_title","Starting "+slideName());
     popIn("go_sheet");
     xOff(true);
@@ -593,7 +594,7 @@ html,body{height:100%;margin:0;padding:0;background:#1c1d1f;overflow:hidden;-web
   var picked=false, have3=null; /* 2.15 */
   var osv=""; /* 2.14: "" iOS 3, "2" iOS 2 (ios3_boot install2, make2, erase2, status2) */
   var OS={"":{name:"iOS 3",room:"1 GB",mb:"291 MB",full:"iOS 3.1.3"},"2":{name:"iOS 2",room:"2 GB",mb:"246 MB",full:"iOS 2.2.1"},"1":{name:"iOS 1",room:"",mb:"91 MB",full:"iOS 1.0"}}; /* 2.61: "1" iOS 1.0: in a folder, tested, not started */
-  var T1="\n\nOnly a test: do iOS 1's programs run on this iPhone? It doesn't start yet."; /* 2.61 */
+  var T1="\n\nIt's a try: iOS 1's own programs run here, its home screen doesn't show yet."; /* 2.61 */
   function on2(v){ osv=v; var o=OS[v]; say("in_title","Install "+o.name); IN_RESTART=o.name+"'s space is made.\n\nNow restart the iPhone: hold Power, slide to power off, then turn it on. Then open Thr0wback again."; IN_TEXT="Gets "+o.full+" from Apple ("+o.mb+") and puts it "+(v?"in a folder on iOS 4's storage. No restart. It needs 1.5 GB free.\n\nUse Wi-Fi and the charger. It takes 30 to 60 minutes. Keep the app open.":"in "+o.name+"'s space. iOS 4 isn't changed.\n\nUse Wi-Fi and plug in the charger. It takes about 30 to 60 minutes. Keep the app open.");
     if(v==="1")IN_TEXT="Gets iOS 1.0 from Apple (91 MB) and puts it in a folder. It needs 700 MB free. Use Wi-Fi and the charger."+T1; }
   function stVal(k){ var i, m; for(i=lines.length-1;i>=0;i--){ m=new RegExp("^"+k+": (.*)$").exec(lines[i]); if(m)return m[1]; } return null; }
@@ -620,7 +621,7 @@ html,body{height:100%;margin:0;padding:0;background:#1c1d1f;overflow:hidden;-web
     say("in_title",(ins==="yes"&&picked?"":"Install ")+OS[osv].name);
     if(ins==="yes"&&osv==="1"){ /* 2.61: in: test it again, or delete it */
       lines=[]; say("in_log",""); inBar(null); say("in_step","");
-      say("in_text","iOS 1.0 is in its folder."+T1+"\n\nTap Test, then send the report (Copy all in 1).");
+      say("in_text","iOS 1.0 is in its folder."+T1+"\n\nTo try to start it: tap the button left of Extras, pick iOS 1, then slide.");
       inBtn("Test"); inState={}; inShow(true); show("in_del",true); return;
     }
     if(ins==="yes"&&picked){ /* 2.15: picked in New operating system, and it's in */
@@ -705,7 +706,7 @@ html,body{height:100%;margin:0;padding:0;background:#1c1d1f;overflow:hidden;-web
   });
   function inClose(){ /* 2.14: done or closed: back to the slide (iOS 3's Install screen if it needs it) */
     var was=picked;
-    if(osv==="2")have2=null; /* 2.17: (asked again after iOS 3's status) */
+    if(osv==="2")have2=null; if(osv==="1")have1=null; /* 2.17: (asked again after iOS 3's status) */
     picked=false; inShow(false); on2(""); sliderBack();
     if(was)setTimeout(checkStatus,400); /* (iOS 3's Install screen comes back if iOS 3 isn't in) */
   }
@@ -738,7 +739,7 @@ html,body{height:100%;margin:0;padding:0;background:#1c1d1f;overflow:hidden;-web
   tap($("pk_no"),function(){ pkCb=null; fadeOut("pk"); dim(false); });
   tap($("r_new"),function(){
     if(busy)return;
-    pick("New operating system",[{t:"iOS 3",s:"iOS 3.1.3: 1 GB of space"},{t:"iOS 2",s:"iOS 2.2.1: in a folder, no restart"},{t:"iOS 1",s:"iOS 1.0: only a test, it doesn't start yet"}],function(k){
+    pick("New operating system",[{t:"iOS 3",s:"iOS 3.1.3: 1 GB of space"},{t:"iOS 2",s:"iOS 2.2.1: in a folder, no restart"},{t:"iOS 1",s:"iOS 1.0: a try, no home screen yet"}],function(k){
       closeX();
       setTimeout(function(){ if(busy)return; picked=true; on2(["","2","1"][k]); checkStatus(); },NAV+60);
     });
@@ -746,8 +747,10 @@ html,body{height:100%;margin:0;padding:0;background:#1c1d1f;overflow:hidden;-web
   tap($("os_btn"),function(){
     if(busy)return;
     pick("Slide to start",[{t:"iOS 3",s:have3===false?"not in yet: Extras, New operating system":"slide to start it",chk:!slideOs},
-      {t:"iOS 2",s:have2?"slide to start it (a first try)":"not in yet: Extras, New operating system",chk:!!slideOs,off:!have2}],function(k){
-      slideOs=k?"2":""; osBtn();
+      {t:"iOS 2",s:have2?"slide to start it (a first try)":"not in yet: Extras, New operating system",chk:slideOs==="2",off:!have2},
+      {t:"iOS 1",s:have1?"a try: 3 minutes, maybe only black":"not in yet: Extras, New operating system",chk:slideOs==="1",off:!have1}],function(k){
+      if((k===1&&!have2)||(k===2&&!have1))return;
+      slideOs=["","2","1"][k]; osBtn();
       try{ window.localStorage.setItem("t0_slide_os",slideOs); }catch(err){}
       sliderBack();
     });
@@ -911,15 +914,21 @@ html,body{height:100%;margin:0;padding:0;background:#1c1d1f;overflow:hidden;-web
       if(cmd==="space"){ spaceDone(code,why); return; }
       if(cmd==="status2"&&where==="st2"){ /* 2.17: is iOS 2 in (for the slide's picker)? */
         have2=code===0&&stVal("installed")==="yes";
-        if(!have2&&slideOs){ slideOs=""; osBtn(); }
+        if(!have2&&slideOs==="2"){ slideOs=""; osBtn(); }
+        if(have1===null&&!busy)start("status1","st1");
         return;
       }
-      if(cmd==="status"||cmd==="status2"||cmd==="status1"){ statusDone(code); if(have2===null&&!busy)start("status2","st2"); return; }
+      if(cmd==="status1"&&where==="st1"){ /* 2.67: and iOS 1? */
+        have1=code===0&&stVal("installed")==="yes";
+        if(!have1&&slideOs==="1"){ slideOs=""; osBtn(); }
+        return;
+      }
+      if(cmd==="status"||cmd==="status2"||cmd==="status1"){ statusDone(code); if(!busy){ if(have2===null)start("status2","st2"); else if(have1===null)start("status1","st1"); } return; }
       if(cmd==="install"||cmd==="install2"||cmd==="install1"){ inDone(code); show("in_close",picked); return; }
       if(cmd==="make"||cmd==="make2"){ makeDone(code); show("in_close",picked); return; }
       if(cmd==="erase2"||cmd==="erase1"||(cmd==="erase"&&where==="in")){ delDone(code); return; }
-      if(cmd==="go"||cmd==="go2"){
-        if(code===0&&sawStart){ still("go_title","See you in "+(cmd==="go2"?"iOS 2":"iOS 3")+"!"); return; }
+      if(cmd==="go"||cmd==="go2"||cmd==="go1"){
+        if(code===0&&sawStart){ still("go_title","See you in "+(cmd==="go1"?"iOS 1":cmd==="go2"?"iOS 2":"iOS 3")+"!"); return; }
         still("go_title","Not started");
         say("go_tips",(why?friendly(why)+"\n\n":"")+"Nothing was changed."+(/ios3_boot prep/.test(why)?"":" Take a photo of this."));
         show("go_ok",true);
