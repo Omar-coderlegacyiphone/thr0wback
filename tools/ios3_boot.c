@@ -314,7 +314,7 @@ extern launch_data_t launch_msg(const launch_data_t);
 extern int proc_kmsgbuf(void *buffer, uint32_t buffersize) __attribute__((weak_import));
 #endif
 
-#define VERSION   "0.1.131"
+#define VERSION   "0.1.132"
 #define PAGE      18                          /* report lines per screen */
 #define W         40                          /* screen width */
 #define SHIM_IN   "/usr/lib/thr0wback-pid1.dylib" /* in iOS 3 */
@@ -4117,7 +4117,9 @@ static void rep_out(void) {
 			notes[nk]++;
 			if (nk == 3) {
 				if ((f = strstr(t, " from 0x"))) *f = 0;
-				if (strncmp(t, "open /", 6) && strncmp(t, "stat ", 5) && strncmp(t, "lstat ", 6) && strncmp(t, "access ", 7)) (void)uniq_add(&qw, t);
+				/* (0.1.132) only what's about Wi-Fi: its other notes filled the 48 places first */
+				if (!strncmp(t, "wifi: ", 6) || !strncmp(t, "the helper (", 12) || strcasestr(t, "80211") || strcasestr(t, "wlan") || strstr(t, "IONetwork"))
+					(void)uniq_add(&qw, t);
 			} else if (strstr(t, "main thread")) { /* where SpringBoard's main thread was (0.1.27) */
 				static const char wh[] = "where SpringBoard's main thread is, ";
 				if ((f = strstr(t, " from 0x"))) *f = 0;
@@ -4385,6 +4387,10 @@ static int gather(char *head, size_t hsz) {
 	{
 		struct stat st;
 		if (stat(bootlog, &st) == 0) S("--", "a start was logged: page 2+");
+		{ /* (0.1.132) */
+			char lb[8192];
+			if (!os2 && read_file(bootlog, lb, sizeof lb) >= 0 && strstr(lb, "Wi-Fi: iOS 4 has 0 DNS")) S("!!", "iOS 4 had no Wi-Fi at the last start");
+		}
 	}
 	if (sb_starts >= 3) S("!!", "iOS 3's SpringBoard started %d times", sb_starts);
 	if (inside && sysc.n && sysc.lib0[0]) S("!!", "crash in %.24s (4.)", sysc.lib0);
@@ -4844,7 +4850,7 @@ static struct {
 	uint64_t a, size, off;
 } cmap[8];
 static cimg_t *cimg;
-static mimg_t sb_img, dyld_img, mimgs[40];
+static mimg_t sb_img, dyld_img, mimgs[80];
 static mimg_t *prog_img = &sb_img; /* the program the addresses are from: SpringBoard (mediaserverd for its notes) */
 
 /* where an address of the image is in its file; -1 if it isn't */
@@ -5147,7 +5153,7 @@ static mimg_t *img_for(uint32_t a) {
 		char p[300];
 		if (a < cimg[i].lo || a >= cimg[i].hi) continue;
 		if (cimg[i].img >= 0) return mimgs[cimg[i].img].ok ? &mimgs[cimg[i].img] : NULL;
-		if (nmimg == 40) return NULL;
+		if (nmimg == 80) return NULL;
 		m = &mimgs[nmimg];
 		if (cpath) { /* (0.1.104) iOS 2: its own file */
 			const char *b = strrchr(cpath[i], '/');
@@ -5294,6 +5300,69 @@ static void W_named(const char *title, const char *path) {
 		s = nl + 1;
 	}
 	if (!n) WF("(no frames)\n");
+}
+
+/* (0.1.132) an app iOS 3 closed because it was stuck ("failed to resume in time": no thread crashed, so W_crash and
+ * W_named have nothing): why, and where each of its threads was, the highlighted one first and longest */
+static void W_stuck1(const char *name, const char *path, mimg_t *im_app) {
+	static char buf[262144];
+	static char *lp[8000];
+	char nb[400], clean[1400], p[1100], im[64], when[32];
+	struct stat fst;
+	int n = 0, i, k, hi = 0, thr, fr, cnt, others = 0;
+	unsigned a;
+	char *x;
+	if (read_file(path, buf, sizeof buf) < 0) return;
+	for (x = buf; *x && n < 8000;) {
+		char *nl = strchr(x, '\n');
+		lp[n++] = x + strspn(x, " \t");
+		if (!nl) break;
+		*nl = 0;
+		x = nl + 1;
+	}
+	stamp(when, sizeof when, stat(path, &fst) ? 0 : fst.st_mtime);
+	WF("\n-- %.63s, the newest (%s) --\n", name, when);
+	prog_img = NULL;
+	for (i = 0; i < n; i++) {
+		if (!strncmp(lp[i], "Path:", 5) && !im_app->ok) {
+			const char *q = lp[i] + 5 + strspn(lp[i] + 5, " \t");
+			if (!strstr(q, "..") && !in3(p, sizeof p, q) && !img_open(im_app, p, name)) prog_img = im_app;
+		}
+		if (!strncmp(lp[i], "Highlighted Thread:", 19)) hi = atoi(lp[i] + 19);
+		if (!strncmp(lp[i], "Exception Codes:", 16) || strstr(lp[i], " in time") || strstr(lp[i], "CPU time")) {
+			scrub(lp[i], strlen(lp[i]), clean, sizeof clean);
+			WF("%.300s\n", clean);
+		}
+	}
+	for (k = 0; k < 2; k++) /* the highlighted one, then the others */
+		for (i = 0; i < n; i++) {
+			if (sscanf(lp[i], "Thread %d", &thr) != 1 || !strchr(lp[i], ':') || strstr(lp[i], "Thread State") || (thr == hi) == k) continue;
+			if (k && ++others > 12) break;
+			WF("thread %d%s:\n", thr, k ? "" : " (the one that was stuck)");
+			for (cnt = 0, i++; i < n && lp[i][0] && strncmp(lp[i], "Thread ", 7); i++)
+				if (sscanf(lp[i], "%d %63s 0x%x", &fr, im, &a) == 3 && cnt++ < (k ? 14 : 50)) {
+					addr_name((uint32_t)a, fr > 0, nb, sizeof nb);
+					if (strchr(nb, '?')) WF("%2d %s (%s)\n", fr, nb, im);
+					else WF("%2d %s\n", fr, nb);
+				}
+			i--;
+		}
+	prog_img = &sb_img;
+}
+static void W_stuck(void) {
+	static mimg_t app[3];
+	int done[24] = {0}, i, k, best;
+	WF("\n== apps that got stuck or stopped, with names (0.1.132) ==\n");
+	for (k = 0; k < 3; k++) { /* the newest 3 */
+		for (i = 0, best = -1; i < nprogs; i++)
+			if (!done[i] && strcmp(progs[i].name, "SpringBoard") && strcmp(progs[i].name, "mediaserverd") &&
+			    (best < 0 || progs[i].tn > progs[best].tn))
+				best = i;
+		if (best < 0) break;
+		done[best] = 1;
+		W_stuck1(progs[best].name, progs[best].newest, &app[k]);
+	}
+	if (!k) WF("(none)\n");
 }
 
 static void W_stacks(void) {
@@ -7726,6 +7795,7 @@ static void web_text(const char *head, int inside) {
 	if (inside) { /* the most important first */
 		WF("\n========== SpringBoard ==========\n");
 		W_stacks();
+		W_stuck();
 		W_helper();
 		W_crashes();
 	}
@@ -7827,7 +7897,8 @@ static size_t b64(const unsigned char *in, size_t n, char *out) {
 /* the report's sections, in the order they go in (the summary, before them all, first); a title: a line's start */
 static const struct {
 	const char *pre, *name; /* name: for the list of what's left out (NULL: a title line only) */
-} all1_sec[] = {{"========== the graphics chip", "graphics chip"},
+} all1_sec[] = {{"== apps that got stuck", "stuck apps"},
+                {"========== the graphics chip", "graphics chip"},
                 {"== the screen, drawn by the helper", "the helper's screen"},
                 {"== iOS 4's own screen and OpenGL ES limits", "iOS 4's screen"},
                 {"== iOS 4's own picture memory", "iOS 4's picture memory"},

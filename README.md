@@ -30,7 +30,7 @@ In iOS 3, don't use Erase or Reset, and don't connect it to iTunes.
 | Apps | Settings, Calculator, Notes, Clock, Photos | Not yet |
 | Sound | Yes | Not tested |
 | Power button turns the screen dark | Yes | Not tested |
-| Wi-Fi | First try in 2.57, being tested | No |
+| Wi-Fi | Not yet, being worked on | No |
 | Phone calls, mobile data | Off on purpose | Off on purpose |
 
 Also good to know:
