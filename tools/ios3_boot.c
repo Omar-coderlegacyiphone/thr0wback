@@ -314,7 +314,7 @@ extern launch_data_t launch_msg(const launch_data_t);
 extern int proc_kmsgbuf(void *buffer, uint32_t buffersize) __attribute__((weak_import));
 #endif
 
-#define VERSION   "0.1.135"
+#define VERSION   "0.1.136"
 #define PAGE      18                          /* report lines per screen */
 #define W         40                          /* screen width */
 #define SHIM_IN   "/usr/lib/thr0wback-pid1.dylib" /* in iOS 3 */
@@ -1710,6 +1710,7 @@ static int shim_test(void) {
  * loads). Each runs in iOS 2's folder the way the helper test does; nothing is changed */
 static const char *ios2test = "/private/var/root/thr0wback-ios2-test.txt";
 #ifdef TEST
+static char xcd[8] = "";
 static int probe_exec(const char *path, char *const argv[], char *const env[], char *out, size_t cap) {
 	char p[1100], k[64];
 	int i;
@@ -1721,16 +1722,198 @@ static int probe_exec(const char *path, char *const argv[], char *const env[], c
 	return getenv("TEST_PROBE_ST") ? atoi(getenv("TEST_PROBE_ST")) : 0;
 }
 #else
+/* (0.1.136) the name nearest below address a in the program or library at path (a full path here): its own list of
+ * names. 1 found */
+static uint32_t x32(const unsigned char *p) { return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
+static int sym_near(const char *path, uint32_t a, char *out, size_t cap) {
+	unsigned char *h = malloc(32768), *sy = NULL;
+	char *str = NULL;
+	uint32_t nc, i, at = 28, so = 0, sn = 0, to = 0, ts = 0, best = 0, bx = 0;
+	int fd = open(path, O_RDONLY), r = 0;
+	ssize_t n = 0;
+	if (!h || fd < 0 || (n = pread(fd, h, 32768, 0)) < 28 || x32(h) != 0xfeedfaceu) goto out;
+	for (nc = x32(h + 16), i = 0; i < nc && at + 24 <= (uint32_t)n; i++) {
+		uint32_t l = x32(h + at + 4);
+		if (x32(h + at) == 2) so = x32(h + at + 8), sn = x32(h + at + 12), to = x32(h + at + 16), ts = x32(h + at + 20);
+		if (l < 8 || l > 32768) break;
+		at += l;
+	}
+	if (!sn || sn > 200000 || !ts || ts > (8u << 20) || !(sy = malloc(sn * 12)) || !(str = malloc(ts + 1))) goto out;
+	if (pread(fd, sy, sn * 12, (off_t)so) != (ssize_t)(sn * 12) || pread(fd, str, ts, (off_t)to) != (ssize_t)ts) goto out;
+	str[ts] = 0;
+	for (i = 0; i < sn; i++) {
+		const unsigned char *s = sy + 12 * i;
+		uint32_t v = x32(s + 8), x = x32(s);
+		if ((s[4] & 0xe0) || (s[4] & 0x0e) != 0x0e || !x || x >= ts || v > a || (bx && v < best)) continue;
+		best = v, bx = x;
+	}
+	if (bx) snprintf(out, cap, "%.70s + %lu", str + bx, (unsigned long)(a - best)), r = 1;
+out:
+	if (fd >= 0) close(fd);
+	free(h), free(sy), free(str);
+	return r;
+}
+/* (0.1.136) where a tested iOS 1 program crashes or waits: its crashes come to a port here first (then go on as
+ * always), its threads are read when it doesn't answer. Only programs these tests start */
+static char xcd[6000];
+static size_t xcn;
+static mach_port_t xc_port;
+static const char *xc_prog;
+static void X(const char *fmt, ...) {
+	va_list ap;
+	int k;
+	if (xcn >= sizeof xcd - 1) return;
+	va_start(ap, fmt);
+	k = vsnprintf(xcd + xcn, sizeof xcd - xcn, fmt, ap);
+	va_end(ap);
+	if (k > 0) xcn += (size_t)k;
+	if (xcn > sizeof xcd - 1) xcn = sizeof xcd - 1;
+}
+static int xc_read(task_t t, uint32_t a, void *to, uint32_t n) {
+	vm_size_t got = 0;
+	return !vm_read_overwrite(t, a, n, (vm_address_t)to, &got) && got == n;
+}
+/* an address in it: the file it's in and the name nearest */
+static void xc_addr(task_t t, const char *what, uint32_t a) {
+	static unsigned char h[16384];
+	uint32_t p = a & ~0xfffu, i, at = 28, nc, w = 0, tv = 0;
+	char nm[200], full[1100], sy[100];
+	for (i = 0; i < 2048; i++, p -= 0x1000) {
+		if (!xc_read(t, p, &w, 4)) {
+			X("    %s %x: %s\n", what, a, i ? "in no file" : "nothing there");
+			return;
+		}
+		if (w == 0xfeedfaceu || p < 0x1000) break;
+	}
+	if (w != 0xfeedfaceu || (!xc_read(t, p, h, sizeof h) && !xc_read(t, p, h, 4096))) {
+		X("    %s %x: in no file\n", what, a);
+		return;
+	}
+	i = x32(h + 12);
+	snprintf(nm, sizeof nm, "%s", i == 7 ? "/usr/lib/dyld" : i == 2 ? xc_prog : "?");
+	for (nc = x32(h + 16), i = 0; i < nc && at + 64 <= sizeof h; i++) {
+		uint32_t c = x32(h + at), l = x32(h + at + 4);
+		if (l < 8 || l > sizeof h - at) break;
+		if (c == 0xd && l > 24 && x32(h + at + 8) < l) snprintf(nm, sizeof nm, "%.*s", (int)(l - x32(h + at + 8)), (char *)h + at + x32(h + at + 8));
+		if (c == 1 && !strncmp((char *)h + at + 8, "__TEXT", 16)) tv = x32(h + at + 24);
+		at += l;
+	}
+	sy[0] = 0;
+	if (nm[0] == '/' && !in3(full, sizeof full, nm)) (void)sym_near(full, a - p + tv, sy, sizeof sy);
+	X("    %s %x: %s + %lx %s\n", what, a, strrchr(nm, '/') ? strrchr(nm, '/') + 1 : nm, (unsigned long)(a - p), sy);
+}
+static void xc_thread(task_t t, thread_act_t th) {
+	arm_thread_state_t s;
+	arm_exception_state_t e;
+	mach_msg_type_number_t n = ARM_THREAD_STATE_COUNT, m = ARM_EXCEPTION_STATE_COUNT;
+	uint32_t fp, pc, w[6];
+	int k;
+	if (thread_get_state(th, ARM_THREAD_STATE, (thread_state_t)&s, &n)) {
+		X("    can't read its thread\n");
+		return;
+	}
+	memset(&e, 0, sizeof e);
+	(void)thread_get_state(th, ARM_EXCEPTION_STATE, (thread_state_t)&e, &m);
+	X("    r0-12:");
+	for (k = 0; k < 13; k++) X(" %x", s.__r[k]);
+	X("\n    sp %x cpsr %x far %x fsr %x\n", s.__sp, s.__cpsr, e.__far, e.__fsr);
+	pc = s.__pc & ~3u;
+	if (pc >= 12 && xc_read(t, pc - 12, w, sizeof w)) X("    code: %x %x %x [%x] %x %x\n", w[0], w[1], w[2], w[3], w[4], w[5]);
+	xc_addr(t, "at", s.__pc);
+	xc_addr(t, "from", s.__lr & ~1u);
+	for (fp = s.__r[7], k = 0; fp && !(fp & 3) && k < 8 && fp >= s.__sp && fp - s.__sp <= (1u << 20); k++) {
+		uint32_t f[2];
+		if (!xc_read(t, fp, f, 8) || !f[1]) break;
+		xc_addr(t, "from", f[1] & ~1u);
+		if (f[0] <= fp) break;
+		fp = f[0];
+	}
+}
+static void xc_region(task_t t, uint32_t a) {
+	vm_address_t ad = a;
+	vm_size_t sz = 0;
+	struct vm_region_basic_info_64 bi;
+	mach_msg_type_number_t n = VM_REGION_BASIC_INFO_COUNT_64;
+	mach_port_t on = MACH_PORT_NULL;
+	if (vm_region_64(t, &ad, &sz, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&bi, &n, &on) || ad > a) X("    %x: no memory there\n", a);
+	else X("    %x: memory %lx-%lx, may %s%s%s, at most %s%s%s\n", a, (unsigned long)ad, (unsigned long)(ad + sz), bi.protection & 1 ? "r" : "-",
+	       bi.protection & 2 ? "w" : "-", bi.protection & 4 ? "x" : "-", bi.max_protection & 1 ? "r" : "-", bi.max_protection & 2 ? "w" : "-",
+	       bi.max_protection & 4 ? "x" : "-");
+}
+/* a crash waiting at the port: written down (the first two), then it goes on as always */
+static void xc_look(void) {
+	static int seen;
+	struct {
+		mach_msg_header_t h;
+		mach_msg_body_t b;
+		mach_msg_port_descriptor_t th, t;
+		NDR_record_t ndr;
+		int32_t exc;
+		uint32_t cnt;
+		int32_t code[2];
+		uint8_t rest[256];
+	} m;
+	struct { mach_msg_header_t h; NDR_record_t ndr; kern_return_t ret; } r;
+	if (!xcn) seen = 0;
+	while (xc_port && !mach_msg(&m.h, MACH_RCV_MSG | MACH_RCV_TIMEOUT, 0, sizeof m, xc_port, 0, MACH_PORT_NULL)) {
+		if (m.h.msgh_id == 2401 && (m.h.msgh_bits & MACH_MSGH_BITS_COMPLEX) && m.b.msgh_descriptor_count == 2 && seen++ < 2) {
+			X("   the crash: kind %d, code %x %x\n", (int)m.exc, m.cnt > 0 ? (unsigned)m.code[0] : 0, m.cnt > 1 ? (unsigned)m.code[1] : 0);
+			if (m.cnt > 1) xc_region(m.t.name, (uint32_t)m.code[1]);
+			xc_thread(m.t.name, m.th.name);
+		}
+		memset(&r, 0, sizeof r);
+		r.h.msgh_bits = MACH_MSGH_BITS(MACH_MSGH_BITS_REMOTE(m.h.msgh_bits), 0);
+		r.h.msgh_size = sizeof r, r.h.msgh_remote_port = m.h.msgh_remote_port, r.h.msgh_id = m.h.msgh_id + 100;
+		r.ndr = NDR_record, r.ret = KERN_FAILURE; /* (not handled here: the next one) */
+		if (m.h.msgh_bits & MACH_MSGH_BITS_COMPLEX) (void)mach_port_deallocate(mach_task_self(), m.th.name), (void)mach_port_deallocate(mach_task_self(), m.t.name);
+		(void)mach_msg(&r.h, MACH_SEND_MSG | MACH_SEND_TIMEOUT, sizeof r, 0, MACH_PORT_NULL, 1000, MACH_PORT_NULL);
+	}
+}
+/* it doesn't answer: where its threads are */
+static void xc_stuck(pid_t c) {
+	task_t t = MACH_PORT_NULL;
+	thread_act_array_t th = NULL;
+	mach_msg_type_number_t n = 0, i;
+	if (task_for_pid(mach_task_self(), c, &t)) return;
+	if (!task_threads(t, &th, &n)) {
+		for (i = 0; i < n; i++) {
+			if (i < 3) X("   it waits, thread %u of %u:\n", (unsigned)i + 1, (unsigned)n), xc_thread(t, th[i]);
+			(void)mach_port_deallocate(mach_task_self(), th[i]);
+		}
+		(void)vm_deallocate(mach_task_self(), (vm_address_t)th, n * sizeof th[0]);
+	}
+	(void)mach_port_deallocate(mach_task_self(), t);
+}
+#define XC_MASK (EXC_MASK_BAD_ACCESS | EXC_MASK_BAD_INSTRUCTION | EXC_MASK_ARITHMETIC | EXC_MASK_SOFTWARE | EXC_MASK_BREAKPOINT)
+static struct { exception_mask_t m[EXC_TYPES_COUNT]; mach_port_t p[EXC_TYPES_COUNT]; exception_behavior_t b[EXC_TYPES_COUNT]; thread_state_flavor_t f[EXC_TYPES_COUNT]; mach_msg_type_number_t n; } xc_old;
+/* around the fork: the child starts with the port here, this process gets its own back at once */
+static int xc_on(void) {
+	if (!xc_port && (mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE, &xc_port) ||
+	                 mach_port_insert_right(mach_task_self(), xc_port, xc_port, MACH_MSG_TYPE_MAKE_SEND))) {
+		xc_port = MACH_PORT_NULL;
+		return 0;
+	}
+	xc_old.n = EXC_TYPES_COUNT;
+	if (task_get_exception_ports(mach_task_self(), XC_MASK, xc_old.m, &xc_old.n, xc_old.p, xc_old.b, xc_old.f)) return 0;
+	return !task_set_exception_ports(mach_task_self(), XC_MASK, xc_port, EXCEPTION_DEFAULT, 0);
+}
+static void xc_off(void) {
+	mach_msg_type_number_t i;
+	for (i = 0; i < xc_old.n; i++) (void)task_set_exception_ports(mach_task_self(), xc_old.m[i], xc_old.p[i], xc_old.b[i], xc_old.f[i]);
+}
 /* the wait status; -1: no answer in 10 s (killed), -2: can't run it, -3: it isn't there */
 static int probe_exec(const char *path, char *const argv[], char *const env[], char *out, size_t cap) {
-	int p[2], st = 0, n = 0, i;
+	int p[2], st = 0, n = 0, i, xc;
 	pid_t c;
 	time_t t0;
 	char q[1100];
-	out[0] = 0;
+	out[0] = 0, xcn = 0, xcd[0] = 0, xc_prog = path;
 	if (in3(q, sizeof q, path) || access(q, F_OK)) return -3;
 	if (pipe(p)) return -2;
-	if ((c = fork()) < 0) {
+	xc = os1 && xc_on(); /* (0.1.136) */
+	c = fork();
+	if (c && xc) xc_off();
+	if (c < 0) {
 		close(p[0]), close(p[1]);
 		return -2;
 	}
@@ -1756,14 +1939,19 @@ static int probe_exec(const char *path, char *const argv[], char *const env[], c
 			memmove(out, out + ((size_t)n - h), h);
 			n = (int)h;
 		}
-		if (poll(&pf, 1, 1000) <= 0) continue;
+		if (os1) xc_look();
+		if (poll(&pf, 1, os1 ? 100 : 1000) <= 0) continue;
 		if ((got = read(p[0], out + n, cap - 1 - (size_t)n)) <= 0) break;
 		n += (int)got;
 	}
 	out[n] = 0;
 	close(p[0]);
-	for (i = 0; i < 20 && waitpid(c, &st, WNOHANG) == 0; i++) usleep(100000);
+	for (i = 0; i < 20 && waitpid(c, &st, WNOHANG) == 0; i++) {
+		if (os1) xc_look();
+		usleep(100000);
+	}
 	if (i == 20) {
+		if (os1) xc_stuck(c);
 		kill(c, SIGKILL);
 		waitpid(c, &st, 0);
 		return -1;
@@ -9355,7 +9543,7 @@ static int t1_one(const char *name, const char *path, const char *arg, const cha
 	probe_tail(out, sh, sizeof sh, 2, 44);
 	probe_tail(out, lg, sizeof lg, 12, 800);
 	printf(" %s: %s\n", name, res);
-	T1(" %s: %s%s%s\n  (translator: %s)\n", name, res, lg[0] ? ": " : "", lg, vmx_note());
+	T1(" %s: %s%s%s\n  (translator: %s)\n%s", name, res, lg[0] ? ": " : "", lg, vmx_note(), xcd);
 	return ok;
 }
 static void t1_facts(const char *rel) {
@@ -9384,6 +9572,9 @@ static int ios1_test(void) {
 	stamp(when, sizeof when, time(NULL));
 	T1("iOS 1 tests, %s, %s: %lu files\n", VERSION, when, count_files(inst_folder, 0));
 	for (i = 0; fs[i]; i++) t1_facts(fs[i]);
+	vmx_ok = !vmx_start(); /* (0.1.136: 0.1.135 forgot it: nothing could get memory) */
+	T1("memory translator: %s\n", vmx_ok ? "on" : "can't start");
+	printf(" memory translator: %s\n", vmx_ok ? "on" : "can't start");
 	if (in3(d, sizeof d, "/usr/lib/dyld") || in3(k, sizeof k, DYLD1_KEEP) || in3(t, sizeof t, TEST_IN)) return 0;
 	if (stat(k, &st)) { /* the first time: as it came */
 		T1("as it came:\n");
