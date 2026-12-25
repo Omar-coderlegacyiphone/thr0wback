@@ -315,7 +315,7 @@ extern launch_data_t launch_msg(const launch_data_t);
 extern int proc_kmsgbuf(void *buffer, uint32_t buffersize) __attribute__((weak_import));
 #endif
 
-#define VERSION   "0.1.139"
+#define VERSION   "0.1.140"
 #define PAGE      18                          /* report lines per screen */
 #define W         40                          /* screen width */
 #define SHIM_IN   "/usr/lib/thr0wback-pid1.dylib" /* in iOS 3 */
@@ -9869,6 +9869,131 @@ out:
 	free(b);
 	return r;
 }
+/* (0.1.140) iOS 1's libSystem asks for memory (mmap), and iOS 4's kernel said "wrong" (22) once its launchctl had started.
+ * For plain memory (MAP_ANON) the kernel refuses any extra bits in the file number and a position that's too big; neither
+ * matters there. So iOS 1's mmap goes to a new one, in the empty part of the library's header: it gives the kernel a plain -1
+ * and 0, and if the kernel still says no, it asks the Mach way (vm_allocate). Files are mapped as before.
+ * Only iOS 1's folder's copy. */
+static const uint32_t mm_code[] = { /* (ARM; mm.s: the last 3 are filled in, from the place that reads them) */
+	0xe92d41f0, 0xe59d4018, 0xe59d501c, 0xe59d6020, 0xe1a08003, 0xe3130a01, 0x13e04000, 0x13a05000, 0x13a06000, 0xe92d0003, 0xe3a0c0c5,
+	0xef000080, 0x3a000019, 0xe3180a01, 0x0a000011, 0xe3180010, 0x1a00000f, 0xe1a04000, 0xe3a00000, 0xe58d0000, 0xe59f004c, 0xe08f0000,
+	0xe5900000, 0xe1a0100d, 0xe59d2004, 0xe3a03001, 0xe59fc038, 0xe08fc00c, 0xe12fff3c, 0xe3500000, 0x059d0000, 0x0a000006, 0xe1a00004,
+	0xe1a04000, 0xe59fc01c, 0xe08fc00c, 0xe12fff3c, 0xe5804000, 0xe3e00000, 0xe28dd008, 0xe8bd81f0, 0, 0, 0};
+#define MM_N (sizeof mm_code / sizeof mm_code[0])
+/* a name of the library, exactly: its address, whether it's Thumb. 1 found */
+static int sym_one(const unsigned char *b, size_t n, const char *nm, uint32_t *v, int *thumb) {
+	uint32_t nc = (uint32_t)le32(b + 16), at = 28, i, so = 0, sn = 0, to = 0, ts = 0;
+	size_t l = strlen(nm) + 1;
+	for (i = 0; i < nc; i++) { /* (mo_read checked their sizes) */
+		if (le32(b + at) == 2 && le32(b + at + 4) >= 24)
+			so = (uint32_t)le32(b + at + 8), sn = (uint32_t)le32(b + at + 12), to = (uint32_t)le32(b + at + 16), ts = (uint32_t)le32(b + at + 20);
+		at += (uint32_t)le32(b + at + 4);
+	}
+	if (!sn || so > n || (unsigned long long)sn * 12 > n - so || to > n || ts > n - to) return 0;
+	for (i = 0; i < sn; i++) {
+		const unsigned char *s = b + so + 12 * (size_t)i;
+		uint32_t x = (uint32_t)le32(s);
+		if ((s[4] & 0xe0) || (s[4] & 0x0e) != 0x0e || x >= ts || l > ts - x || memcmp(b + to + x, nm, l)) continue;
+		*v = (uint32_t)le32(s + 8) & ~1u, *thumb = (s[6] & 8) != 0 || (le32(s + 8) & 1);
+		return 1;
+	}
+	return 0;
+}
+/* where len bytes of code at an address are in the file (0: not in it) */
+static uint32_t code_at(const unsigned char *b, size_t n, uint32_t va, uint32_t len) {
+	uint32_t at = 28, i;
+	for (i = 0; i < (uint32_t)le32(b + 16); i++, at += (uint32_t)le32(b + at + 4)) {
+		uint32_t a = (uint32_t)le32(b + at + 24), fo = (uint32_t)le32(b + at + 32), fz = (uint32_t)le32(b + at + 36);
+		if (le32(b + at) != 1 || !(le32(b + at + 44) & 4) || va < a || va - a >= fz || fz - (va - a) < len) continue;
+		if (fo > n || fz > n - fo) return 0;
+		return fo + (va - a);
+	}
+	return 0;
+}
+/* 1 written, 0 there already, -1 couldn't (why) */
+static int lib_fix(const char *path, const char **why) {
+	static const char *const ways[] = {"_mmap", "___mmap", NULL}, *const show[] = {"_mmap", "___mmap", "_munmap", "_lseek", "_pread", "_vm_allocate", NULL};
+	unsigned char *b = NULL, w[12], code[sizeof mm_code];
+	struct stat st;
+	size_t n, top = 0;
+	mo_t m;
+	char tmp[1200];
+	uint32_t at = 28, i, k, base = 0, pad, va, err, vma, task, off, len;
+	int fd = open(path, O_RDONLY), r = -1, th, te, tv, t0, two, done = 0, fresh = 0;
+	*why = "can't read it";
+	if (fd < 0) return -1;
+	if (fstat(fd, &st) || st.st_size < 4096 || st.st_size > (off_t)(16 << 20) || !(b = malloc((size_t)st.st_size))) goto out;
+	n = (size_t)st.st_size;
+	if (pread(fd, b, n, 0) != (ssize_t)n) goto out;
+	*why = "its header is odd";
+	if (!mo_read(b, n, &m) || m.type != 6) goto out;
+	for (i = 0; i < (uint32_t)le32(b + 16); i++, at += (uint32_t)le32(b + at + 4))
+		if (le32(b + at) == 1 && !le32(b + at + 32) && le32(b + at + 36) >= 4096 && (le32(b + at + 44) & 4)) base = (uint32_t)le32(b + at + 24);
+	T1(" its own calls:");
+	for (i = 0; show[i]; i++) { /* how they were, for the report */
+		if (!sym_one(b, n, show[i], &va, &th) || !(off = code_at(b, n, va, 32))) {
+			T1(" [%s: not there]", show[i]);
+			continue;
+		}
+		T1(" [%s %x%s:", show[i], va, th ? " thumb" : "");
+		for (k = 0; k < 32; k += 4) T1(" %lx", le32(b + off + k));
+		T1("]");
+	}
+	T1("\n");
+	*why = "its error place isn't found";
+	if (!base || !sym_one(b, n, "___error", &err, &te)) goto out;
+	two = sym_one(b, n, "_vm_allocate", &vma, &tv) && sym_one(b, n, "_mach_task_self_", &task, &t0);
+	*why = "no room in its header";
+	if (m.room < sizeof code + 32) goto out;
+	pad = (28 + (uint32_t)le32(b + 20) + m.room - (uint32_t)sizeof code) & ~15u;
+	va = base + pad;
+	for (k = 0; k < MM_N; k++) le32p(code + 4 * k, mm_code[k]);
+	if (two) le32p(code + 0xa4, task - (va + 0x54 + 8)), le32p(code + 0xa8, (vma | (uint32_t)tv) - (va + 0x6c + 8));
+	else le32p(code + 0x38, 0xea000011u); /* no second way: straight to the error */
+	le32p(code + 0xac, (err | (uint32_t)te) - (va + 0x8c + 8));
+	if (memcmp(b + pad, code, sizeof code)) {
+		for (k = 0; k < sizeof code; k++)
+			if (b[pad + k]) goto out;
+		memcpy(b + pad, code, sizeof code);
+		fresh = 1, top = pad + sizeof code;
+	}
+	*why = "its mmap isn't where we thought";
+	for (i = 0; ways[i]; i++) {
+		uint32_t f;
+		if (!sym_one(b, n, ways[i], &f, &th)) continue;
+		len = 0;
+		if (th) w[0] = 0x78, w[1] = 0x47, w[2] = 0xc0, w[3] = 0x46, len = 4; /* thumb: bx pc; nop */
+		if ((f & 3) || !(off = code_at(b, n, f, len + 4))) goto out;
+		le32p(w + len, 0xea000000u | (((va - (f + len) - 8) >> 2) & 0xffffffu)), len += 4; /* b */
+		done++;
+		if (!memcmp(b + off, w, len)) continue;
+		memcpy(b + off, w, len);
+		fresh = 1;
+		if (off + len > top) top = off + len;
+	}
+	if (!done) goto out;
+	T1(" its new mmap: at %x, %d way%s in, second way %s\n", va, done, done == 1 ? "" : "s", two ? "yes" : "no");
+	if (!fresh) {
+		r = 0;
+		goto out;
+	}
+	*why = "its signature can't be made again";
+	if (m.sig && !mo_resum(b, n, top)) goto out;
+	*why = "can't write it";
+	if (snprintf(tmp, sizeof tmp, "%s.thr0wback-new", path) >= (int)sizeof tmp) goto out;
+	close(fd);
+	unlink(tmp);
+	if ((fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL, 0600)) < 0) goto out;
+	if (write_all(fd, b, n) || fchown(fd, st.st_uid, st.st_gid) || fchmod(fd, st.st_mode & 07777) || fsync(fd) || close(fd) || (fd = -1, rename(tmp, path))) {
+		(void)unlink(tmp);
+		goto out;
+	}
+	r = 1;
+out:
+	if (fd >= 0) close(fd);
+	free(b);
+	return r;
+}
 /* (0.1.138) iOS 1's loader doesn't give a library's signature to iOS 4's kernel (it's older than signatures), so we do, and
  * keep the library open: the kernel remembers it that long */
 static void sig_keep(const char *path) {
@@ -9993,6 +10118,12 @@ static int ios1_test(void) {
 		i = dy_map(k, &dwhy); /* (0.1.139) */
 		T1("its loader's way for libraries: %s\n", i > 0 ? "the normal one now" : i ? dwhy : "the normal one already");
 		printf(" its way for libraries: %s\n", i > 0 ? "the normal one now" : i ? dwhy : "the normal one already");
+		{ /* (0.1.140) */
+			char lb[1100];
+			i = in3(lb, sizeof lb, "/usr/lib/libSystem.B.dylib") ? (dwhy = "no place for it", -1) : lib_fix(lb, &dwhy);
+			T1("its way to ask for memory: %s\n", i > 0 ? "the new one now" : i ? dwhy : "the new one already");
+			printf(" its way to ask for memory: %s\n", i > 0 ? "the new one now" : i ? dwhy : "the new one already");
+		}
 		{ /* (0.1.138) */
 			int sub = 0;
 			size_t sl = sizeof sub;
@@ -10027,7 +10158,14 @@ static int ios1_test(void) {
 			if (!b) (void)t1_one("launchctl, the loader's notes", "/bin/launchctl", "help", "DYLD_PRINT_LIBRARIES=1", NULL);
 			if (!i && !b) (void)t1_one("launchctl, where its libraries go", "/bin/launchctl", "help", "DYLD_PRINT_SEGMENTS=1", NULL);
 			if (!i && b) { /* does all of iOS 1's screen part load and start? (only its libraries: no screen is touched by us) */
-				(void)t1_one("launchctl with UIKit", "/bin/launchctl", "help", "DYLD_INSERT_LIBRARIES=/System/Library/Frameworks/UIKit.framework/UIKit", NULL);
+				static const char *const up[][2] = {{"launchctl with libobjc", "DYLD_INSERT_LIBRARIES=/usr/lib/libobjc.A.dylib"},
+				    {"launchctl with Foundation", "DYLD_INSERT_LIBRARIES=/System/Library/Frameworks/Foundation.framework/Foundation"},
+				    {"launchctl with GraphicsServices", "DYLD_INSERT_LIBRARIES=/System/Library/PrivateFrameworks/GraphicsServices.framework/GraphicsServices"},
+				    {"launchctl with LayerKit", "DYLD_INSERT_LIBRARIES=/System/Library/Frameworks/LayerKit.framework/LayerKit"}};
+				unsigned q; /* (0.1.140) UIKit doesn't load: which part of it is the first that doesn't? */
+				if (!t1_one("launchctl with UIKit", "/bin/launchctl", "help", "DYLD_INSERT_LIBRARIES=/System/Library/Frameworks/UIKit.framework/UIKit", NULL))
+					for (q = 0; q < sizeof up / sizeof up[0]; q++)
+						if (!t1_one(up[q][0], "/bin/launchctl", "help", up[q][1], NULL)) break;
 				(void)t1_one("launchd, loaded only", "/sbin/launchd", "-h", NULL, NULL);
 			}
 			if (b) got = 2;
