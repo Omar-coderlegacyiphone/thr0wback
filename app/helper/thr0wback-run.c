@@ -44,6 +44,7 @@ int main(int argc, char **argv) {
 	            {"erase", IOS3_BOOT, "erase"},     {"status", IOS3_BOOT, "status"},   {"make", IOS3_BOOT, "make"},
 	            {"install2", IOS3_BOOT, "install2"}, {"erase2", IOS3_BOOT, "erase2"}, {"status2", IOS3_BOOT, "status2"}, {"make2", IOS3_BOOT, "make2"},
 	            {"go2", IOS3_BOOT, "go2"},         {"prep2", IOS3_BOOT, "prep2"},
+	            {"install1", IOS3_BOOT, "install1"}, {"erase1", IOS3_BOOT, "erase1"}, {"status1", IOS3_BOOT, "status1"}, /* 2.61: iOS 1.0, a test */
 	            {NULL, NULL, NULL}};
 	static char *const env[] = {"PATH=/usr/bin:/bin:/usr/sbin:/sbin", "HOME=" HOME_DIR, "USER=root", "LOGNAME=root",
 	                            "SHELL=/bin/sh", "THR0WBACK_UPDATED=1", "THR0WBACK_APP=1", NULL};
@@ -52,7 +53,7 @@ int main(int argc, char **argv) {
 	int i, fd, max, old;
 	setvbuf(stdout, NULL, _IONBF, 0);
 	if (argc != 2) {
-		printf("thr0wback-run: one command: go, web, map, prep, space, install, erase, status, make, install2, erase2, status2, make2, go2, prep2, tool-info, tool-disk or "
+		printf("thr0wback-run: one command: go, web, map, prep, space, install, erase, status, make, install2, erase2, status2, make2, go2, prep2, install1, erase1, status1, tool-info, tool-disk or "
 		       "tool-log\n");
 		return 2;
 	}

@@ -314,7 +314,7 @@ extern launch_data_t launch_msg(const launch_data_t);
 extern int proc_kmsgbuf(void *buffer, uint32_t buffersize) __attribute__((weak_import));
 #endif
 
-#define VERSION   "0.1.134"
+#define VERSION   "0.1.135"
 #define PAGE      18                          /* report lines per screen */
 #define W         40                          /* screen width */
 #define SHIM_IN   "/usr/lib/thr0wback-pid1.dylib" /* in iOS 3 */
@@ -338,6 +338,7 @@ static const char *step2_file = "/private/var/root/thr0wback-step2.txt";
 static const char *s2_dev = "/dev/rdisk0s5"; /* (0.1.91: step2_ok's volume: #6 for iOS 2) */
 /* (0.1.93) iOS 2: go2 and prep2 work in its folder (/private/var/ios2) as go and prep do on #5: nothing to mount */
 static int os2;
+static int os1; /* (0.1.135) iOS 1.0, in a folder too (os2 is set with it): installed and tested, not started */
 static const char *dyld_now; /* (0.1.99) the loader in iOS 2's folder */
 static int vmx_ok; /* (0.1.101) the memory translator runs */
 static int bind_now; /* (0.1.98) iOS 2: DYLD_BIND_AT_LAUNCH=1 (everything bound before main, as iOS 2's own prebound programs) */
@@ -5375,6 +5376,14 @@ static void W_stuck1(const char *name, const char *path, mimg_t *im_app) {
 		}
 	prog_img = &sb_img;
 }
+static const char *ios1test;
+static void W_ios1(void) { /* (0.1.135) */
+	static char b[24001];
+	if (read_file(ios1test, b, sizeof b) >= 0 && b[0]) {
+		WF("\n== iOS 1 tests (its last install or test) ==\n");
+		WA(b, strlen(b));
+	}
+}
 static void W_stuck(void) {
 	static mimg_t app[3];
 	int done[24] = {0}, i, k, best;
@@ -7821,6 +7830,7 @@ static void web_text(const char *head, int inside) {
 	if (inside) { /* the most important first */
 		WF("\n========== SpringBoard ==========\n");
 		W_stacks();
+		W_ios1();
 		W_stuck();
 		W_helper();
 		W_crashes();
@@ -7923,7 +7933,8 @@ static size_t b64(const unsigned char *in, size_t n, char *out) {
 /* the report's sections, in the order they go in (the summary, before them all, first); a title: a line's start */
 static const struct {
 	const char *pre, *name; /* name: for the list of what's left out (NULL: a title line only) */
-} all1_sec[] = {{"== apps that got stuck", "stuck apps"},
+} all1_sec[] = {{"== iOS 1 tests", "iOS 1 tests"},
+                {"== apps that got stuck", "stuck apps"},
                 {"========== the graphics chip", "graphics chip"},
                 {"== the screen, drawn by the helper", "the helper's screen"},
                 {"== iOS 4's own screen and OpenGL ES limits", "iOS 4's screen"},
@@ -8672,6 +8683,11 @@ static unsigned long long inst_size = IPSW_SIZE;
 #define IPSW2_SIZE 258359073ull
 #define RAW2_DMG   "018-4451-16.dmg"
 #define FS2_KEY    "ee4eeeb62240c1378c739696dff9fef2c88834e98877f55a29c147e7d5b137967197392a"
+/* (0.1.135) and for iOS 1.0, the first iPhone's (iPhone1,1, 1A543a): install1, erase1, status1 */
+#define IPSW1_PATH "/iPhone/061-3538.20070629.B7vXa/iPhone1,1_1.0_1A543a_Restore.ipsw"
+#define IPSW1_SIZE 95604348ull
+#define RAW1_DMG   "694-5262-39.dmg"
+#define FS1_KEY    "28c909fc6d322fa18940f03279d70880e59a4507998347c70d5b8ca7ef090ecccc15e82d"
 static const char *ipsw_path = IPSW_PATH, *raw_dmg = RAW_DMG, *fs_key = FS_KEY;
 static unsigned long os_min_files = 15000;
 static const char *t_decrypt = "/usr/bin/decrypt_rootfs", *t_unpack = "/usr/bin/unpack_ios3", *t_disk = "/usr/bin/ios3_disk", *t_rm = "/bin/rm";
@@ -8997,8 +9013,8 @@ static int os_ok(void) {
 static int os2_record(void) {
 	char b[1200];
 	int fd, n, ok;
-	n = snprintf(b, sizeof b, "iOS 2.2.1 in %s: %lu files\n", inst_folder, count_files(inst_folder, 0));
-	if (n < 0 || n >= (int)sizeof b) n = snprintf(b, sizeof b, "iOS 2.2.1 in its folder\n");
+	n = snprintf(b, sizeof b, "%s in %s: %lu files\n", os_full, inst_folder, count_files(inst_folder, 0));
+	if (n < 0 || n >= (int)sizeof b) n = snprintf(b, sizeof b, "%s in its folder\n", os_full);
 	if ((fd = open(step2_file, O_WRONLY | O_CREAT | O_TRUNC, 0644)) < 0) return -1;
 	ok = write(fd, b, (size_t)n) == n && !fsync(fd);
 	return close(fd) || !ok ? -1 : 0;
@@ -9042,6 +9058,26 @@ static void os2_setup(void) {
 	os_min_files = 5000; /* (iOS 2 has fewer files than iOS 3's 16,000) */
 }
 
+static void os1_setup(void) { /* (0.1.135) iOS 2's way (a folder), its own places */
+	os2_setup();
+#ifdef TEST
+	static char iw[1024], iff[1024], rec[1024];
+	snprintf(iw, sizeof iw, "%s/ios1prep", inst_var), inst_work = iw;
+	snprintf(iff, sizeof iff, "%s/ios1", inst_var), inst_folder = iff;
+	snprintf(rec, sizeof rec, "%s/step2-ios1.txt", inst_var), step2_file = rec;
+	if (!getenv("TEST_IPSW_SIZE"))
+#else
+	inst_work = "/private/var/tmp/ios1prep", inst_folder = "/private/var/ios1";
+	step2_file = "/private/var/root/thr0wback-ios1-folder.txt";
+#endif
+		inst_size = IPSW1_SIZE;
+	os1 = 1;
+	mnt = inst_folder;
+	ipsw_path = IPSW1_PATH, raw_dmg = RAW1_DMG, fs_key = FS1_KEY;
+	os_name = "iOS 1", os_full = "iOS 1.0", os_cmd = "1";
+	os_min_files = 1000; /* (the smallest one: English only) */
+}
+
 static int status_cmd(void) {
 	s2_ok = os_ok();
 	printf("installed: %s\n", s2_ok && !inst_has(".started") ? "yes" : "no"); /* (an install stopped half way: no) */
@@ -9078,10 +9114,10 @@ static int erase_cmd(void) {
 	if (os2) { /* (0.1.92: the folder, the record and an install's leftovers) */
 		struct stat st;
 		if (stat(inst_folder, &st) && stat(inst_work, &st) && stat(step2_file, &st)) {
-			printf("iOS 2 isn't on this phone: nothing to\ndelete.\n");
+			printf("%s isn't on this phone: nothing to\ndelete.\n", os_name);
 			return 0;
 		}
-		printf("It erases iOS 2's folder: iOS 2 and\neverything in it. iOS 3 and iOS 4\naren't changed.\n");
+		printf("It erases %s's folder: %s and\neverything in it. iOS 3 and iOS 4\naren't changed.\n", os_name, os_name);
 		if (!ask_yes()) {
 			printf("Nothing done.\n");
 			return 1;
@@ -9090,10 +9126,10 @@ static int erase_cmd(void) {
 		rm_rf(inst_folder);
 		rm_rf(inst_work);
 		if (!stat(inst_folder, &st)) {
-			printf("FAILED: iOS 2's folder is still there.\n");
+			printf("FAILED: %s's folder is still there.\n", os_name);
 			return 1;
 		}
-		printf("DELETED: iOS 2 is off this phone.\n");
+		printf("DELETED: %s is off this phone.\n", os_name);
 		return 0;
 	}
 	if (!disk5_there()) {
@@ -9127,7 +9163,7 @@ static int make_cmd(void) {
 		return 1;
 	}
 	if (os2) { /* (0.1.92) */
-		printf("iOS 2 needs no space made: it goes in\na folder. Tap Install.\n");
+		printf("%s needs no space made: it goes in\na folder. Tap Install.\n", os_name);
 		return 0;
 	}
 	if (disk5_there()) {
@@ -9137,6 +9173,259 @@ static int make_cmd(void) {
 	r = run_tool(argv, "yes\n");
 	if (r == 0) printf("MADE: %s's space is there. Restart\nthe phone, then open Thr0wback again.\n", os_name);
 	return r ? 1 : 0;
+}
+
+/* ---------- 0.1.135: iOS 1.0 in a folder: can its programs run on iOS 4's kernel at all? ---------- */
+
+/* iOS 1's programs are from before code signing: none has a signature, and iOS 4's kernel doesn't start a program
+ * without one. So each program and library in iOS 1's folder (only there) gets a plain one of its own, as ldid makes
+ * for everything built for jailbroken phones: a list of each 4 KB page's SHA-1, at the file's end. Then the tests:
+ * the test program and iOS 1's own launchctl (its help text: it changes nothing), with iOS 1's loader and, if iOS 2 is
+ * on the phone, with iOS 2's (iOS 1's own can't tell the kernel about a library's signature: it doesn't know them) */
+static void sha1_(const unsigned char *d, size_t n, unsigned char out[20]) {
+	uint32_t h[5] = {0x67452301u, 0xefcdab89u, 0x98badcfeu, 0x10325476u, 0xc3d2e1f0u}, w[80];
+	unsigned char t[128];
+	size_t full = n / 64, rest = n % 64, tl = rest < 56 ? 64 : 128, b, i;
+	memset(t, 0, sizeof t);
+	memcpy(t, d + full * 64, rest);
+	t[rest] = 0x80;
+	for (i = 0; i < 8; i++) t[tl - 1 - i] = (unsigned char)((unsigned long long)n * 8 >> (8 * i));
+	for (b = 0; b < full + tl / 64; b++) {
+		const unsigned char *p = b < full ? d + b * 64 : t + (b - full) * 64;
+		uint32_t a = h[0], c1 = h[1], c = h[2], dd = h[3], e = h[4], f, k, x;
+		for (i = 0; i < 16; i++) w[i] = (uint32_t)p[4 * i] << 24 | (uint32_t)p[4 * i + 1] << 16 | (uint32_t)p[4 * i + 2] << 8 | p[4 * i + 3];
+		for (; i < 80; i++) x = w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16], w[i] = x << 1 | x >> 31;
+		for (i = 0; i < 80; i++) {
+			if (i < 20) f = (c1 & c) | (~c1 & dd), k = 0x5a827999u;
+			else if (i < 40) f = c1 ^ c ^ dd, k = 0x6ed9eba1u;
+			else if (i < 60) f = (c1 & c) | (c1 & dd) | (c & dd), k = 0x8f1bbcdcu;
+			else f = c1 ^ c ^ dd, k = 0xca62c1d6u;
+			x = (a << 5 | a >> 27) + f + e + k + w[i];
+			e = dd, dd = c, c = c1 << 30 | c1 >> 2, c1 = a, a = x;
+		}
+		h[0] += a, h[1] += c1, h[2] += c, h[3] += dd, h[4] += e;
+	}
+	for (i = 0; i < 20; i++) out[i] = (unsigned char)(h[i / 4] >> (24 - 8 * (i % 4)));
+}
+static void be32p(unsigned char *p, uint32_t v) { p[0] = (unsigned char)(v >> 24), p[1] = (unsigned char)(v >> 16), p[2] = (unsigned char)(v >> 8), p[3] = (unsigned char)v; }
+static void le32p(unsigned char *p, uint32_t v) { p[3] = (unsigned char)(v >> 24), p[2] = (unsigned char)(v >> 16), p[1] = (unsigned char)(v >> 8), p[0] = (unsigned char)v; }
+
+typedef struct { uint32_t cpu, sub, type, room, link_at, link_off, link_fsz, link_vsz, objc1, objc2, sig; } mo_t;
+/* what's in a 32-bit program's or library's header: 1 if it is one */
+static int mo_read(const unsigned char *b, size_t n, mo_t *m) {
+	uint32_t nc, cs, at = 28, i, first = 0xffffffffu;
+	memset(m, 0, sizeof *m);
+	if (n < 4096 || le32(b) != 0xfeedfaceu) return 0;
+	m->cpu = (uint32_t)le32(b + 4), m->sub = (uint32_t)le32(b + 8), m->type = (uint32_t)le32(b + 12), nc = (uint32_t)le32(b + 16), cs = (uint32_t)le32(b + 20);
+	if (cs > n - 28 || nc > 4096) return 0;
+	for (i = 0; i < nc; i++) {
+		uint32_t c, l;
+		if (at + 8 > 28 + cs) return 0;
+		c = (uint32_t)le32(b + at), l = (uint32_t)le32(b + at + 4);
+		if (l < 8 || (l & 3) || l > 28 + cs - at) return 0;
+		if (c == 1 && l >= 56) { /* a segment */
+			uint32_t ns = (uint32_t)le32(b + at + 48), j, off = (uint32_t)le32(b + at + 32);
+			if (ns > 1000 || ns * 68 > l - 56) return 0;
+			if (!strncmp((const char *)b + at + 8, "__LINKEDIT", 16))
+				m->link_at = at, m->link_vsz = (uint32_t)le32(b + at + 28), m->link_off = off, m->link_fsz = (uint32_t)le32(b + at + 36);
+			else if (off && off < first && le32(b + at + 36)) first = off;
+			if (!strncmp((const char *)b + at + 8, "__OBJC", 16)) m->objc1 = 1;
+			for (j = 0; j < ns; j++) {
+				const unsigned char *s = b + at + 56 + 68 * j;
+				uint32_t so = (uint32_t)le32(s + 40), ty = (uint32_t)le32(s + 56) & 0xff;
+				if (!strncmp((const char *)s, "__objc_classlist", 16)) m->objc2 = 1;
+				if (so && le32(s + 36) && ty != 1 && ty != 12 && so < first) first = so; /* (not one without bytes in the file) */
+			}
+		} else if (c == 0x1d) m->sig = 1;
+		at += l;
+	}
+	m->room = first != 0xffffffffu && first > at ? first - at : 0;
+	if (at != 28 + cs) return 0;
+	return 1;
+}
+/* 1 signed now, 0 not one that needs it, -1 it couldn't be (why) */
+static int mo_sign(const char *path, const char **why) {
+	struct stat st;
+	unsigned char *b = NULL, *cd;
+	mo_t m;
+	const char *id = strrchr(path, '/') ? strrchr(path, '/') + 1 : path;
+	size_t n, code, pages, idl = strlen(id) + 1, cdl, hoff, total, sigl, i;
+	uint32_t cs;
+	char tmp[1200];
+	int fd = open(path, O_RDONLY), r = -1;
+	*why = "can't read it";
+	if (fd < 0) return -1;
+	if (fstat(fd, &st) || !S_ISREG(st.st_mode)) goto out;
+	n = (size_t)st.st_size, r = 0;
+	if (n < 4096 || st.st_size > (off_t)(64 << 20)) goto out;
+	{
+		unsigned char h[4];
+		if (pread(fd, h, 4, 0) != 4 || le32(h) != 0xfeedfaceu) goto out;
+	}
+	r = -1;
+	code = (n + 15) & ~(size_t)15, pages = (code + 4095) / 4096;
+	hoff = 44 + idl + 40, cdl = hoff + 20 * pages; /* two special hashes: (none, the requirements) */
+	total = 28 + cdl + 12, sigl = (total + 15) & ~(size_t)15;
+	*why = "no memory";
+	if (!(b = calloc(1, code + sigl))) goto out;
+	*why = "can't read it";
+	if (pread(fd, b, n, 0) != (ssize_t)n) goto out;
+	if (!mo_read(b, n, &m)) { *why = "its header is odd"; goto out; }
+	if (m.sig || (m.type != 2 && m.type != 6 && m.type != 7 && m.type != 8)) { r = 0; goto out; }
+	if (!m.link_at || (size_t)m.link_off + m.link_fsz != n) { *why = "its last part isn't at its end"; goto out; }
+	if (m.room < 16) { *why = "no room in its header"; goto out; }
+	cs = (uint32_t)le32(b + 20);
+	le32p(b + 28 + cs, 0x1d), le32p(b + 32 + cs, 16), le32p(b + 36 + cs, (uint32_t)code), le32p(b + 40 + cs, (uint32_t)sigl);
+	le32p(b + 16, (uint32_t)le32(b + 16) + 1), le32p(b + 20, cs + 16);
+	{
+		uint32_t fs = (uint32_t)(code + sigl - m.link_off), vs = (fs + 4095) & ~4095u;
+		le32p(b + m.link_at + 36, fs);
+		if (vs > m.link_vsz) le32p(b + m.link_at + 28, vs);
+	}
+	be32p(b + code, 0xfade0cc0u), be32p(b + code + 4, (uint32_t)total), be32p(b + code + 8, 2);
+	be32p(b + code + 12, 0), be32p(b + code + 16, 28), be32p(b + code + 20, 2), be32p(b + code + 24, (uint32_t)(28 + cdl));
+	cd = b + code + 28;
+	be32p(cd, 0xfade0c02u), be32p(cd + 4, (uint32_t)cdl), be32p(cd + 8, 0x20001), be32p(cd + 12, 0), be32p(cd + 16, (uint32_t)hoff);
+	be32p(cd + 20, 44), be32p(cd + 24, 2), be32p(cd + 28, (uint32_t)pages), be32p(cd + 32, (uint32_t)code);
+	cd[36] = 20, cd[37] = 1, cd[38] = 0, cd[39] = 12; /* SHA-1, 4 KB pages */
+	memcpy(cd + 44, id, idl);
+	be32p(cd + cdl, 0xfade0c01u), be32p(cd + cdl + 4, 12), be32p(cd + cdl + 8, 0); /* the requirements: none */
+	sha1_(cd + cdl, 12, cd + hoff - 40);
+	for (i = 0; i < pages; i++) sha1_(b + i * 4096, code - i * 4096 < 4096 ? code - i * 4096 : 4096, cd + hoff + 20 * i);
+	*why = "can't write it";
+	if (snprintf(tmp, sizeof tmp, "%s.thr0wback-new", path) >= (int)sizeof tmp) goto out;
+	close(fd);
+	unlink(tmp);
+	if ((fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL, 0600)) < 0) goto out;
+	if (write_all(fd, b, code + sigl) || fchown(fd, st.st_uid, st.st_gid) || fchmod(fd, st.st_mode & 07777) || close(fd) || (fd = -1, rename(tmp, path))) {
+		(void)unlink(tmp);
+		goto out;
+	}
+	r = 1;
+out:
+	if (fd >= 0) close(fd);
+	free(b);
+	return r;
+}
+static struct { unsigned done, bad; char first[160]; } sgn;
+static void sign_all(const char *dir, int depth) {
+	DIR *d = depth < 40 ? opendir(dir) : NULL;
+	struct dirent *e;
+	char p[1024];
+	struct stat st;
+	const char *why;
+	if (!d) return;
+	while ((e = readdir(d))) {
+		if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..") || strstr(e->d_name, ".thr0wback-new")) continue;
+		if (snprintf(p, sizeof p, "%s/%s", dir, e->d_name) >= (int)sizeof p || lstat(p, &st)) continue;
+		if (S_ISDIR(st.st_mode)) sign_all(p, depth + 1);
+		else if (S_ISREG(st.st_mode)) {
+			int r = mo_sign(p, &why);
+			if (r > 0) sgn.done++;
+			else if (r < 0 && !sgn.bad++) snprintf(sgn.first, sizeof sgn.first, "%s: %s", e->d_name, why);
+		}
+	}
+	closedir(d);
+}
+
+static const char *ios1test = "/private/var/root/thr0wback-ios1-test.txt";
+static const char *ios1dyld2 = "/private/var/ios2/usr/lib/dyld"; /* iOS 2's own loader, if it's on the phone */
+#define DYLD1_KEEP "/usr/lib/dyld.ios1"
+static char t1f[24000];
+static size_t t1n;
+static void T1(const char *fmt, ...) {
+	va_list ap;
+	int k;
+	if (t1n >= sizeof t1f - 1) return;
+	va_start(ap, fmt);
+	k = vsnprintf(t1f + t1n, sizeof t1f - t1n, fmt, ap);
+	va_end(ap);
+	if (k > 0) t1n += (size_t)k;
+	if (t1n > sizeof t1f - 1) t1n = sizeof t1f - 1;
+}
+static int probe_ran(int st, const char *out) { return st >= 0 && WIFEXITED(st) && WEXITSTATUS(st) < 120 && !strstr(out, "dyld:"); }
+/* one test, said and written down: 1 it ran */
+static int t1_one(const char *name, const char *path, const char *arg, const char *e1) {
+	static char out[16384];
+	char *argv[] = {(char *)path, (char *)arg, NULL}, *env[] = {(char *)e1, NULL};
+	char res[80], sh[200], lg[900];
+	int st = probe_exec(path, argv, env, out, sizeof out), ok = probe_ran(st, out);
+	if (st < 0 && st != -1) out[0] = 0;
+	probe_res(st, out, res, sizeof res);
+	probe_tail(out, sh, sizeof sh, 2, 44);
+	probe_tail(out, lg, sizeof lg, 12, 800);
+	printf(" %s: %s\n", name, res);
+	T1(" %s: %s%s%s\n  (translator: %s)\n", name, res, lg[0] ? ": " : "", lg, vmx_note());
+	return ok;
+}
+static void t1_facts(const char *rel) {
+	char p[1100];
+	unsigned char *b = malloc(32768);
+	mo_t m;
+	int fd = -1;
+	ssize_t n;
+	if (b && !in3(p, sizeof p, rel) && (fd = open(p, O_RDONLY)) >= 0 && (n = read(fd, b, 32768)) > 0 && mo_read(b, (size_t)n, &m))
+		T1(" %s: cpu %u/%u, kind %u, room %u, signature %s, Objective-C %s\n", rel, m.cpu, m.sub, m.type, m.room, m.sig ? "yes" : "no",
+		   m.objc1 ? "1 (the old kind)" : m.objc2 ? "2" : "-");
+	else T1(" %s: %s\n", rel, fd >= 0 ? "not a plain program (or its header is long)" : "not there");
+	if (fd >= 0) close(fd);
+	free(b);
+}
+/* the tests: how far iOS 1 gets (0 nothing ran, 1 the test program, 2 its own program too) */
+static int ios1_test(void) {
+	static const char *const fs[] = {"/sbin/launchd", "/bin/launchctl", "/usr/lib/dyld", "/usr/lib/libSystem.B.dylib", "/usr/lib/libobjc.A.dylib",
+	                                 "/System/Library/CoreServices/SpringBoard.app/SpringBoard", "/System/Library/Frameworks/UIKit.framework/UIKit",
+	                                 "/System/Library/Frameworks/LayerKit.framework/LayerKit", "/System/Library/Frameworks/QuartzCore.framework/QuartzCore",
+	                                 "/System/Library/PrivateFrameworks/IOMobileFramebuffer.framework/IOMobileFramebuffer", NULL};
+	char d[1100], k[1100], t[1100], when[40];
+	struct stat st;
+	int i, got = 0, fd;
+	t1n = 0, sgn.done = sgn.bad = 0, sgn.first[0] = 0;
+	stamp(when, sizeof when, time(NULL));
+	T1("iOS 1 tests, %s, %s: %lu files\n", VERSION, when, count_files(inst_folder, 0));
+	for (i = 0; fs[i]; i++) t1_facts(fs[i]);
+	if (in3(d, sizeof d, "/usr/lib/dyld") || in3(k, sizeof k, DYLD1_KEEP) || in3(t, sizeof t, TEST_IN)) return 0;
+	if (stat(k, &st)) { /* the first time: as it came */
+		T1("as it came:\n");
+		(void)t1_one("launchctl, not signed", "/bin/launchctl", "help", NULL);
+	}
+	printf(" signing its programs...\n");
+	sign_all(inst_folder, 0);
+	T1("signed now: %u, couldn't: %u%s%s\n", sgn.done, sgn.bad, sgn.bad ? ", the first: " : "", sgn.first);
+	if (stat(k, &st) && copy_file(d, k, 0755, 0, 0)) {
+		T1("can't keep its loader: %s\n", strerror(errno));
+		printf("can't keep iOS 1's loader\n");
+	} else {
+		if (copy_file(test_src, t, 0755, 0, 0)) T1("the test program: can't copy it: %s\n", strerror(errno));
+		for (i = 0; i < 2 && got < 2; i++) {
+			int a, b;
+			if (i && stat(ios1dyld2, &st)) {
+				T1("iOS 2's loader: not on this phone\n");
+				break;
+			}
+			if (copy_file(i ? ios1dyld2 : k, d, 0755, 0, 0)) {
+				T1("can't put the loader: %s\n", strerror(errno));
+				break;
+			}
+			printf("with iOS %d's loader:\n", i + 1);
+			T1("with iOS %d's loader:\n", i + 1);
+			a = t1_one("the test program", TEST_IN, "r9", NULL);
+			b = t1_one("launchctl", "/bin/launchctl", "help", NULL);
+			if (!b) (void)t1_one("launchctl, the loader's notes", "/bin/launchctl", "help", "DYLD_PRINT_LIBRARIES=1");
+			if (b) got = 2;
+			else if (a && !got) got = 1;
+		}
+		if (got < 2 && copy_file(k, d, 0755, 0, 0)) T1("can't put its own loader back: %s\n", strerror(errno)); /* (the loader that works stays) */
+	}
+	T1("RESULT: %s\n", got == 2 ? "iOS 1's own program runs" : got ? "only the test program runs" : "nothing of iOS 1 runs yet");
+	if ((fd = open(ios1test, O_WRONLY | O_CREAT | O_TRUNC, 0644)) >= 0) (void)write_all(fd, t1f, t1n), fsync(fd), close(fd);
+	return got;
+}
+static int ios1_say(void) {
+	int g = ios1_test();
+	printf("INSTALLED: iOS 1 is in its folder.\nTest: %s\nSend the report (Copy all in 1).\n",
+	       g == 2 ? "iOS 1's own program RUNS here!" : g ? "only our test program runs." : "its programs don't run yet.");
+	return 0;
 }
 
 static int install_cmd(void) {
@@ -9150,6 +9439,10 @@ static int install_cmd(void) {
 		return 1;
 	}
 	if ((s2_ok = os_ok()) && !inst_has(".started")) {
+		if (os1) { /* (0.1.135) in already: tested again */
+			printf("4. testing iOS 1 on this phone...\n");
+			return ios1_say();
+		}
 		printf(os2 ? "%s is already installed.\n" : "%s is already installed.\nSlide to start it.\n", os_name);
 		return 0;
 	}
@@ -9164,6 +9457,7 @@ static int install_cmd(void) {
 	if (s2_ok) need = 10; /* (on #5 already: a stopped install, only getting it ready is left) */
 	else if (!inst_has(".unpacked")) need = inst_has(".decrypted") ? 1100 : inst_has(".extracted") ? 1300 : 1500;
 	else need = 50;
+	if (os1 && need > 700) need = 700; /* (its disk is a third of iOS 3's) */
 	printf("It will:\n");
 	if (!s2_ok && !inst_has(".extracted")) printf(" 1. download %s from Apple\n    (%llu MB)\n", os_full, inst_size >> 20);
 	if (!s2_ok && !inst_has(".unpacked")) printf(" 2. decrypt and unpack it\n");
@@ -9231,7 +9525,7 @@ static int install_cmd(void) {
 	if (!s2_ok && os2) { /* (0.1.92) it stays where it was unpacked: checked, then its record */
 		printf("3. checking every file...\n");
 		if (!folder_whole() || os2_record()) {
-			printf("FAILED: checking iOS 2's folder. Try\nagain: it goes on where it was.\n");
+			printf("FAILED: checking %s's folder. Try\nagain: it goes on where it was.\n", os_name);
 			return 1;
 		}
 	} else if (!s2_ok) {
@@ -9245,6 +9539,10 @@ static int install_cmd(void) {
 	if (os2) { /* (0.1.91: starting iOS 2 comes in a later version) */
 		printf("   cleaning up...\n");
 		rm_rf(inst_work); /* (the folder stays: it's iOS 2) */
+		if (os1) {
+			printf("4. testing iOS 1 on this phone...\n");
+			return ios1_say();
+		}
 		printf("INSTALLED: iOS 2 is in its folder,\nchecked. Starting it comes in a later\nThr0wback.\n");
 		return 0;
 	}
@@ -9295,6 +9593,9 @@ int main(int argc, char **argv) {
 			snprintf(lo, sizeof lo, "%s/last-os.txt", argv[1]), last_os = lo;
 			static char it[1024];
 			snprintf(it, sizeof it, "%s/ios2-test.txt", argv[1]), ios2test = it;
+			static char i1[1024], d2[1024];
+			snprintf(i1, sizeof i1, "%s/ios1-test.txt", argv[1]), ios1test = i1;
+			snprintf(d2, sizeof d2, "%s/ios2/usr/lib/dyld", argv[1]), ios1dyld2 = d2;
 		}
 		{
 			static char gp[1024], i4[1024];
@@ -9327,7 +9628,7 @@ int main(int argc, char **argv) {
 	if (cmd[0] && strcmp(cmd, "prep") && strcmp(cmd, "go") && strcmp(cmd, "web") && strcmp(cmd, "map") && strcmp(cmd, "update") &&
 	    strcmp(cmd, "space") && strcmp(cmd, "status") && strcmp(cmd, "install") && strcmp(cmd, "erase") && strcmp(cmd, "make") &&
 	    strcmp(cmd, "status2") && strcmp(cmd, "install2") && strcmp(cmd, "erase2") && strcmp(cmd, "make2") && strcmp(cmd, "go2") &&
-	    strcmp(cmd, "prep2")) {
+	    strcmp(cmd, "prep2") && strcmp(cmd, "status1") && strcmp(cmd, "install1") && strcmp(cmd, "erase1")) {
 		printf("Usage: ios3_boot (a report; ios3_boot p2, p3 ... for the next pages)\n"
 		       "       ios3_boot web (all of it at once, on another phone)\n"
 		       "       ios3_boot map (how iOS 3's screen code starts, on another phone)\n"
@@ -9339,7 +9640,8 @@ int main(int argc, char **argv) {
 		       "       ios3_boot erase (deletes iOS 3 from #5, asks first)\n"
 		       "       ios3_boot make (makes iOS 3's space, #5: ios3_disk make, asks first)\n"
 		       "       ios3_boot status (one line each: installed, room, work, free)\n"
-		       "       ios3_boot install2, erase2, status2, prep2, go2 (the same for iOS 2.2.1, in a folder)\n");
+		       "       ios3_boot install2, erase2, status2, prep2, go2 (the same for iOS 2.2.1, in a folder)\n"
+		       "       ios3_boot install1, erase1, status1 (iOS 1.0, in a folder: tested only, it doesn't start yet)\n");
 		return 1;
 	}
 #ifndef TEST
@@ -9352,6 +9654,11 @@ int main(int argc, char **argv) {
 		static char c1[16];
 		snprintf(c1, sizeof c1, "%.*s", (int)strlen(cmd) - 1, cmd);
 		os2_setup();
+		cmd = c1;
+	} else if (cmd[0] && cmd[strlen(cmd) - 1] == '1') { /* (0.1.135) iOS 1's: install1, erase1, status1 */
+		static char c1[16];
+		snprintf(c1, sizeof c1, "%.*s", (int)strlen(cmd) - 1, cmd);
+		os1_setup();
 		cmd = c1;
 	} else if (!cmd[0] || !strcmp(cmd, "web")) { /* (0.1.93) the report: about the iOS go started last */
 		char b[8] = "";

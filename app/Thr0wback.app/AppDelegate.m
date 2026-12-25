@@ -60,7 +60,7 @@ static void t0_line(void *ctx, const char *s) {
     char *h = strdup([helper fileSystemRepresentation]), *c = strdup(cmd);
     const char *in = (!strcmp(cmd, "go") || !strcmp(cmd, "prep") || !strcmp(cmd, "install") || !strcmp(cmd, "erase") ||
                           !strcmp(cmd, "make") || !strcmp(cmd, "install2") || !strcmp(cmd, "erase2") || !strcmp(cmd, "make2") ||
-                          !strcmp(cmd, "go2") || !strcmp(cmd, "prep2"))
+                          !strcmp(cmd, "go2") || !strcmp(cmd, "prep2") || !strcmp(cmd, "install1") || !strcmp(cmd, "erase1"))
                          ? "yes\n" : NULL; /* asked in the page first (install: its button) */
     if (!h || !c) {
         free(h), free(c);
@@ -83,7 +83,8 @@ static void t0_line(void *ctx, const char *s) {
 
 - (BOOL)webView:(UIWebView *)webView shouldStartLoadWithRequest:(NSURLRequest *)request navigationType:(UIWebViewNavigationType)type {
     static const char *const cmds[] = {"go",        "web",       "map",      "prep",    "space", "tool-info",
-                                       "tool-disk", "tool-log",  "install",  "erase",   "status", "make", "install2", "erase2", "status2", "make2", "go2", "prep2", NULL};
+                                       "tool-disk", "tool-log",  "install",  "erase",   "status", "make", "install2", "erase2", "status2", "make2", "go2", "prep2",
+                                       "install1", "erase1", "status1", NULL}; /* 2.61: iOS 1.0, a test */
     NSURL *u = [request URL];
     NSString *scheme = [[u scheme] lowercaseString];
     const char *what, *q;

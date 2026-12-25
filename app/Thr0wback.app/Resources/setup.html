@@ -592,8 +592,10 @@ html,body{height:100%;margin:0;padding:0;background:#1c1d1f;overflow:hidden;-web
   var inState=null; /* what ios3_boot status said */
   var picked=false, have3=null; /* 2.15 */
   var osv=""; /* 2.14: "" iOS 3, "2" iOS 2 (ios3_boot install2, make2, erase2, status2) */
-  var OS={"":{name:"iOS 3",room:"1 GB",mb:"291 MB",full:"iOS 3.1.3"},"2":{name:"iOS 2",room:"2 GB",mb:"246 MB",full:"iOS 2.2.1"}};
-  function on2(v){ osv=v; var o=OS[v]; say("in_title","Install "+o.name); IN_RESTART=o.name+"'s space is made.\n\nNow restart the iPhone: hold Power, slide to power off, then turn it on. Then open Thr0wback again."; IN_TEXT="Gets "+o.full+" from Apple ("+o.mb+") and puts it "+(v?"in a folder on iOS 4's storage. No restart. It needs 1.5 GB free.\n\nUse Wi-Fi and the charger. It takes 30 to 60 minutes. Keep the app open.":"in "+o.name+"'s space. iOS 4 isn't changed.\n\nUse Wi-Fi and plug in the charger. It takes about 30 to 60 minutes. Keep the app open."); }
+  var OS={"":{name:"iOS 3",room:"1 GB",mb:"291 MB",full:"iOS 3.1.3"},"2":{name:"iOS 2",room:"2 GB",mb:"246 MB",full:"iOS 2.2.1"},"1":{name:"iOS 1",room:"",mb:"91 MB",full:"iOS 1.0"}}; /* 2.61: "1" iOS 1.0: in a folder, tested, not started */
+  var T1="\n\nOnly a test: do iOS 1's programs run on this iPhone? It doesn't start yet."; /* 2.61 */
+  function on2(v){ osv=v; var o=OS[v]; say("in_title","Install "+o.name); IN_RESTART=o.name+"'s space is made.\n\nNow restart the iPhone: hold Power, slide to power off, then turn it on. Then open Thr0wback again."; IN_TEXT="Gets "+o.full+" from Apple ("+o.mb+") and puts it "+(v?"in a folder on iOS 4's storage. No restart. It needs 1.5 GB free.\n\nUse Wi-Fi and the charger. It takes 30 to 60 minutes. Keep the app open.":"in "+o.name+"'s space. iOS 4 isn't changed.\n\nUse Wi-Fi and plug in the charger. It takes about 30 to 60 minutes. Keep the app open.");
+    if(v==="1")IN_TEXT="Gets iOS 1.0 from Apple (91 MB) and puts it in a folder. It needs 700 MB free. Use Wi-Fi and the charger."+T1; }
   function stVal(k){ var i, m; for(i=lines.length-1;i>=0;i--){ m=new RegExp("^"+k+": (.*)$").exec(lines[i]); if(m)return m[1]; } return null; }
   function checkStatus(){ if(!busy)start("status"+osv,"status"); }
   function inShow(on){
@@ -609,13 +611,18 @@ html,body{height:100%;margin:0;padding:0;background:#1c1d1f;overflow:hidden;-web
   var IN_TEXT="Gets iOS 3.1.3 from Apple (291 MB) and puts it in iOS 3's space. iOS 4 isn't changed.\n\nUse Wi-Fi and plug in the charger. It takes about 30 to 60 minutes. Keep the app open.";
   function statusDone(code){
     var ins=stVal("installed");
-    if((code!==0||!ins)&&osv==="2"){ /* 2.14 */
+    if((code!==0||!ins)&&osv){ /* 2.14 */
       lines=[]; say("in_log",""); inBar(null); say("in_step","");
-      say("in_text","iOS 2 can't be installed with this Thr0wback. Update Thr0wback in Cydia, then try again."); inBtn("OK"); inState={done:true}; inShow(true); return;
+      say("in_text",OS[osv].name+" can't be installed with this Thr0wback. Update Thr0wback in Cydia, then try again."); inBtn("OK"); inState={done:true}; inShow(true); return;
     }
     if(code!==0||!ins)return; /* (an old ios3_boot: the slide as before) */
     if(!picked&&!osv)have3=ins==="yes";
     say("in_title",(ins==="yes"&&picked?"":"Install ")+OS[osv].name);
+    if(ins==="yes"&&osv==="1"){ /* 2.61: in: test it again, or delete it */
+      lines=[]; say("in_log",""); inBar(null); say("in_step","");
+      say("in_text","iOS 1.0 is in its folder."+T1+"\n\nTap Test, then send the report (Copy all in 1).");
+      inBtn("Test"); inState={}; inShow(true); show("in_del",true); return;
+    }
     if(ins==="yes"&&picked){ /* 2.15: picked in New operating system, and it's in */
       lines=[]; say("in_log",""); inBar(null); say("in_step","");
       say("in_text",osv?"iOS 2 is installed in its folder, and checked.\n\nTo start it: tap the button left of Extras, pick iOS 2, then slide.\n\nDelete: iOS 2 and its folder are erased.":"iOS 3 is installed in its own space (#5).\n\nSlide to start it.\n\nDelete: iOS 3 is erased, its space stays.");
@@ -637,7 +644,7 @@ html,body{height:100%;margin:0;padding:0;background:#1c1d1f;overflow:hidden;-web
   // how far: the download is most of it, then each step
   var IN_STEPS=[[/^1\. downloading/,0,"Downloading"],[/^   taking out/,41,"Taking out the system"],[/^2\. decrypting/,44,"Decrypting"],
     [/^   unpacking/,50,"Unpacking"],[/^3\. putting it on/,60,"Putting it in its space"],[/^2\. copying/,62,"Copying the files"],
-    [/^4\. checking every file/,80,"Checking every file"],[/^4\. getting it ready/,92,"Getting it ready"],[/^   cleaning up/,98,"Cleaning up"],
+    [/^4\. checking every file/,80,"Checking every file"],[/^4\. getting it ready/,92,"Getting it ready"],[/^4\. testing iOS 1/,92,"Testing iOS 1"],[/^   cleaning up/,98,"Cleaning up"],
     [/^1-3\. iOS \d is already/,90,"Getting it ready"],[/^1-2\. iOS \d is already/,58,"Putting it in its space"]];
   function inProgress(){
     var i, j, m, p=null, t=null;
@@ -661,6 +668,12 @@ html,body{height:100%;margin:0;padding:0;background:#1c1d1f;overflow:hidden;-web
     var i, j, why="";
     for(i=lines.length-1;i>=0;i--)if(/^(NOT STARTED|FAILED|INSTALLED)/.test(lines[i])){ why=lines.slice(i,i+4).join(" ").replace(/\s+/g," "); break; }
     xOff(false);
+    if(code===0&&/^INSTALLED/.test(why)&&osv==="1"){ /* 2.61 */
+      inBar(100); still("in_step","Test done!");
+      say("in_text",why.replace(/^INSTALLED: /,"").replace(/ Test: /,"\n\nTest: ").replace(/ Send the/,"\n\nSend the"));
+      inBtn("OK"); inState={done:true};
+      return;
+    }
     if(code===0&&/^INSTALLED/.test(why)){
       inBar(100); still("in_step","Done!");
       say("in_text",osv?"iOS 2 is installed in its folder, and checked.\n\nTo start it: tap the button left of Extras, pick iOS 2, then slide.":"iOS 3 is installed.\n\nSlide to start it.");
@@ -718,16 +731,16 @@ html,body{height:100%;margin:0;padding:0;background:#1c1d1f;overflow:hidden;-web
   function pick(title,items,cb){
     var h="", i;
     for(i=0;i<items.length;i++)h+='<div class="row'+(i?"":" first")+(i===items.length-1?" last":"")+(items[i].off?" off":"")+'" id="pk_'+i+'"><div class="rt">'+items[i].t+'</div><div class="rs">'+items[i].s+'</div><div class="'+(items[i].chk?"chk":"chev")+'">'+(items[i].chk?"&#10003;":"&rsaquo;")+'</div></div>';
-    $("pk_rows").innerHTML=h; pkCb=cb; say("pk_title",title);
+    $("pk_rows").innerHTML=h; pkCb=cb; $("pk").style.height=(98+49*items.length)+"px"; $("pk").style.top=(items.length>2?88:112)+"px"; $("pk_no").style.top=(56+49*items.length)+"px"; /* 2.61: three fit too */ say("pk_title",title);
     for(i=0;i<items.length;i++)(function(k){ tap($("pk_"+k),function(){ var f=pkCb; pkCb=null; fadeOut("pk"); dim(false); if(f)f(k); }); })(i);
     dim(true); popIn("pk");
   }
   tap($("pk_no"),function(){ pkCb=null; fadeOut("pk"); dim(false); });
   tap($("r_new"),function(){
     if(busy)return;
-    pick("New operating system",[{t:"iOS 3",s:"iOS 3.1.3: 1 GB of space"},{t:"iOS 2",s:"iOS 2.2.1: in a folder, no restart"}],function(k){
+    pick("New operating system",[{t:"iOS 3",s:"iOS 3.1.3: 1 GB of space"},{t:"iOS 2",s:"iOS 2.2.1: in a folder, no restart"},{t:"iOS 1",s:"iOS 1.0: only a test, it doesn't start yet"}],function(k){
       closeX();
-      setTimeout(function(){ if(busy)return; picked=true; on2(k?"2":""); checkStatus(); },NAV+60);
+      setTimeout(function(){ if(busy)return; picked=true; on2(["","2","1"][k]); checkStatus(); },NAV+60);
     });
   });
   tap($("os_btn"),function(){
@@ -901,10 +914,10 @@ html,body{height:100%;margin:0;padding:0;background:#1c1d1f;overflow:hidden;-web
         if(!have2&&slideOs){ slideOs=""; osBtn(); }
         return;
       }
-      if(cmd==="status"||cmd==="status2"){ statusDone(code); if(have2===null&&!busy)start("status2","st2"); return; }
-      if(cmd==="install"||cmd==="install2"){ inDone(code); show("in_close",picked); return; }
+      if(cmd==="status"||cmd==="status2"||cmd==="status1"){ statusDone(code); if(have2===null&&!busy)start("status2","st2"); return; }
+      if(cmd==="install"||cmd==="install2"||cmd==="install1"){ inDone(code); show("in_close",picked); return; }
       if(cmd==="make"||cmd==="make2"){ makeDone(code); show("in_close",picked); return; }
-      if(cmd==="erase2"||(cmd==="erase"&&where==="in")){ delDone(code); return; }
+      if(cmd==="erase2"||cmd==="erase1"||(cmd==="erase"&&where==="in")){ delDone(code); return; }
       if(cmd==="go"||cmd==="go2"){
         if(code===0&&sawStart){ still("go_title","See you in "+(cmd==="go2"?"iOS 2":"iOS 3")+"!"); return; }
         still("go_title","Not started");
