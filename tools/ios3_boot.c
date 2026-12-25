@@ -314,7 +314,7 @@ extern launch_data_t launch_msg(const launch_data_t);
 extern int proc_kmsgbuf(void *buffer, uint32_t buffersize) __attribute__((weak_import));
 #endif
 
-#define VERSION   "0.1.133"
+#define VERSION   "0.1.134"
 #define PAGE      18                          /* report lines per screen */
 #define W         40                          /* screen width */
 #define SHIM_IN   "/usr/lib/thr0wback-pid1.dylib" /* in iOS 3 */
@@ -4144,7 +4144,7 @@ static void rep_out(void) {
 				if ((f = strstr(t, " from 0x"))) *f = 0;
 				(void)uniq_add(&qm, strncmp(t, wh, sizeof wh - 1) ? t : t + sizeof wh - 1);
 			} else if (!strncmp(t, "screen: ", 8)) { /* the helper draws the screen with the main chip (0.1.32) */
-				static const char *const fast[] = {"the main chip:", "what changed most:", "only what changed:", "how long a picture",
+				static const char *const fast[] = {"swaps so far:", "the swap thread on time:", "the main chip:", "what changed most:", "only what changed:", "how long a picture",
 				                                   "making it big:", "a slow picture:", "an animation:", "an app opens:", "swipe:", "the camera app", NULL};
 				int fk;
 				for (fk = 0; fast[fk] && strncmp(t + 8, fast[fk], strlen(fast[fk])); fk++)

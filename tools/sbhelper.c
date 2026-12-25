@@ -4207,8 +4207,12 @@ static void scr_copy4_at(size_t from, size_t n) {
 		scr.lk_ok = 0;
 		note(2, "screen: the iOS 4 way: lock: error %x: copied without it from now on", (unsigned)r);
 	}
+	/* (0.1.134) not held while the bytes are copied (it held the swap thread up that long): an app's copies and the swaps
+	 * go at the same time too */
+	pthread_mutex_unlock(&swk);
 	if (from < scr.size && n > scr.size - from) n = scr.size - from;
 	if (from < scr.size) memcpy((uint8_t *)scr.at + from, (const uint8_t *)scr.off + from, n);
+	pthread_mutex_lock(&swk);
 	if (scr.lk_ok && (r = scr_lock4(3))) {
 		scr.lk_ok = 0;
 		note(2, "screen: the iOS 4 way: unlock: error %x: copied without locking from now on", (unsigned)r);
@@ -5060,6 +5064,8 @@ static const char *scr_swapf = "/private/var/log/thr0wback-swap.txt";
 static int sw_quiet, sw_fails, sw_first_ok, sw_again; /* (0.1.49) the swaps after the first: their notes only when one goes wrong */
 static volatile int sw_pre; /* (0.1.124, iOS 3 too: 0.1.125) the screen's open and its questions went: once, as iOS 4 does, not
                              * with each swap. Again after a swap that didn't go, and when this program is back in front */
+#define SW_NONE_LEFT 0xe00002d8u /* (0.1.134) SwapBegin when the kernel has no swap left to give (kIOReturnNotReady) */
+static unsigned sw_err;         /* the last swap's error (0: it went) */
 static int scr_swap4(void) {
 	static uint32_t w[SW_WORDS], ob_buf[1024];
 	static const char *const when_s[4] = {"before it", "SwapBegin's", "SwapSetLayer's", "SwapEnd's"};
@@ -5070,6 +5076,7 @@ static int scr_swap4(void) {
 	kern_return_t r;
 	static char *kept, *work; /* (0.1.52) the file read once, kept: a copy of it to work on each swap */
 	static int kept_n;
+	sw_err = 0;
 	if (!sw_quiet) sw_pre = 0;
 	if (!sw_quiet && kept) free(kept), free(work), kept = work = NULL; /* (a start's first swap: read again) */
 	if (!kept) {
@@ -5129,6 +5136,9 @@ static int scr_swap4(void) {
 			size_t ob2 = ob;
 			r = IOConnectCallMethod(scr.fbc, w[0], sc, c1, &w[ib], c2, so, &on2, ob_buf, &ob2);
 			calls++;
+			if (r) sw_err = (unsigned)r;
+			if (r && when == 1 && sw_err == SW_NONE_LEFT && sw_quiet) return sw_pre = 1, 0; /* (0.1.134) none left: tried again very soon; the
+			                                                                     * screen's open and its questions aren't sent again */
 			if (!sw_quiet || r) note(2, "screen: iOS 4's swap: %s call %u: %s%x%s", when_s[when], w[0], r ? "error " : "ok ", (unsigned)r,
 			     fixed ? " (with the answers before it)" : "");
 			if (r) {
@@ -5398,6 +5408,56 @@ static int scr_should_draw(void) {
 	return st == 0;
 }
 static mach_port_t sw_port; /* (0.1.75) the swap thread, for how much of the chip it uses */
+/* (0.1.134) the screen blinked black for one of its 60 pictures a second whenever the main chip was busy (a video of it,
+ * frame by frame: 77 times in 60 s, on the lock screen, the home screen and in apps). The swap thread asked to go first
+ * with a fixed priority and the kernel said no (0.1.55), so it waited its turn behind the drawing. Now it asks the way
+ * iOS's own sound threads do: a little time, on time (THREAD_TIME_CONSTRAINT_POLICY, any program may), and it wakes by
+ * the clock, one swap every SW_PERIOD however long the swap took */
+#define SW_PERIOD 18000 /* 55 a second: under the screen's 60 (over it the kernel has no swap left) */
+#define SW_RETRY  3000
+static struct {
+	uint64_t (*now)(void);
+	int (*until)(uint64_t);
+	uint32_t numer, denom; /* the clock's: ticks * numer / denom = ns */
+	int rt;                /* 1: the kernel said yes */
+} swc;
+static unsigned sw_n, sw_late, sw_none; /* swaps, how many came over 34 ms after the one before, no swap left */
+static double sw_worst;                 /* the longest wait between two, s */
+static uint32_t sw_ticks(unsigned us) { return (uint32_t)div_u((unsigned long)us * 1000ul / 8ul * swc.denom, swc.numer) * 8u; }
+#if !IOS2
+static void sw_realtime(void) {
+	int (*tb)(uint32_t *) = (int (*)(uint32_t *))dlsym(RTLD_DEFAULT, "mach_timebase_info");
+	kern_return_t (*pol)(mach_port_t, unsigned, int *, unsigned) =
+	    (kern_return_t(*)(mach_port_t, unsigned, int *, unsigned))dlsym(RTLD_DEFAULT, "thread_policy_set");
+	uint32_t f[2] = {0, 0};
+	int v[4], i, ms;
+	kern_return_t r = -1;
+	double t;
+	swc.now = (uint64_t(*)(void))dlsym(RTLD_DEFAULT, "mach_absolute_time");
+	swc.until = (int (*)(uint64_t))dlsym(RTLD_DEFAULT, "mach_wait_until");
+	if (tb) tb(f);
+	swc.numer = f[0], swc.denom = f[1];
+	if (!swc.now || !swc.until || !swc.numer || !swc.denom || swc.numer > 1000 || swc.denom > 1000) {
+		swc.until = NULL;
+		note(2, "screen: the swap thread: no clock to wake by: as before (0.1.134)");
+		return;
+	}
+	t = scr.now(); /* does it really wait? */
+	for (i = 0; i < 3; i++) swc.until(swc.now() + sw_ticks(20000));
+	ms = (int)((scr.now() - t) * 1000);
+	if (ms < 45 || ms > 400) {
+		swc.until = NULL;
+		note(2, "screen: the swap thread: three waits of 20 ms took %d ms: as before (0.1.134)", ms);
+		return;
+	}
+	if (pol && sw_port) {
+		v[0] = (int)sw_ticks(SW_PERIOD), v[1] = (int)sw_ticks(3000), v[2] = (int)sw_ticks(8000), v[3] = 1;
+		r = pol(sw_port, 2, v, 4); /* THREAD_TIME_CONSTRAINT_POLICY: every, for, done within, may be stopped */
+	}
+	swc.rt = !r;
+	note(2, "screen: the swap thread on time: %s (%x), three waits of 20 ms: %d ms (0.1.134)", r ? "no" : "yes", (unsigned)r, ms);
+}
+#endif
 static void *sw_loop(void *x) {
 	int n = 0, bad = 0;
 	double t0 = 0;
@@ -5425,9 +5485,20 @@ static void *sw_loop(void *x) {
 		if (r && setp && maxp && (sp.sched_priority = maxp(SCHED_OTHER)) > 0) r = setp(pthread_self(), SCHED_OTHER, &sp);
 		note(2, "screen: the swap thread first: %s (priority %d) (0.1.55)", r ? "no" : "yes", sp.sched_priority);
 	}
+#if !IOS2
+	sw_realtime();
+#endif
 	for (;;) {
+		static int none;    /* no swap left, in a row */
+		static double last; /* the last one that went */
+		static uint64_t at;
 		int ok;
-		sw_usleep(dark ? 100000 : SW_EVERY); /* (0.1.128: the screen is off: 10 a second do, for the battery) */
+		if (dark || !swc.until) sw_usleep(none ? SW_RETRY : dark ? 100000 : SW_EVERY), at = 0; /* (0.1.128: the screen is off: 10 a second do, for the battery) */
+		else { /* (0.1.134) */
+			uint64_t n2 = swc.now(), every = sw_ticks(none ? SW_RETRY : SW_PERIOD);
+			at = !at || none || at + every < n2 ? n2 + (at && !none ? 0 : every) : at + every; /* (late: now, and on from here) */
+			if (at > n2) swc.until(at);
+		}
 		if (scr.state < 0 || fb_open || scr.noswap || sw_fails >= 3) break;
 		/* (0.1.57: waited here while another program was in front. 0.1.127: no: the screen fades to black when nothing swaps,
 		 * and an app swaps only between its pictures, on its main thread. The swap is of the same screen memory, whoever
@@ -5437,6 +5508,17 @@ static void *sw_loop(void *x) {
 		ok = scr_swap4();
 		sw_in = 0;
 		pthread_mutex_unlock(&swk);
+		if (!ok && sw_err == SW_NONE_LEFT && ++none < 200) { /* (0.1.134) not a failure: again in 3 ms */
+			if (!sw_none++) note(2, "screen: the kernel had no swap left to give: again in 3 ms (0.1.134)");
+			continue;
+		}
+		none = 0;
+		if (ok) {
+			double t = scr.now(), g = last > 0 && !dark ? t - last : 0;
+			last = dark ? 0 : t, sw_n++;
+			if (g > 0.034) sw_late++;
+			if (g > sw_worst) sw_worst = g;
+		}
 		if (!ok) {
 			sw_fails++;
 			if (++bad <= 5) note(2, "screen: the swap thread's swap didn't go (%d in a row) (0.1.51)", sw_fails);
@@ -5925,6 +6007,9 @@ static void cpu_meter(double now) {
 	note(2, "screen: the main chip: SpringBoard used %d%% of it in the last %d s, the swap thread %d%% (%u pictures, %u the same as before) (0.1.75)",
 	     (int)(100.0 * (c - c0) / (now - t0)), (int)(now - t0), sw >= 0 && s0 >= 0 ? (int)(100.0 * (sw - s0) / (now - t0)) : -1,
 	     (unsigned)scr.frames, scr_sames);
+	note(2, "screen: swaps so far: %u, late (over 34 ms): %u, the longest wait %d ms, none left: %u, on time: %s (0.1.134)", sw_n, sw_late,
+	     (int)(sw_worst * 1000), sw_none, swc.rt ? "yes" : "no");
+	sw_worst = 0;
 	if (said == 1 || said == 4) { /* which changes keep it drawing (the 4 most) */
 		char l[300];
 		int k, i, n = 0;
