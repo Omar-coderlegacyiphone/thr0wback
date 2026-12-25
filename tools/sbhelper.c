@@ -1235,6 +1235,7 @@ static volatile int gpu_lines = 120, surf_lines = 48, scr_lines = 40;
 /* how many of each call number were noted (64: the numbers above 63): [0] the graphics chip's drawing contexts (type
  * 0), [1] its other parts, [2] the picture memory's, [3] the screen's */
 static uint8_t gpu_times[4][65];
+static int scr_is_app; /* (declared again below) */
 static volatile int fb_open, scr_self; /* (0.1.32) iOS 3 opened the screen (not the helper's drawing: scr_self while it does) */
 
 /* 1 the graphics chip's part, 2 the picture memory's, 3 the screen's (its framebuffer, 0.1.32), 0 another (k: a class) */
@@ -2060,7 +2061,9 @@ static void k_rep(mach_msg_header_t *dst, uint32_t rs, mach_msg_return_t r, cons
 		 * the helper draws it all the same */
 		g = part_kind(c);
 #else
-		if ((g = part_kind(c)) == 3 && !res && !scr_self) fb_open = 1; /* (0.1.32: then the helper doesn't draw it) */
+		/* (0.1.133: not in an app, whose window server is SpringBoard; nor opened with type 1: that's GSHeartbeat, the
+		 * animations' clock, which only listens to the screen's refresh) */
+		if ((g = part_kind(c)) == 3 && !res && !scr_self && !scr_is_app && k->a != 1) fb_open = 1; /* (0.1.32: then the helper doesn't draw it) */
 #endif
 		if (g && *gpu_left(g) > 0) { /* the graphics chip (0.1.29), the picture memory, the screen (0.1.32): what it was opened with */
 			(*gpu_left(g))--;
@@ -3930,7 +3933,6 @@ static void h_anim(void *self, void *cmd, void *anim, void *key) {
 static volatile sig_atomic_t sw_in; /* (0.1.51) the swap thread in a swap now */
 static pthread_mutex_t swk = PTHREAD_MUTEX_INITIALIZER; /* (0.1.53) a copy and a swap never at the same time */
 /* (0.1.53) a picture took 600-900 ms at 640x960: drawn at half size (320x480, as a 3GS), each dot made 2x2 after */
-static int scr_is_app; /* (declared here too: the drawing needs it) */
 static int app_blacks; /* (0.1.65) black pictures in a row (an app that's opening or closing) */
 static struct { void *buf, *ctx, *prev; unsigned w, h, bpr; } hf; /* (0.1.54: prev, the one before: the same, nothing done) */
 /* (0.1.77) the rows of the half-size picture that changed since the one before (y0 to y1, both in): only they are made
@@ -6454,6 +6456,32 @@ static void stw_on(void) {
 /* SpringBoard (0.1.28): the pointers to mach_msg and to IOKit's matching functions set by hand in every library, so
  * that iOS 3's own libraries' IOKit calls come here too, and the IOKit functions swap. How many weren't this
  * library's yet, in two notes */
+#if !IOS2
+/* (0.1.133) in an app: Safari, Settings and Clock got stuck in GSHeartbeatCreate (GraphicsServices), the clock behind
+ * UIKit's own animations. It looks for the screen (AppleH1TVOut, AppleM2TVOut, AppleH1CLCD, AppleM2CLCD); this phone's
+ * is AppleCLCD, so it waited for one to come until SpringBoard ended the app. dyld doesn't send the calls of the
+ * libraries in the shared cache here (0.1.28), and only SpringBoard's pointers were set by hand. So here too, but
+ * GraphicsServices' own only: its look for the screen, nothing else in the app */
+static void hb_rebind(void) {
+	Dl_info di;
+	void *f = dlsym(RTLD_DEFAULT, "GSHeartbeatCreate");
+	uint32_t i, n;
+	if (!f) f = dlsym(RTLD_DEFAULT, "GSEventRunModal");
+	if (!f || !dladdr(f, &di) || !di.dli_fbase) {
+		note(2, "heartbeat: no GraphicsServices in this program (0.1.133)");
+		return;
+	}
+	rb[RB_IOKIT].on = rb[RB_IOKIT + 2].on = rb[RB_IOKIT + 4].on = 1; /* IOServiceMatching, ...GetMatchingService, ...AddMatchingNotification */
+	for (i = 0, n = _dyld_image_count(); i < n; i++)
+		if ((const void *)_dyld_get_image_header(i) == di.dli_fbase) {
+			rebind_image(_dyld_get_image_header(i), _dyld_get_image_vmaddr_slide(i));
+			break;
+		}
+	rb[RB_IOKIT].on = rb[RB_IOKIT + 2].on = rb[RB_IOKIT + 4].on = 0;
+	note(2, "heartbeat: GraphicsServices' look for the screen comes here now: %d, %d, %d (0.1.133)", rb[RB_IOKIT].found, rb[RB_IOKIT + 2].found, rb[RB_IOKIT + 4].found);
+}
+#endif
+
 static void sb_rebind(void) {
 	char t[400];
 	size_t l = 0;
@@ -6710,7 +6738,7 @@ static int t_ioctl(int fd, unsigned long req, ...) {
 	arg = va_arg(ap, void *);
 	va_end(ap);
 	r = ioctl(fd, req, arg);
-	if (!ready || !is_net() || ((req & 0xffff) != 0x69c8 && (req & 0xffff) != 0x69c9) || !arg) return r;
+	if (!ready || (!is_net() && !scr_is_app) || ((req & 0xffff) != 0x69c8 && (req & 0xffff) != 0x69c9) || !arg) return r;
 	e = errno;
 	note(0, "wifi: %s %u (%u bytes): %s", (req & 0xffff) == 0x69c8 ? "set" : "get", (unsigned)g32((char *)arg + 16),
 	     (unsigned)g32((char *)arg + 24), r < 0 ? strerror(e) : "ok");
@@ -6772,6 +6800,9 @@ __attribute__((constructor)) static void start(void) {
 	                   * time, so apps stay fast and don't crash (0.1.57 put the whole engine in every app: too heavy) */
 		scr.nolight = 1;
 		note(0, "it's light here: it draws only when it's the front app (0.1.60), whatever the date (0.1.126); SpringBoard's swap thread swaps for it (0.1.127)");
+#if !IOS2
+		hb_rebind(); /* (0.1.133) */
+#endif
 		app_listen(); scr_arm();
 		return;
 	}

@@ -314,7 +314,7 @@ extern launch_data_t launch_msg(const launch_data_t);
 extern int proc_kmsgbuf(void *buffer, uint32_t buffersize) __attribute__((weak_import));
 #endif
 
-#define VERSION   "0.1.132"
+#define VERSION   "0.1.133"
 #define PAGE      18                          /* report lines per screen */
 #define W         40                          /* screen width */
 #define SHIM_IN   "/usr/lib/thr0wback-pid1.dylib" /* in iOS 3 */
@@ -2136,6 +2136,18 @@ static int helper_put(char *err, size_t esz) {
 /* (0.1.131) for the helper in iOS 3's configd: iOS 4's DNS servers (its resolv.conf, IPv4 only), while iOS 4 is
  * still there; and its try mark off, so this start tries it */
 static void L(const char *fmt, ...);
+static int on_wifi(void) { /* en0 has an IPv4 address, not one it made up (169.254...) */
+	struct ifaddrs *ifa, *i;
+	int on = 0;
+	if (getifaddrs(&ifa)) return 0;
+	for (i = ifa; i && !on; i = i->ifa_next)
+		if (i->ifa_addr && i->ifa_addr->sa_family == AF_INET && !strcmp(i->ifa_name, "en0") && (i->ifa_flags & IFF_UP)) {
+			const unsigned char *a = (const unsigned char *)&((struct sockaddr_in *)(void *)i->ifa_addr)->sin_addr;
+			on = a[0] && !(a[0] == 169 && a[1] == 254);
+		}
+	freeifaddrs(ifa);
+	return on;
+}
 static void net_ready(void) {
 	const char *conf = "/private/var/run/resolv.conf";
 	char p[1100], b[2048], out[128] = "";
@@ -2158,7 +2170,8 @@ static void net_ready(void) {
 	if (in3(p, sizeof p, "/private/var/log/thr0wback-dns.txt")) return;
 	(void)unlink(p); /* (never an old network's) */
 	if (l && (fd = open(p, O_WRONLY | O_CREAT | O_TRUNC, 0644)) >= 0) (void)write_all(fd, out, l), close(fd);
-	L("Wi-Fi: iOS 4 has %d DNS server%s (0.1.131)\n", k, k == 1 ? "" : "s");
+	/* (0.1.133: iOS 4 keeps no resolv.conf, so "0 DNS servers" said nothing: whether it has an address on Wi-Fi) */
+	L("Wi-Fi: iOS 4 %s (0.1.133)\n", on_wifi() ? "is connected" : "isn't connected");
 }
 
 /* after the test: the SpringBoard helper stays on #5 (so SpringBoard gets it) only if iOS 3 could load it */
@@ -4052,6 +4065,7 @@ static void rep_kmsg(void) {
 	alarming_lines(buf, 10, 0);
 }
 
+static int net_said; /* (0.1.133) iOS 3 had a network at the last start: 1 without a DNS server, 2 with one */
 static char out_prog[64]; /* a program that stopped on an uncaught exception (OUT3), for the summary */
 
 /* the program a line came from: the last "Name[123" in s before end (NSLog's "SpringBoard[547:107]", syslog's
@@ -4083,8 +4097,8 @@ static int note_kind(const char *s) {
 static void rep_out(void) {
 	static char buf[262144], eprog[16][32];
 	static uline_t ue[16], up[512], ud[24], um[8], ug[32], us[32], ub[8], uf[16];
-	static uline_t uw[48];
-	static uniq_t qe, qp, qd, qm, qg, qs, qb, qf, qw;
+	static uline_t uw[48], uh[24];
+	static uniq_t qe, qp, qd, qm, qg, qs, qb, qf, qw, qh;
 	static char mk[64];
 	const char *lastpic = NULL;
 	char p[1100], prog[64] = "", clean[1400], line[1440], lp[32];
@@ -4098,7 +4112,8 @@ static void rep_out(void) {
 	uniq_init(&qb, ub, 8); /* (0.1.34: the same way) */
 	uniq_init(&qf, uf, 16); /* (0.1.79: how fast the helper draws: first, so the short report always has it) */
 	uniq_init(&qw, uw, 48); /* (0.1.131) Wi-Fi: configd's notes, but the ones about files */
-	qd.exact = qm.exact = qg.exact = qw.exact = 1;
+	uniq_init(&qh, uh, 24); /* (0.1.133) the apps' animations' clock, and their talk with Wi-Fi */
+	qd.exact = qm.exact = qg.exact = qw.exact = qh.exact = 1;
 	P("-- 6. what iOS 3's programs printed --\n");
 	if (in3(p, sizeof p, OUT3) || read_tail(p, buf, sizeof buf) < 0) {
 		P("nothing saved yet (go 0.1.15+ does)\n");
@@ -4116,10 +4131,14 @@ static void rep_out(void) {
 			char *t = strstr(s, ": ") + 2, *f;
 			notes[nk]++;
 			if (nk == 3) {
+				if (!strncmp(t, "wifi: iOS 3 has a network, ", 27)) net_said = strstr(t, "but no DNS") ? (net_said > 1 ? 2 : 1) : 2; /* (0.1.133) */
 				if ((f = strstr(t, " from 0x"))) *f = 0;
 				/* (0.1.132) only what's about Wi-Fi: its other notes filled the 48 places first */
 				if (!strncmp(t, "wifi: ", 6) || !strncmp(t, "the helper (", 12) || strcasestr(t, "80211") || strcasestr(t, "wlan") || strstr(t, "IONetwork"))
 					(void)uniq_add(&qw, t);
+			} else if (nk == 2 && (!strncmp(t, "heartbeat: ", 11) || !strncmp(t, "wifi: ", 6) || (strstr(t, "CLCD") && strncmp(t, "gpu ", 4)))) { /* (0.1.133) */
+				if ((f = strstr(t, " from 0x"))) *f = 0;
+				(void)uniq_add(&qh, t);
 			} else if (strstr(t, "main thread")) { /* where SpringBoard's main thread was (0.1.27) */
 				static const char wh[] = "where SpringBoard's main thread is, ";
 				if ((f = strstr(t, " from 0x"))) *f = 0;
@@ -4205,6 +4224,12 @@ static void rep_out(void) {
 		squeeze(clean);
 		counted(line, sizeof line, uf[i].n, clean);
 		PW(line, 4);
+	}
+	if (qh.n) P("the apps' animations and Wi-Fi (the helper in them):\n"); /* (0.1.133) */
+	for (i = 0; i < qh.n; i++) {
+		scrub(uh[i].s, strlen(uh[i].s), clean, sizeof clean);
+		counted(line, sizeof line, uh[i].n, clean);
+		PW(line, 2);
 	}
 	if (qw.n) P("Wi-Fi (the helper in configd):\n"); /* (0.1.131) */
 	for (i = 0; i < qw.n; i++) {
@@ -4389,7 +4414,8 @@ static int gather(char *head, size_t hsz) {
 		if (stat(bootlog, &st) == 0) S("--", "a start was logged: page 2+");
 		{ /* (0.1.132) */
 			char lb[8192];
-			if (!os2 && read_file(bootlog, lb, sizeof lb) >= 0 && strstr(lb, "Wi-Fi: iOS 4 has 0 DNS")) S("!!", "iOS 4 had no Wi-Fi at the last start");
+			if (!os2 && read_file(bootlog, lb, sizeof lb) >= 0 && strstr(lb, "Wi-Fi: iOS 4 isn't connected")) S("!!", "iOS 4 had no Wi-Fi at the last start");
+			if (!os2 && net_said) S(net_said > 1 ? "ok" : "--", net_said > 1 ? "iOS 3 had Wi-Fi, and a DNS server" : "iOS 3 had Wi-Fi, but no DNS server");
 		}
 	}
 	if (sb_starts >= 3) S("!!", "iOS 3's SpringBoard started %d times", sb_starts);
