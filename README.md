@@ -27,10 +27,10 @@ In iOS 3, don't use Erase or Reset, and don't connect it to iTunes.
 | | iOS 3.1.3 | iOS 2.2.1 (only a test) |
 |---|---|---|
 | Home screen, touch | Yes | Yes |
-| Apps | Settings, Calculator, Notes, Clock, Photos | Not yet |
+| Apps | Safari, Settings, Calculator, Notes, Clock, Photos | Not yet |
 | Sound | Yes | Not tested |
 | Power button turns the screen dark | Yes | Not tested |
-| Wi-Fi | Not yet, being worked on | No |
+| Wi-Fi | Yes, connect in iOS 4 first (iOS 3's network list is empty) | No |
 | Phone calls, mobile data | Off on purpose | Off on purpose |
 
 Also good to know:
