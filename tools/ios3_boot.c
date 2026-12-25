@@ -268,6 +268,7 @@
 #include <dirent.h>
 #include <poll.h>
 #include <sys/types.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/time.h>
 #include <sys/wait.h>
@@ -314,7 +315,7 @@ extern launch_data_t launch_msg(const launch_data_t);
 extern int proc_kmsgbuf(void *buffer, uint32_t buffersize) __attribute__((weak_import));
 #endif
 
-#define VERSION   "0.1.137"
+#define VERSION   "0.1.138"
 #define PAGE      18                          /* report lines per screen */
 #define W         40                          /* screen width */
 #define SHIM_IN   "/usr/lib/thr0wback-pid1.dylib" /* in iOS 3 */
@@ -9583,7 +9584,7 @@ static int sym_find(const unsigned char *b, size_t n, const char *nm, uint32_t *
 }
 /* the signature's sums again for the first bytes (its own kind only: mo_sign's): 1 done */
 static int mo_resum(unsigned char *b, size_t n, size_t bytes) {
-	uint32_t nc = (uint32_t)le32(b + 16), at = 28, i, o = 0, z = 0, ho, ns, lim;
+	uint32_t nc = (uint32_t)le32(b + 16), at = 28, i, o = 0, z = 0, ho, ns, lim, co;
 	unsigned char *cd;
 	for (i = 0; i < nc && (size_t)at + 16 <= n; i++) {
 		uint32_t l = (uint32_t)le32(b + at + 4);
@@ -9593,11 +9594,12 @@ static int mo_resum(unsigned char *b, size_t n, size_t bytes) {
 	}
 	if (!o || o > n || z > n - o || z < 28 + 44) return 0;
 #define BE(p) ((uint32_t)(p)[0] << 24 | (uint32_t)(p)[1] << 16 | (uint32_t)(p)[2] << 8 | (uint32_t)(p)[3])
-	if (BE(b + o) != 0xfade0cc0u || BE(b + o + 16) != 28) return 0;
-	cd = b + o + 28;
+	co = BE(b + o + 16); /* (0.1.138: ldid's has 3 parts, so not always at 28) */
+	if (BE(b + o) != 0xfade0cc0u || BE(b + o + 12) || co < 20 || co > z - 44) return 0;
+	cd = b + o + co;
 	ho = BE(cd + 16), ns = BE(cd + 28), lim = BE(cd + 32);
 	if (BE(cd) != 0xfade0c02u || cd[36] != 20 || cd[37] != 1 || cd[39] != 12 || lim > o || ns != (lim + 4095) / 4096 ||
-	    ho > z - 28 || (unsigned long long)ns * 20 > z - 28 - ho)
+	    ho > z - co || (unsigned long long)ns * 20 > z - co - ho)
 		return 0;
 #undef BE
 	for (i = 0; i < ns && (size_t)i * 4096 < bytes; i++) sha1_(b + i * 4096, lim - i * 4096 < 4096 ? lim - i * 4096 : 4096, cd + ho + 20 * i);
@@ -9683,11 +9685,103 @@ out:
 	free(b);
 	return r;
 }
+/* (0.1.138) iOS 1's loader only starts programs for the exact chip it finds, and it doesn't know the iPhone 4's (armv7: 9).
+ * So the kind of chip written in iOS 1's programs (armv6: 6) becomes this phone's, in its folder only. An armv7 chip runs
+ * armv6 code. 1 written, 0 nothing to do, -1 couldn't. */
+#ifdef TEST
+static int sysctlbyname(const char *k, void *v, size_t *n, void *x, size_t y) { (void)k, (void)v, (void)n, (void)x, (void)y; return -1; }
+#endif
+static struct { unsigned done, bad, kept, kbad; int kerr; char first[120]; } cpu1;
+static int mo_cpu(const char *path, uint32_t sub, const char **why) {
+	struct stat st;
+	unsigned char h[16], *b = NULL;
+	mo_t m;
+	char tmp[1200];
+	size_t n;
+	int fd = open(path, O_RDONLY), r = -1;
+	*why = "can't read it";
+	if (fd < 0) return -1;
+	if (fstat(fd, &st) || !S_ISREG(st.st_mode)) goto out;
+	r = 0;
+	if (st.st_size < 4096 || st.st_size > (off_t)(64 << 20) || pread(fd, h, 16, 0) != 16 || le32(h) != 0xfeedfaceu || le32(h + 4) != 12) goto out;
+	if (le32(h + 8) == sub || (le32(h + 12) != 2 && le32(h + 12) != 6 && le32(h + 12) != 8)) goto out;
+	r = -1, n = (size_t)st.st_size;
+	*why = "no memory";
+	if (!(b = malloc(n))) goto out;
+	*why = "can't read it";
+	if (pread(fd, b, n, 0) != (ssize_t)n) goto out;
+	*why = "its header is odd";
+	if (!mo_read(b, n, &m)) goto out;
+	le32p(b + 8, sub);
+	*why = "its signature can't be made again";
+	if (m.sig && !mo_resum(b, n, 4096)) goto out;
+	*why = "can't write it";
+	if (snprintf(tmp, sizeof tmp, "%s.thr0wback-new", path) >= (int)sizeof tmp) goto out;
+	close(fd);
+	unlink(tmp);
+	if ((fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL, 0600)) < 0) goto out;
+	if (write_all(fd, b, n) || fchown(fd, st.st_uid, st.st_gid) || fchmod(fd, st.st_mode & 07777) || close(fd) || (fd = -1, rename(tmp, path))) {
+		(void)unlink(tmp);
+		goto out;
+	}
+	r = 1;
+out:
+	if (fd >= 0) close(fd);
+	free(b);
+	return r;
+}
+/* (0.1.138) iOS 1's loader doesn't give a library's signature to iOS 4's kernel (it's older than signatures), so we do, and
+ * keep the library open: the kernel remembers it that long */
+static void sig_keep(const char *path) {
+	unsigned char *b = malloc(32768);
+	struct { uint32_t start[2], blob, size; } fs = {{0, 0}, 0, 0}; /* (the kernel's 32-bit fsignatures) */
+	mo_t m;
+	uint32_t at = 28, i;
+	ssize_t n;
+	int fd = b ? open(path, O_RDONLY) : -1;
+	if (fd < 0) goto out;
+	if ((n = read(fd, b, 32768)) < 4096 || !mo_read(b, (size_t)n, &m) || (m.type != 6 && m.type != 8) || !m.sig) goto out;
+	for (i = 0; i < (uint32_t)le32(b + 16); i++, at += (uint32_t)le32(b + at + 4))
+		if (le32(b + at) == 0x1d) fs.blob = (uint32_t)le32(b + at + 8), fs.size = (uint32_t)le32(b + at + 12);
+	if (!fs.blob) goto out;
+	(void)fcntl(fd, F_SETFD, FD_CLOEXEC);
+#ifndef TEST
+	if (fcntl(fd, 61, &fs) == -1) { /* F_ADDFILESIGS */
+		if (!cpu1.kbad++) cpu1.kerr = errno;
+		goto out;
+	}
+#endif
+	cpu1.kept++, fd = -1; /* (open until this test ends) */
+out:
+	if (fd >= 0) close(fd);
+	free(b);
+}
+/* what: a kind of chip to write, or 0: give the signatures */
+static void cpu_all(const char *dir, int depth, uint32_t what) {
+	DIR *d = depth < 40 ? opendir(dir) : NULL;
+	struct dirent *e;
+	char p[1024];
+	struct stat st;
+	const char *why = "";
+	if (!d) return;
+	while ((e = readdir(d))) {
+		if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..") || strstr(e->d_name, ".thr0wback-new") || (!depth && !strcmp(e->d_name, "dev"))) continue;
+		if (snprintf(p, sizeof p, "%s/%s", dir, e->d_name) >= (int)sizeof p || lstat(p, &st)) continue;
+		if (S_ISDIR(st.st_mode)) cpu_all(p, depth + 1, what);
+		else if (S_ISREG(st.st_mode) && !what) sig_keep(p);
+		else if (S_ISREG(st.st_mode)) {
+			int r = mo_cpu(p, what, &why);
+			if (r > 0) cpu1.done++;
+			else if (r < 0 && !cpu1.bad++) snprintf(cpu1.first, sizeof cpu1.first, "%s: %s", e->d_name, why);
+		}
+	}
+	closedir(d);
+}
 static int probe_ran(int st, const char *out) { return st >= 0 && WIFEXITED(st) && WEXITSTATUS(st) < 120 && !strstr(out, "dyld:"); }
 /* one test, said and written down: 1 it ran */
-static int t1_one(const char *name, const char *path, const char *arg, const char *e1) {
+static int t1_one(const char *name, const char *path, const char *arg, const char *e1, const char *e2) {
 	static char out[16384];
-	char *argv[] = {(char *)path, (char *)arg, NULL}, *env[] = {(char *)e1, NULL};
+	char *argv[] = {(char *)path, (char *)arg, NULL}, *env[] = {(char *)e1, (char *)e2, NULL};
 	char res[80], sh[200], lg[900];
 	int st = probe_exec(path, argv, env, out, sizeof out), ok = probe_ran(st, out);
 	if (st < 0 && st != -1) out[0] = 0;
@@ -9721,7 +9815,7 @@ static int ios1_test(void) {
 	struct stat st;
 	int i, got = 0, fd;
 	char derr[200] = "";
-	const char *dwhy = "";
+	const char *dwhy = "", *own = NULL;
 	(void)dev_gone(); /* (0.1.137) one a stopped test left */
 	t1n = 0, sgn.done = sgn.bad = 0, sgn.first[0] = 0;
 	stamp(when, sizeof when, time(NULL));
@@ -9743,7 +9837,7 @@ static int ios1_test(void) {
 	}
 	if (stat(k, &st)) { /* the first time: as it came */
 		T1("as it came:\n");
-		(void)t1_one("launchctl, not signed", "/bin/launchctl", "help", NULL);
+		(void)t1_one("launchctl, not signed", "/bin/launchctl", "help", NULL, NULL);
 	}
 	printf(" signing its programs...\n");
 	sign_all(inst_folder, 0);
@@ -9755,7 +9849,21 @@ static int ios1_test(void) {
 		i = dy_fix(k, &dwhy); /* (0.1.137) */
 		T1("its loader's start: %s\n", i > 0 ? "written the new way" : i ? dwhy : "right already");
 		printf(" its loader's start: %s\n", i > 0 ? "written the new way" : i ? dwhy : "right already");
-		if (copy_file(test_src, t, 0755, 0, 0)) T1("the test program: can't copy it: %s\n", strerror(errno));
+		{ /* (0.1.138) */
+			int sub = 0;
+			size_t sl = sizeof sub;
+			struct rlimit rl;
+			if (sysctlbyname("hw.cpusubtype", &sub, &sl, NULL, 0) || sub < 6 || sub > 12) sub = 9;
+			memset(&cpu1, 0, sizeof cpu1);
+			printf(" writing this phone's chip in them...\n");
+			cpu_all(inst_folder, 0, (uint32_t)sub);
+			if (copy_file(test_src, t, 0755, 0, 0)) T1("the test program: can't copy it: %s\n", strerror(errno));
+			else if (mo_cpu(t, (uint32_t)sub, &dwhy) < 0) T1("the test program's chip: %s\n", dwhy);
+			T1("this phone's chip (%d) written now: %u, couldn't: %u%s%s\n", sub, cpu1.done, cpu1.bad, cpu1.bad ? ", the first: " : "", cpu1.first);
+			if (!getrlimit(RLIMIT_NOFILE, &rl) && rl.rlim_cur < 1024) rl.rlim_cur = rl.rlim_max < 1024 ? rl.rlim_max : 1024, (void)setrlimit(RLIMIT_NOFILE, &rl);
+			cpu_all(inst_folder, 0, 0);
+			T1("signatures given to the kernel: %u, couldn't: %u%s%s\n", cpu1.kept, cpu1.kbad, cpu1.kbad ? ", the first: " : "", cpu1.kbad ? strerror(cpu1.kerr) : "");
+		}
 		for (i = 0; i < 2 && got < 2; i++) {
 			int a, b;
 			if (i && stat(ios1dyld2, &st)) {
@@ -9768,9 +9876,15 @@ static int ios1_test(void) {
 			}
 			printf("with iOS %d's loader:\n", i + 1);
 			T1("with iOS %d's loader:\n", i + 1);
-			a = t1_one("the test program", TEST_IN, "r9", NULL);
-			b = t1_one("launchctl", "/bin/launchctl", "help", NULL);
-			if (!b) (void)t1_one("launchctl, the loader's notes", "/bin/launchctl", "help", "DYLD_PRINT_LIBRARIES=1");
+			a = t1_one("the test program", TEST_IN, "r9", NULL, NULL);
+			b = t1_one("launchctl", "/bin/launchctl", "help", NULL, NULL);
+			if (!b) (void)t1_one("launchctl, the loader's notes", "/bin/launchctl", "help", "DYLD_PRINT_LIBRARIES=1", NULL);
+			if (!i && !b && (b = t1_one("launchctl, libraries on its own", "/bin/launchctl", "help", "DYLD_SHARED_REGION=avoid", "DYLD_PRINT_LIBRARIES=1")))
+				own = "DYLD_SHARED_REGION=avoid";
+			if (!i && b) { /* does all of iOS 1's screen part load and start? (only its libraries: no screen is touched by us) */
+				(void)t1_one("launchctl with UIKit", "/bin/launchctl", "help", "DYLD_INSERT_LIBRARIES=/System/Library/Frameworks/UIKit.framework/UIKit", own);
+				(void)t1_one("launchd, loaded only", "/sbin/launchd", "-h", own, NULL);
+			}
 			if (b) got = 2;
 			else if (a && !got) got = 1;
 		}
