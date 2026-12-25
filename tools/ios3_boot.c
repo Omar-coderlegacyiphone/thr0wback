@@ -315,7 +315,7 @@ extern launch_data_t launch_msg(const launch_data_t);
 extern int proc_kmsgbuf(void *buffer, uint32_t buffersize) __attribute__((weak_import));
 #endif
 
-#define VERSION   "0.1.138"
+#define VERSION   "0.1.139"
 #define PAGE      18                          /* report lines per screen */
 #define W         40                          /* screen width */
 #define SHIM_IN   "/usr/lib/thr0wback-pid1.dylib" /* in iOS 3 */
@@ -835,6 +835,7 @@ static int shim_verdict(int st) {
 static int vmx_start(void) { return 0; }
 static unsigned long vmx_done[3], vmx_adopted, vmx_nadopt, vmx_selfs;
 static char vmx_lastfail[64];
+static int vmx_clron;
 __attribute__((unused)) static void vmx_exec(const char *path, char *const argv[], char *const env[]) { execve(path, argv, env); }
 __attribute__((unused)) static void vmx_adopt(pid_t pid) { (void)pid; }
 static const char *vmx_note(void) { return getenv("TEST_VMX_NOTE") ? getenv("TEST_VMX_NOTE") : "c0 s0 kept a0 p0"; }
@@ -847,9 +848,12 @@ static const char *vmx_note(void) { return getenv("TEST_VMX_NOTE") ? getenv("TES
 static unsigned long vmx_selfs;
 #include <spawn.h>
 #include <sys/mman.h>
-static struct { mach_port_t ours, real; unsigned long ans, pass; pid_t pid; } vmx_t[VMX_MAX];
+static struct { mach_port_t ours, real; unsigned long ans, pass; pid_t pid; int cleared; } vmx_t[VMX_MAX];
 static void L(const char *fmt, ...);
 static pid_t vmx_guard;                   /* (0.1.111) the guard's pid */
+static kern_return_t vmx_clr;             /* (0.1.139) the last time the libraries' place was emptied */
+static unsigned long vmx_nclr;
+static volatile int vmx_clron;          /* only while iOS 1's own loader runs (a newer one has libraries there) */
 static unsigned long vmx_refused, vmx_wrong; /* (0.1.111) task ports refused (not an iOS 2 program's), names that changed */
 /* (0.1.111) the pid of an iOS 2 program's task port; -1 if it isn't one (not a task, ios3_boot itself, the guard, pid 0 or 1) */
 static pid_t vmx_task_pid(mach_port_t t) {
@@ -904,7 +908,7 @@ static void vmx_new(mach_msg_header_t *m) {
 		(void)mach_port_deallocate(mach_task_self(), nm);
 		ours = MACH_PORT_NULL;
 	} else
-		vmx_t[f].ours = ours, vmx_t[f].real = nm, vmx_t[f].pid = tp, vmx_t[f].ans = vmx_t[f].pass = 0, vmx_last = f;
+		vmx_t[f].ours = ours, vmx_t[f].real = nm, vmx_t[f].pid = tp, vmx_t[f].ans = vmx_t[f].pass = 0, vmx_t[f].cleared = 0, vmx_last = f;
 	pthread_mutex_unlock(&vmx_mu);
 	memset(&out, 0, sizeof out);
 	out.h.msgh_bits = MACH_MSGH_BITS(MACH_MSGH_BITS_REMOTE(m->msgh_bits), 0) | MACH_MSGH_BITS_COMPLEX;
@@ -1098,7 +1102,18 @@ static void *vmx_main(void *arg) {
 			continue;
 		}
 		if (m->msgh_id >= 3800 && m->msgh_id < 3900) { /* the old memory set: answered here */
-			mach_msg_size_t n = vmx_do(real, m, ans);
+			mach_msg_size_t n;
+			if (vmx_clron && m->msgh_id == 3801 && !vmx_t[e].cleared && m->msgh_size >= sizeof(mach_msg_header_t) + sizeof(NDR_record_t) + 12) {
+				/* (0.1.139) iOS 4's kernel keeps 30000000-40000000 for a shared cache, which iOS 1 doesn't have: iOS 1's
+				 * libraries live there. Emptied once, at its first library (nothing of its own is there yet) */
+				uint32_t *w = (uint32_t *)((char *)m + sizeof(mach_msg_header_t) + sizeof(NDR_record_t));
+				if (!(w[2] & 1) && w[0] >= 0x30000000u && w[0] < 0x40000000u) {
+					vmx_t[e].cleared = 1;
+					vmx_clr = vm_deallocate(real, 0x30000000, 0x10000000);
+					vmx_nclr++;
+				}
+			}
+			n = vmx_do(real, m, ans);
 			mach_msg_header_t *o = (mach_msg_header_t *)ans;
 			if (!n) { /* not one of ours: what the kernel says now */
 				vmx_rep0 *e = (vmx_rep0 *)ans;
@@ -1274,7 +1289,7 @@ static mach_port_t vmx_place(mach_port_t t) {
 	}
 	if (f >= 0 && !mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE, &ours) &&
 	    !mach_port_move_member(mach_task_self(), ours, vmx_set))
-		vmx_t[f].ours = ours, vmx_t[f].real = t, vmx_t[f].pid = tp, vmx_t[f].ans = vmx_t[f].pass = 0, vmx_last = f;
+		vmx_t[f].ours = ours, vmx_t[f].real = t, vmx_t[f].pid = tp, vmx_t[f].ans = vmx_t[f].pass = 0, vmx_t[f].cleared = 0, vmx_last = f;
 	else {
 		if (ours) (void)mach_port_mod_refs(mach_task_self(), ours, MACH_PORT_RIGHT_RECEIVE, -1);
 		ours = MACH_PORT_NULL;
@@ -1435,10 +1450,11 @@ static void *vmx_qrun(void *arg) {
 }
 
 static const char *vmx_note(void) {
-	static char b[224];
-	int f = vmx_last;
-	snprintf(b, sizeof b, "hello %d, spawn %d, %s, answered %lu, passed %lu, refused %lu, changed %lu", vmx_sh ? vmx_sh[0] : -1,
+	static char b[300];
+	int f = vmx_last, bl;
+	bl = snprintf(b, sizeof b, "hello %d, spawn %d, %s, answered %lu, passed %lu, refused %lu, changed %lu", vmx_sh ? vmx_sh[0] : -1,
 	         vmx_sh ? vmx_sh[1] : -1, vmx_how, f >= 0 ? vmx_t[f].ans : 0, f >= 0 ? vmx_t[f].pass : 0, vmx_refused, vmx_wrong);
+	if (os1 && bl > 0 && bl < (int)sizeof b) snprintf(b + bl, sizeof b - (size_t)bl, ", libraries' place emptied %lu (%x)", vmx_nclr, vmx_clr);
 	return b;
 }
 #endif
@@ -9691,10 +9707,23 @@ out:
 #ifdef TEST
 static int sysctlbyname(const char *k, void *v, size_t *n, void *x, size_t y) { (void)k, (void)v, (void)n, (void)x, (void)y; return -1; }
 #endif
-static struct { unsigned done, bad, kept, kbad; int kerr; char first[120]; } cpu1;
+static struct { unsigned done, bad, kept, kbad, trim; int kerr; char first[120]; } cpu1;
+/* (0.1.139) our signature made a library's last part longer, so it could cover the next library (iOS 1's stand side by
+ * side). The kernel reads the signature from the file, so that part ends before it again: its right size, 0 = right already */
+static uint32_t mo_trim(const unsigned char *b, const mo_t *m) {
+	uint32_t at = 28, i, o = 0, z = 0;
+	if ((m->type != 6 && m->type != 8) || !m->sig || !m->link_at) return 0;
+	for (i = 0; i < (uint32_t)le32(b + 16); i++, at += (uint32_t)le32(b + at + 4))
+		if (le32(b + at) == 0x1d) o = (uint32_t)le32(b + at + 8), z = (uint32_t)le32(b + at + 12);
+	if (o <= m->link_off || !z || m->link_fsz <= o - m->link_off) return 0;
+	return o - m->link_off;
+}
 static int mo_cpu(const char *path, uint32_t sub, const char **why) {
+	static unsigned char h[32768];
 	struct stat st;
-	unsigned char h[16], *b = NULL;
+	uint32_t cut = 0;
+	ssize_t hn;
+	unsigned char *b = NULL;
 	mo_t m;
 	char tmp[1200];
 	size_t n;
@@ -9703,8 +9732,10 @@ static int mo_cpu(const char *path, uint32_t sub, const char **why) {
 	if (fd < 0) return -1;
 	if (fstat(fd, &st) || !S_ISREG(st.st_mode)) goto out;
 	r = 0;
-	if (st.st_size < 4096 || st.st_size > (off_t)(64 << 20) || pread(fd, h, 16, 0) != 16 || le32(h) != 0xfeedfaceu || le32(h + 4) != 12) goto out;
-	if (le32(h + 8) == sub || (le32(h + 12) != 2 && le32(h + 12) != 6 && le32(h + 12) != 8)) goto out;
+	if (st.st_size < 4096 || st.st_size > (off_t)(64 << 20) || (hn = pread(fd, h, sizeof h, 0)) < 4096 || le32(h) != 0xfeedfaceu || le32(h + 4) != 12) goto out;
+	if (le32(h + 12) != 2 && le32(h + 12) != 6 && le32(h + 12) != 8) goto out;
+	if (mo_read(h, (size_t)hn, &m)) cut = mo_trim(h, &m);
+	if (le32(h + 8) == sub && !cut) goto out;
 	r = -1, n = (size_t)st.st_size;
 	*why = "no memory";
 	if (!(b = malloc(n))) goto out;
@@ -9713,14 +9744,122 @@ static int mo_cpu(const char *path, uint32_t sub, const char **why) {
 	*why = "its header is odd";
 	if (!mo_read(b, n, &m)) goto out;
 	le32p(b + 8, sub);
+	if ((cut = mo_trim(b, &m))) le32p(b + m.link_at + 36, cut), le32p(b + m.link_at + 28, (cut + 4095) & ~4095u);
 	*why = "its signature can't be made again";
-	if (m.sig && !mo_resum(b, n, 4096)) goto out;
+	if (m.sig && !mo_resum(b, n, 28 + (size_t)le32(b + 20))) goto out;
 	*why = "can't write it";
 	if (snprintf(tmp, sizeof tmp, "%s.thr0wback-new", path) >= (int)sizeof tmp) goto out;
 	close(fd);
 	unlink(tmp);
 	if ((fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL, 0600)) < 0) goto out;
 	if (write_all(fd, b, n) || fchown(fd, st.st_uid, st.st_gid) || fchmod(fd, st.st_mode & 07777) || close(fd) || (fd = -1, rename(tmp, path))) {
+		(void)unlink(tmp);
+		goto out;
+	}
+	r = 1;
+	if (cut) cpu1.trim++;
+out:
+	if (fd >= 0) close(fd);
+	free(b);
+	return r;
+}
+/* (0.1.139) iOS 1's libraries that stand on each other (each at its own address): their number, the first ones */
+#define SEG_MAX 1200
+static struct { uint32_t a, e; char n[28]; } segs[SEG_MAX];
+static unsigned nsegs;
+static void seg_add(const unsigned char *b, const char *path) {
+	uint32_t at = 28, i;
+	const char *n = strrchr(path, '/') ? strrchr(path, '/') + 1 : path;
+	for (i = 0; i < (uint32_t)le32(b + 16); i++, at += (uint32_t)le32(b + at + 4))
+		if (le32(b + at) == 1 && le32(b + at + 28) && le32(b + at + 24) >= 0x10000000u && nsegs < SEG_MAX) {
+			segs[nsegs].a = (uint32_t)le32(b + at + 24), segs[nsegs].e = segs[nsegs].a + (uint32_t)le32(b + at + 28);
+			snprintf(segs[nsegs++].n, sizeof segs[0].n, "%s", n);
+		}
+}
+static void seg_say(void) {
+	unsigned i, j, c = 0;
+	uint32_t lo = 0xffffffffu, hi = 0;
+	for (i = 0; i < nsegs; i++) {
+		if (segs[i].a < lo) lo = segs[i].a;
+		if (segs[i].e > hi) hi = segs[i].e;
+	}
+	T1("libraries' own places: %u, from %x to %x", nsegs, nsegs ? lo : 0, hi);
+	for (i = 0; i < nsegs; i++)
+		for (j = 0; j < i; j++)
+			if (segs[i].a < segs[j].e && segs[j].a < segs[i].e && strcmp(segs[i].n, segs[j].n) && ++c <= 8)
+				T1("%s %s/%s %x", c == 1 ? "; on each other:" : ",", segs[j].n, segs[i].n, segs[i].a > segs[j].a ? segs[i].a : segs[j].a);
+	T1("; %u on each other\n", c);
+}
+/* (0.1.139) iOS 1's loader has a special way for iOS 1's libraries (code and data 128 MB apart): the kernel's old shared
+ * place, and without it (iOS 4) each library spread over 128 MB somewhere else: only 5 fit. Its normal way puts a library
+ * at its own address. So the special way's start jumps to the normal way's: the same words come in, the same go out.
+ * Only iOS 1's folder's copy. 1 written, 0 there already, -1 couldn't */
+static int sym_pre(const unsigned char *b, size_t n, const char *pre, uint32_t *v, int *thumb, char *nm, size_t nmz) {
+	uint32_t nc = (uint32_t)le32(b + 16), at = 28, i, so = 0, sn = 0, to = 0, ts = 0;
+	size_t pl = strlen(pre);
+	int c = 0;
+	for (i = 0; i < nc; i++) { /* (mo_read checked their sizes) */
+		if (le32(b + at) == 2) so = (uint32_t)le32(b + at + 8), sn = (uint32_t)le32(b + at + 12), to = (uint32_t)le32(b + at + 16), ts = (uint32_t)le32(b + at + 20);
+		at += (uint32_t)le32(b + at + 4);
+	}
+	if (!sn || so > n || (unsigned long long)sn * 12 > n - so || to > n || ts > n - to) return 0;
+	for (i = 0; i < sn; i++) {
+		const unsigned char *s = b + so + 12 * (size_t)i;
+		uint32_t x = (uint32_t)le32(s);
+		if ((s[4] & 0xe0) || (s[4] & 0x0e) != 0x0e || x >= ts || pl >= ts - x || memcmp(b + to + x, pre, pl) || !memchr(b + to + x, 0, ts - x)) continue;
+		if (c && (uint32_t)le32(s + 8) == *v) continue;
+		c++, *v = (uint32_t)le32(s + 8), *thumb = (s[6] & 8) != 0;
+		snprintf(nm, nmz, "%s", (const char *)b + to + x);
+	}
+	return c;
+}
+static int dy_map(const char *path, const char **why) {
+	unsigned char *b = NULL, w[12];
+	struct stat st;
+	size_t n, len;
+	mo_t m;
+	char tmp[1200], n1[160], n2[160];
+	uint32_t from = 0, to = 0, at = 28, i, off = 0;
+	int fd = open(path, O_RDONLY), r = -1, t1 = 0, t2 = 0, c1, c2;
+	*why = "can't read it";
+	if (fd < 0) return -1;
+	if (fstat(fd, &st) || st.st_size < 4096 || st.st_size > (off_t)(8 << 20) || !(b = malloc((size_t)st.st_size))) goto out;
+	n = (size_t)st.st_size;
+	if (pread(fd, b, n, 0) != (ssize_t)n) goto out;
+	*why = "its header is odd";
+	if (!mo_read(b, n, &m) || m.type != 7) goto out;
+	n1[0] = n2[0] = 0;
+	c1 = sym_pre(b, n, "__ZN16ImageLoaderMachO11mapSegmentsEi", &from, &t1, n1, sizeof n1);
+	c2 = sym_pre(b, n, "__ZN11ImageLoader11mapSegmentsEi", &to, &t2, n2, sizeof n2);
+	T1(" its two ways: %d %s %x%s, %d %s %x%s\n", c1, n1, from, t1 ? " (thumb)" : "", c2, n2, to, t2 ? " (thumb)" : "");
+	*why = "its two ways aren't found";
+	if (c1 != 1 || c2 != 1 || from == to || strncmp(n1 + 37, n2 + 32, 5)) goto out; /* ("iyyyR": the same words in) */
+	*why = "its code isn't where we thought";
+	for (i = 0; i < (uint32_t)le32(b + 16); i++, at += (uint32_t)le32(b + at + 4)) {
+		uint32_t va = (uint32_t)le32(b + at + 24), fo = (uint32_t)le32(b + at + 32), fz = (uint32_t)le32(b + at + 36);
+		if (le32(b + at) != 1 || !(le32(b + at + 44) & 4)) continue;
+		if (from >= va && from - va < fz && fz - (from - va) >= 12) off = fo + (from - va);
+		if (to >= va && to - va < fz) c2 = 2;
+	}
+	if (!off || off > n - 12 || c2 != 2 || (from & 3) || (to & (t2 ? 1 : 3))) goto out;
+	len = 0;
+	if (t1) w[0] = 0x78, w[1] = 0x47, w[2] = 0xc0, w[3] = 0x46, len = 4; /* thumb: bx pc; nop */
+	if (!t1 && !t2) le32p(w, 0xea000000u | (((to - from - 8) >> 2) & 0xffffffu)), len = 4; /* b */
+	else le32p(w + len, 0xe51ff004u), le32p(w + len + 4, to | (uint32_t)t2), len += 8; /* ldr pc, the address after it */
+	if (!memcmp(b + off, w, len)) {
+		r = 0;
+		goto out;
+	}
+	T1(" its code there: %lx %lx %lx\n", le32(b + off), le32(b + off + 4), le32(b + off + 8));
+	memcpy(b + off, w, len);
+	*why = "its signature can't be made again";
+	if (m.sig && !mo_resum(b, n, off + len)) goto out;
+	*why = "can't write it";
+	if (snprintf(tmp, sizeof tmp, "%s.thr0wback-new", path) >= (int)sizeof tmp) goto out;
+	close(fd);
+	unlink(tmp);
+	if ((fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL, 0600)) < 0) goto out;
+	if (write_all(fd, b, n) || fchown(fd, st.st_uid, st.st_gid) || fchmod(fd, st.st_mode & 07777) || fsync(fd) || close(fd) || (fd = -1, rename(tmp, path))) {
 		(void)unlink(tmp);
 		goto out;
 	}
@@ -9740,7 +9879,9 @@ static void sig_keep(const char *path) {
 	ssize_t n;
 	int fd = b ? open(path, O_RDONLY) : -1;
 	if (fd < 0) goto out;
-	if ((n = read(fd, b, 32768)) < 4096 || !mo_read(b, (size_t)n, &m) || (m.type != 6 && m.type != 8) || !m.sig) goto out;
+	if ((n = read(fd, b, 32768)) < 4096 || !mo_read(b, (size_t)n, &m) || (m.type != 6 && m.type != 8)) goto out;
+	seg_add(b, path);
+	if (!m.sig) goto out;
 	for (i = 0; i < (uint32_t)le32(b + 16); i++, at += (uint32_t)le32(b + at + 4))
 		if (le32(b + at) == 0x1d) fs.blob = (uint32_t)le32(b + at + 8), fs.size = (uint32_t)le32(b + at + 12);
 	if (!fs.blob) goto out;
@@ -9815,7 +9956,7 @@ static int ios1_test(void) {
 	struct stat st;
 	int i, got = 0, fd;
 	char derr[200] = "";
-	const char *dwhy = "", *own = NULL;
+	const char *dwhy = "";
 	(void)dev_gone(); /* (0.1.137) one a stopped test left */
 	t1n = 0, sgn.done = sgn.bad = 0, sgn.first[0] = 0;
 	stamp(when, sizeof when, time(NULL));
@@ -9849,20 +9990,24 @@ static int ios1_test(void) {
 		i = dy_fix(k, &dwhy); /* (0.1.137) */
 		T1("its loader's start: %s\n", i > 0 ? "written the new way" : i ? dwhy : "right already");
 		printf(" its loader's start: %s\n", i > 0 ? "written the new way" : i ? dwhy : "right already");
+		i = dy_map(k, &dwhy); /* (0.1.139) */
+		T1("its loader's way for libraries: %s\n", i > 0 ? "the normal one now" : i ? dwhy : "the normal one already");
+		printf(" its way for libraries: %s\n", i > 0 ? "the normal one now" : i ? dwhy : "the normal one already");
 		{ /* (0.1.138) */
 			int sub = 0;
 			size_t sl = sizeof sub;
 			struct rlimit rl;
 			if (sysctlbyname("hw.cpusubtype", &sub, &sl, NULL, 0) || sub < 6 || sub > 12) sub = 9;
-			memset(&cpu1, 0, sizeof cpu1);
+			memset(&cpu1, 0, sizeof cpu1), nsegs = 0;
 			printf(" writing this phone's chip in them...\n");
 			cpu_all(inst_folder, 0, (uint32_t)sub);
 			if (copy_file(test_src, t, 0755, 0, 0)) T1("the test program: can't copy it: %s\n", strerror(errno));
 			else if (mo_cpu(t, (uint32_t)sub, &dwhy) < 0) T1("the test program's chip: %s\n", dwhy);
-			T1("this phone's chip (%d) written now: %u, couldn't: %u%s%s\n", sub, cpu1.done, cpu1.bad, cpu1.bad ? ", the first: " : "", cpu1.first);
+			T1("this phone's chip (%d) written now: %u (%u with a shorter end), couldn't: %u%s%s\n", sub, cpu1.done, cpu1.trim, cpu1.bad, cpu1.bad ? ", the first: " : "", cpu1.first);
 			if (!getrlimit(RLIMIT_NOFILE, &rl) && rl.rlim_cur < 1024) rl.rlim_cur = rl.rlim_max < 1024 ? rl.rlim_max : 1024, (void)setrlimit(RLIMIT_NOFILE, &rl);
 			cpu_all(inst_folder, 0, 0);
 			T1("signatures given to the kernel: %u, couldn't: %u%s%s\n", cpu1.kept, cpu1.kbad, cpu1.kbad ? ", the first: " : "", cpu1.kbad ? strerror(cpu1.kerr) : "");
+			seg_say();
 		}
 		for (i = 0; i < 2 && got < 2; i++) {
 			int a, b;
@@ -9874,22 +10019,23 @@ static int ios1_test(void) {
 				T1("can't put the loader: %s\n", strerror(errno));
 				break;
 			}
+			vmx_clron = !i;
 			printf("with iOS %d's loader:\n", i + 1);
 			T1("with iOS %d's loader:\n", i + 1);
 			a = t1_one("the test program", TEST_IN, "r9", NULL, NULL);
 			b = t1_one("launchctl", "/bin/launchctl", "help", NULL, NULL);
 			if (!b) (void)t1_one("launchctl, the loader's notes", "/bin/launchctl", "help", "DYLD_PRINT_LIBRARIES=1", NULL);
-			if (!i && !b && (b = t1_one("launchctl, libraries on its own", "/bin/launchctl", "help", "DYLD_SHARED_REGION=avoid", "DYLD_PRINT_LIBRARIES=1")))
-				own = "DYLD_SHARED_REGION=avoid";
+			if (!i && !b) (void)t1_one("launchctl, where its libraries go", "/bin/launchctl", "help", "DYLD_PRINT_SEGMENTS=1", NULL);
 			if (!i && b) { /* does all of iOS 1's screen part load and start? (only its libraries: no screen is touched by us) */
-				(void)t1_one("launchctl with UIKit", "/bin/launchctl", "help", "DYLD_INSERT_LIBRARIES=/System/Library/Frameworks/UIKit.framework/UIKit", own);
-				(void)t1_one("launchd, loaded only", "/sbin/launchd", "-h", own, NULL);
+				(void)t1_one("launchctl with UIKit", "/bin/launchctl", "help", "DYLD_INSERT_LIBRARIES=/System/Library/Frameworks/UIKit.framework/UIKit", NULL);
+				(void)t1_one("launchd, loaded only", "/sbin/launchd", "-h", NULL, NULL);
 			}
 			if (b) got = 2;
 			else if (a && !got) got = 1;
 		}
 		if (got < 2 && copy_file(k, d, 0755, 0, 0)) T1("can't put its own loader back: %s\n", strerror(errno)); /* (the loader that works stays) */
 	}
+	vmx_clron = 0;
 	dev_down();
 	if (!dev_gone()) T1("its /dev can't be taken off\n");
 	T1("RESULT: %s\n", got == 2 ? "iOS 1's own program runs" : got ? "only the test program runs" : "nothing of iOS 1 runs yet");
