@@ -1,0 +1,4 @@
+#!/bin/sh
+/usr/libexec/tlsroots/tlsroots add || true
+echo "TLS Roots: restart your iPhone when you're done"
+exit 0

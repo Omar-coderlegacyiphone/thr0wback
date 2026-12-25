@@ -1,0 +1,3 @@
+#!/bin/sh
+/usr/libexec/tlsroots/tlsroots remove || true
+exit 0

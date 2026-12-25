@@ -1,0 +1,11 @@
+Package: com.thr0wback.tlsroots
+Name: TLS Roots
+Version: 1.0
+Architecture: iphoneos-arm
+Section: fix broken apps
+Priority: optional
+Maintainer: Omar
+Author: Omar
+Depends: firmware (>= 4.0), firmware (<< 10.0)
+Installed-Size: 260
+Description: Adds the certificates modern secure websites need, with no profile to install. Works together with TLSFix. The list is Mozilla's, the one Firefox uses.
