@@ -314,7 +314,7 @@ extern launch_data_t launch_msg(const launch_data_t);
 extern int proc_kmsgbuf(void *buffer, uint32_t buffersize) __attribute__((weak_import));
 #endif
 
-#define VERSION   "0.1.136"
+#define VERSION   "0.1.137"
 #define PAGE      18                          /* report lines per screen */
 #define W         40                          /* screen width */
 #define SHIM_IN   "/usr/lib/thr0wback-pid1.dylib" /* in iOS 3 */
@@ -9168,8 +9168,34 @@ static int folder_whole(void) {
 	snprintf(b, sizeof b, "%s/System/Library/CoreServices/SpringBoard.app/SpringBoard", inst_folder);
 	return !stat(a, &st) && !stat(b, &st) && count_files(inst_folder, 0) >= os_min_files;
 }
+/* (0.1.137) iOS 1's test puts the devices (devfs) in its folder's /dev: off again (one left by a test that was stopped
+ * too). 1: none there */
+#ifdef TEST
+static int dev_gone(void) { return !getenv("TEST_DEV_STAYS"); }
+#else
+static int dev_gone(void) {
+	char d[1100];
+	struct statfs f;
+	struct stat st;
+	int i;
+	if (!os1) return 1;
+	if (snprintf(d, sizeof d, "%s/dev", inst_folder) >= (int)sizeof d) return 0;
+	if (lstat(d, &st)) return errno == ENOENT;
+	if (!S_ISDIR(st.st_mode)) return 1; /* (a link: never followed) */
+	for (i = 0; i < 5; i++) {
+		if (statfs(d, &f)) return 0;
+		if (strcmp(f.f_fstypename, "devfs")) return 1;
+		if (unmount(d, 0) && unmount(d, MNT_FORCE)) usleep(200000);
+	}
+	return 0;
+}
+#endif
 static void rm_rf(const char *p) {
 	const char *argv[] = {t_rm, "-rf", p, NULL};
+	if (os1 && p && !strcmp(p, inst_folder) && !dev_gone()) {
+		printf("the devices are still in its folder:\nnot deleted. Restart the iPhone, then\ntry again.\n");
+		return;
+	}
 	if (p && *p && strcmp(p, "/") && strcmp(p, inst_var)) (void)run_tool(argv, NULL);
 }
 
@@ -9504,7 +9530,7 @@ static void sign_all(const char *dir, int depth) {
 	const char *why;
 	if (!d) return;
 	while ((e = readdir(d))) {
-		if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..") || strstr(e->d_name, ".thr0wback-new")) continue;
+		if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..") || strstr(e->d_name, ".thr0wback-new") || (!depth && !strcmp(e->d_name, "dev"))) continue;
 		if (snprintf(p, sizeof p, "%s/%s", dir, e->d_name) >= (int)sizeof p || lstat(p, &st)) continue;
 		if (S_ISDIR(st.st_mode)) sign_all(p, depth + 1);
 		else if (S_ISREG(st.st_mode)) {
@@ -9530,6 +9556,132 @@ static void T1(const char *fmt, ...) {
 	va_end(ap);
 	if (k > 0) t1n += (size_t)k;
 	if (t1n > sizeof t1f - 1) t1n = sizeof t1f - 1;
+}
+/* ---------- (0.1.137) iOS 1's own loader's start ---------- */
+/* iOS 4's kernel stops reading iOS 1's loader (dyld) at its start registers (LC_UNIXTHREAD): error 85, the program
+ * then runs at 0. The folder's copy gets them written the way iOS 2's has them: kind 1, 17 numbers, all 0 but where
+ * it starts (its own __dyld_start) */
+/* the value of the name nm in the file b: 1 found */
+static int sym_find(const unsigned char *b, size_t n, const char *nm, uint32_t *v) {
+	uint32_t nc = (uint32_t)le32(b + 16), at = 28, i, so = 0, sn = 0, to = 0, ts = 0;
+	size_t nl = strlen(nm) + 1;
+	for (i = 0; i < nc && (size_t)at + 24 <= n; i++) {
+		uint32_t l = (uint32_t)le32(b + at + 4);
+		if (le32(b + at) == 2) so = (uint32_t)le32(b + at + 8), sn = (uint32_t)le32(b + at + 12), to = (uint32_t)le32(b + at + 16), ts = (uint32_t)le32(b + at + 20);
+		if (l < 8 || l > n - at) break;
+		at += l;
+	}
+	if (!sn || so > n || (unsigned long long)sn * 12 > n - so || to > n || ts > n - to) return 0;
+	for (i = 0; i < sn; i++) {
+		const unsigned char *s = b + so + 12 * (size_t)i;
+		uint32_t x = (uint32_t)le32(s);
+		if ((s[4] & 0xe0) || (s[4] & 0x0e) != 0x0e || x >= ts || nl > ts - x || memcmp(b + to + x, nm, nl)) continue;
+		*v = (uint32_t)le32(s + 8);
+		return 1;
+	}
+	return 0;
+}
+/* the signature's sums again for the first bytes (its own kind only: mo_sign's): 1 done */
+static int mo_resum(unsigned char *b, size_t n, size_t bytes) {
+	uint32_t nc = (uint32_t)le32(b + 16), at = 28, i, o = 0, z = 0, ho, ns, lim;
+	unsigned char *cd;
+	for (i = 0; i < nc && (size_t)at + 16 <= n; i++) {
+		uint32_t l = (uint32_t)le32(b + at + 4);
+		if (le32(b + at) == 0x1d) o = (uint32_t)le32(b + at + 8), z = (uint32_t)le32(b + at + 12);
+		if (l < 8 || l > n - at) return 0;
+		at += l;
+	}
+	if (!o || o > n || z > n - o || z < 28 + 44) return 0;
+#define BE(p) ((uint32_t)(p)[0] << 24 | (uint32_t)(p)[1] << 16 | (uint32_t)(p)[2] << 8 | (uint32_t)(p)[3])
+	if (BE(b + o) != 0xfade0cc0u || BE(b + o + 16) != 28) return 0;
+	cd = b + o + 28;
+	ho = BE(cd + 16), ns = BE(cd + 28), lim = BE(cd + 32);
+	if (BE(cd) != 0xfade0c02u || cd[36] != 20 || cd[37] != 1 || cd[39] != 12 || lim > o || ns != (lim + 4095) / 4096 ||
+	    ho > z - 28 || (unsigned long long)ns * 20 > z - 28 - ho)
+		return 0;
+#undef BE
+	for (i = 0; i < ns && (size_t)i * 4096 < bytes; i++) sha1_(b + i * 4096, lim - i * 4096 < 4096 ? lim - i * 4096 : 4096, cd + ho + 20 * i);
+	return 1;
+}
+/* 1 written anew, 0 it was right already, -1 it couldn't (why). say: its commands, for the report */
+static int dy_fix(const char *path, const char **why) {
+	unsigned char *b = NULL;
+	struct stat st;
+	size_t n;
+	mo_t m;
+	char tmp[1200];
+	uint32_t nc, cs, at, i, k, ua = 0, ul = 0, txt = 0, txe = 0, pc = 0, d;
+	int fd = open(path, O_RDONLY), r = -1, right;
+	*why = "can't read it";
+	if (fd < 0) return -1;
+	if (fstat(fd, &st) || st.st_size < 4096 || st.st_size > (off_t)(8 << 20) || !(b = calloc(1, (size_t)st.st_size))) goto out;
+	n = (size_t)st.st_size;
+	if (pread(fd, b, n, 0) != (ssize_t)n) goto out;
+	*why = "its header is odd";
+	if (!mo_read(b, n, &m) || m.type != 7) goto out;
+	nc = (uint32_t)le32(b + 16), cs = (uint32_t)le32(b + 20);
+	T1(" iOS 1's loader:");
+	for (at = 28, i = 0; i < nc; i++) { /* (mo_read checked their sizes) */
+		uint32_t c = (uint32_t)le32(b + at), l = (uint32_t)le32(b + at + 4);
+		if (c == 1 && l >= 56) {
+			T1(" [%.16s %lx+%lx file %lx+%lx prot %lx/%lx]", (char *)b + at + 8, le32(b + at + 24), le32(b + at + 28), le32(b + at + 32),
+			   le32(b + at + 36), le32(b + at + 40), le32(b + at + 44));
+			if (!strncmp((char *)b + at + 8, "__TEXT", 16)) txt = (uint32_t)le32(b + at + 24), txe = txt + (uint32_t)le32(b + at + 28);
+		} else
+			T1(" [cmd %lx, %lu]", (unsigned long)c, (unsigned long)l);
+		if (c == 5 || c == 4) {
+			if (!ua) ua = at, ul = l;
+			T1(":");
+			for (k = 8; k + 4 <= l && k < 8 + 26 * 4; k += 4) T1(" %lx", le32(b + at + k));
+		}
+		at += l;
+	}
+	T1("\n");
+	*why = "no start registers in it";
+	if (!ua) goto out;
+	if (!sym_find(b, n, "__dyld_start", &pc) && ul >= 16 + 64 && le32(b + ua + 8) == 1) pc = (uint32_t)le32(b + ua + 16 + 60);
+	*why = "where it starts isn't known";
+	pc &= ~1u;
+	if (!pc || pc < txt || pc >= txe) goto out;
+	right = ul == 84 && le32(b + ua) == 5 && le32(b + ua + 8) == 1 && le32(b + ua + 12) == 17 && le32(b + ua + 16 + 60) == pc;
+	for (k = 0; k < 17 && right; k++)
+		if (k != 15 && le32(b + ua + 16 + 4 * k)) right = 0;
+	if (right) {
+		r = 0;
+		goto out;
+	}
+	d = ul < 84 ? 84 - ul : 0; /* (longer ones stay as long: 0 after) */
+	*why = "no room in its header";
+	if (ul > 84) goto shrink;
+	if (d) {
+		if (m.room < d) goto out;
+		memmove(b + ua + 84, b + ua + ul, 28 + cs - (ua + ul));
+	}
+	goto put;
+shrink: /* (the kernel reads kinds until the command ends: exactly one kind in it) */
+	memmove(b + ua + 84, b + ua + ul, 28 + cs - (ua + ul));
+	memset(b + 28 + cs - (ul - 84), 0, ul - 84);
+put:
+	cs = cs + 84 - ul;
+	le32p(b + 20, cs);
+	memset(b + ua, 0, 84);
+	le32p(b + ua, 5), le32p(b + ua + 4, 84), le32p(b + ua + 8, 1), le32p(b + ua + 12, 17), le32p(b + ua + 16 + 60, pc);
+	*why = "its signature can't be made again";
+	if (!mo_read(b, n, &m) || (m.sig && !mo_resum(b, n, 28 + (size_t)cs + ul))) goto out;
+	*why = "can't write it";
+	if (snprintf(tmp, sizeof tmp, "%s.thr0wback-new", path) >= (int)sizeof tmp) goto out;
+	close(fd);
+	unlink(tmp);
+	if ((fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL, 0600)) < 0) goto out;
+	if (write_all(fd, b, n) || fchown(fd, st.st_uid, st.st_gid) || fchmod(fd, st.st_mode & 07777) || fsync(fd) || close(fd) || (fd = -1, rename(tmp, path))) {
+		(void)unlink(tmp);
+		goto out;
+	}
+	r = 1;
+out:
+	if (fd >= 0) close(fd);
+	free(b);
+	return r;
 }
 static int probe_ran(int st, const char *out) { return st >= 0 && WIFEXITED(st) && WEXITSTATUS(st) < 120 && !strstr(out, "dyld:"); }
 /* one test, said and written down: 1 it ran */
@@ -9568,6 +9720,9 @@ static int ios1_test(void) {
 	char d[1100], k[1100], t[1100], when[40];
 	struct stat st;
 	int i, got = 0, fd;
+	char derr[200] = "";
+	const char *dwhy = "";
+	(void)dev_gone(); /* (0.1.137) one a stopped test left */
 	t1n = 0, sgn.done = sgn.bad = 0, sgn.first[0] = 0;
 	stamp(when, sizeof when, time(NULL));
 	T1("iOS 1 tests, %s, %s: %lu files\n", VERSION, when, count_files(inst_folder, 0));
@@ -9576,6 +9731,16 @@ static int ios1_test(void) {
 	T1("memory translator: %s\n", vmx_ok ? "on" : "can't start");
 	printf(" memory translator: %s\n", vmx_ok ? "on" : "can't start");
 	if (in3(d, sizeof d, "/usr/lib/dyld") || in3(k, sizeof k, DYLD1_KEEP) || in3(t, sizeof t, TEST_IN)) return 0;
+	{ /* (0.1.137) every start of a program opens /dev/null in the folder: 0.1.136 had no devices there, so none started */
+		char dv[1100];
+		i = -1;
+		if (in3(dv, sizeof dv, "/dev") || (mkdir(dv, 0755) && errno != EEXIST) || lstat(dv, &st) || !S_ISDIR(st.st_mode))
+			snprintf(derr, sizeof derr, "isn't a folder");
+		else
+			i = dev_up(derr, sizeof derr);
+		T1("its /dev: %s\n", i ? derr : "ok");
+		printf(" its /dev: %s\n", i ? derr : "ok");
+	}
 	if (stat(k, &st)) { /* the first time: as it came */
 		T1("as it came:\n");
 		(void)t1_one("launchctl, not signed", "/bin/launchctl", "help", NULL);
@@ -9587,6 +9752,9 @@ static int ios1_test(void) {
 		T1("can't keep its loader: %s\n", strerror(errno));
 		printf("can't keep iOS 1's loader\n");
 	} else {
+		i = dy_fix(k, &dwhy); /* (0.1.137) */
+		T1("its loader's start: %s\n", i > 0 ? "written the new way" : i ? dwhy : "right already");
+		printf(" its loader's start: %s\n", i > 0 ? "written the new way" : i ? dwhy : "right already");
 		if (copy_file(test_src, t, 0755, 0, 0)) T1("the test program: can't copy it: %s\n", strerror(errno));
 		for (i = 0; i < 2 && got < 2; i++) {
 			int a, b;
@@ -9608,6 +9776,8 @@ static int ios1_test(void) {
 		}
 		if (got < 2 && copy_file(k, d, 0755, 0, 0)) T1("can't put its own loader back: %s\n", strerror(errno)); /* (the loader that works stays) */
 	}
+	dev_down();
+	if (!dev_gone()) T1("its /dev can't be taken off\n");
 	T1("RESULT: %s\n", got == 2 ? "iOS 1's own program runs" : got ? "only the test program runs" : "nothing of iOS 1 runs yet");
 	if ((fd = open(ios1test, O_WRONLY | O_CREAT | O_TRUNC, 0644)) >= 0) (void)write_all(fd, t1f, t1n), fsync(fd), close(fd);
 	return got;
