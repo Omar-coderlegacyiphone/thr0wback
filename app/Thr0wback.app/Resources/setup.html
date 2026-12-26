@@ -84,7 +84,7 @@ html,body{height:100%;margin:0;padding:0;background:#1c1d1f;overflow:hidden;-web
 .pill.off{opacity:0.35}
 #extras_btn{left:206px;top:343px;width:96px} /* 2.15: on the right; the iOS picker on the left */
 #os_btn{left:18px;top:343px;width:96px}
-#pk{left:30px;top:112px;width:258px;height:196px;-webkit-border-radius:10px;border:2px solid rgba(255,255,255,0.75);background:-webkit-gradient(linear,left top,left bottom,from(rgba(28,40,84,0.94)),to(rgba(8,16,48,0.94)));-webkit-box-shadow:0 3px 10px rgba(0,0,0,0.6)}
+#pk{left:30px;top:112px;width:258px;height:196px;-webkit-border-radius:10px;border:2px solid rgba(255,255,255,0.75);background:-webkit-gradient(linear,left top,left bottom,from(#1c2854),to(#081030));-webkit-box-shadow:0 3px 10px rgba(0,0,0,0.6)}
 #pk_title{position:absolute;left:0;top:11px;width:258px;text-align:center;font-size:17px;font-weight:bold}
 #pk_rows{position:absolute;left:10px;top:40px;width:236px;-webkit-border-radius:8px;border:1px solid rgba(0,0,0,0.55);background:#f7f7f7}
 #pk_rows .rt{font-size:16px}
@@ -148,7 +148,7 @@ html,body{height:100%;margin:0;padding:0;background:#1c1d1f;overflow:hidden;-web
 #in_btn{left:82px;top:278px;width:130px;display:none}
 #in_close{right:8px;top:8px;width:58px;display:none} /* 2.14: the iOS 2 sheet can be closed */
 #in_del{left:14px;top:278px;width:58px;display:none;color:#ff6b6b}
-#ask{left:30px;top:150px;width:258px;height:150px;-webkit-border-radius:10px;border:2px solid rgba(255,255,255,0.75);background:-webkit-gradient(linear,left top,left bottom,from(rgba(28,40,84,0.94)),to(rgba(8,16,48,0.94)));-webkit-box-shadow:0 3px 10px rgba(0,0,0,0.6)}
+#ask{left:30px;top:150px;width:258px;height:150px;-webkit-border-radius:10px;border:2px solid rgba(255,255,255,0.75);background:-webkit-gradient(linear,left top,left bottom,from(#1c2854),to(#081030));-webkit-box-shadow:0 3px 10px rgba(0,0,0,0.6)}
 #ask_title{position:absolute;left:0;top:12px;width:258px;text-align:center;font-size:17px;font-weight:bold}
 #ask_text{position:absolute;left:12px;top:38px;width:234px;text-align:center;font-size:13px;line-height:16px}
 #ask_no{left:16px;top:104px;width:104px}
@@ -225,8 +225,8 @@ html,body{height:100%;margin:0;padding:0;background:#1c1d1f;overflow:hidden;-web
    <div class="row first" id="r_map"><div class="rt">Screen map</div><div class="rs">how iOS 3's screen code starts</div><div class="chev">&rsaquo;</div></div>
    <div class="row" id="r_prep"><div class="rt">Get iOS 3 ready</div><div class="rs">needed once (or when asked)</div><div class="chev">&rsaquo;</div></div>
    <div class="row" id="r_space"><div class="rt">iOS 3's space</div><div class="rs">how much of the iPhone iOS 3 has</div><div class="chev">&rsaquo;</div></div>
-   <div class="row" id="r_del"><div class="rt">Delete iOS 3</div><div class="rs">to change your iOS (its space stays)</div><div class="chev">&rsaquo;</div></div>
-   <div class="row last" id="r_new"><div class="rt">New operating system</div><div class="rs">install iOS 3 or iOS 2</div><div class="chev">&rsaquo;</div></div>
+   <div class="row" id="r_del"><div class="rt">Delete iOS 3</div><div class="rs">erase it from this iPhone</div><div class="chev">&rsaquo;</div></div>
+   <div class="row last" id="r_new"><div class="rt">New operating system</div><div class="rs">install or delete iOS 3, 2 and 1</div><div class="chev">&rsaquo;</div></div>
   </div>
   <div id="x_rows2">
    <div class="row first" id="r_web"><div class="rt">Send report</div><div class="rs">what iOS 3 did, to paste in the chat</div><div class="chev">&rsaquo;</div></div>
@@ -595,7 +595,7 @@ html,body{height:100%;margin:0;padding:0;background:#1c1d1f;overflow:hidden;-web
   var place3=null; /* 2.75: where iOS 3 is: "folder", "space" (#5) or "none" */
   var osv=""; /* 2.14: "" iOS 3, "2" iOS 2 (ios3_boot install2, make2, erase2, status2) */
   var OS={"":{name:"iOS 3",room:"1 GB",mb:"291 MB",full:"iOS 3.1.3"},"2":{name:"iOS 2",room:"2 GB",mb:"246 MB",full:"iOS 2.2.1"},"1":{name:"iOS 1",room:"",mb:"91 MB",full:"iOS 1.0"}}; /* 2.61: "1" iOS 1.0: in a folder, tested, not started */
-  var T1="\n\nIt's a try: iOS 1's own programs run here, its home screen doesn't show yet."; /* 2.61 */
+  var T1="\n\nIt's a beta: its lock screen shows and the slider moves, but there's no home screen yet."; /* 2.61 */
   function on2(v){ osv=v; var o=OS[v]; say("in_title","Install "+o.name); IN_RESTART=o.name+"'s space is made.\n\nNow restart the iPhone: hold Power, slide to power off, then turn it on. Then open Thr0wback again."; IN_TEXT="Gets "+o.full+" from Apple ("+o.mb+") and puts it "+(1?"in a folder on iOS 4's storage. No restart. It needs 1.5 GB free.\n\nUse Wi-Fi and the charger. It takes 30 to 60 minutes. Keep the app open.":"in "+o.name+"'s space. iOS 4 isn't changed.\n\nUse Wi-Fi and plug in the charger. It takes about 30 to 60 minutes. Keep the app open.");
     if(v==="1")IN_TEXT="Gets iOS 1.0 from Apple (91 MB) and puts it in a folder. It needs 700 MB free. Use Wi-Fi and the charger."+T1; }
   function stVal(k){ var i, m; for(i=lines.length-1;i>=0;i--){ m=new RegExp("^"+k+": (.*)$").exec(lines[i]); if(m)return m[1]; } return null; }
@@ -618,7 +618,7 @@ html,body{height:100%;margin:0;padding:0;background:#1c1d1f;overflow:hidden;-web
       say("in_text",OS[osv].name+" can't be installed with this Thr0wback. Update Thr0wback in Cydia, then try again."); inBtn("OK"); inState={done:true}; inShow(true); return;
     }
     if(code!==0||!ins)return; /* (an old ios3_boot: the slide as before) */
-    if(!picked&&!osv)have3=ins==="yes";
+    if(!osv)have3=ins==="yes";
     if(!osv)place3=stVal("place");
     say("in_title",(ins==="yes"&&picked?"":"Install ")+OS[osv].name);
     if(ins==="yes"&&osv==="1"){ /* 2.61: in: test it again, or delete it */
@@ -756,24 +756,25 @@ html,body{height:100%;margin:0;padding:0;background:#1c1d1f;overflow:hidden;-web
   var pkCb=null;
   function pick(title,items,cb){
     var h="", i;
-    for(i=0;i<items.length;i++)h+='<div class="row'+(i?"":" first")+(i===items.length-1?" last":"")+(items[i].off?" off":"")+'" id="pk_'+i+'"><div class="rt">'+items[i].t+'</div><div class="rs">'+items[i].s+'</div><div class="'+(items[i].chk?"chk":"chev")+'">'+(items[i].chk?"&#10003;":"&rsaquo;")+'</div></div>';
+    for(i=0;i<items.length;i++)h+='<div class="row'+(i?"":" first")+(i===items.length-1?" last":"")+(items[i].off?" off":"")+'" id="pk_'+i+'"><div class="rt">'+items[i].t+'</div><div class="rs">'+items[i].s+'</div><div class="'+(items[i].chk?"chk":"chev")+'">'+(items[i].chk?"&#10003;":items[i].plain?"":"&rsaquo;")+'</div></div>';
     $("pk_rows").innerHTML=h; pkCb=cb; $("pk").style.height=(98+49*items.length)+"px"; $("pk").style.top=(items.length>2?88:112)+"px"; $("pk_no").style.top=(56+49*items.length)+"px"; /* 2.61: three fit too */ say("pk_title",title);
     for(i=0;i<items.length;i++)(function(k){ tap($("pk_"+k),function(){ var f=pkCb; pkCb=null; fadeOut("pk"); dim(false); if(f)f(k); }); })(i);
     dim(true); popIn("pk");
   }
   tap($("pk_no"),function(){ pkCb=null; fadeOut("pk"); dim(false); });
+  function isIn(h){ return h===null?"":h?": installed":": tap to install"; } /* 2.76 */
   tap($("r_new"),function(){
     if(busy)return;
-    pick("New operating system",[{t:"iOS 3",s:"iOS 3.1.3: in a folder, no restart"},{t:"iOS 2",s:"iOS 2.2.1: in a folder, no restart"},{t:"iOS 1",s:"iOS 1.0: a try, no home screen yet"}],function(k){
+    pick("New operating system",[{t:"iOS 3",s:"iOS 3.1.3"+isIn(have3)},{t:"iOS 2",s:"iOS 2.2.1"+isIn(have2)},{t:"iOS 1",s:"iOS 1.0 (beta)"+isIn(have1)}],function(k){
       closeX();
       setTimeout(function(){ if(busy)return; picked=true; on2(["","2","1"][k]); checkStatus(); },NAV+60);
     });
   });
   tap($("os_btn"),function(){
     if(busy)return;
-    pick("Slide to start",[{t:"iOS 3",s:have3===false?"not in yet: Extras, New operating system":"slide to start it",chk:!slideOs},
-      {t:"iOS 2",s:have2?"slide to start it (a first try)":"not in yet: Extras, New operating system",chk:slideOs==="2",off:!have2},
-      {t:"iOS 1",s:have1?"a try: its lock screen, slow":"not in yet: Extras, New operating system",chk:slideOs==="1",off:!have1}],function(k){
+    pick("Slide to start",[{t:"iOS 3",s:have3===false?"not installed":"iOS 3.1.3",chk:!slideOs,plain:true},
+      {t:"iOS 2",s:have2?"iOS 2.2.1":"not installed",chk:slideOs==="2",plain:true,off:!have2},
+      {t:"iOS 1",s:have1?"iOS 1.0 (beta)":"not installed",chk:slideOs==="1",plain:true,off:!have1}],function(k){
       if((k===1&&!have2)||(k===2&&!have1))return;
       slideOs=["","2","1"][k]; osBtn();
       try{ window.localStorage.setItem("t0_slide_os",slideOs); }catch(err){}
