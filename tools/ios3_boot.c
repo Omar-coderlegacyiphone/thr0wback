@@ -315,7 +315,7 @@ extern launch_data_t launch_msg(const launch_data_t);
 extern int proc_kmsgbuf(void *buffer, uint32_t buffersize) __attribute__((weak_import));
 #endif
 
-#define VERSION   "0.1.144"
+#define VERSION   "0.1.145"
 #define PAGE      18                          /* report lines per screen */
 #define W         40                          /* screen width */
 #define SHIM_IN   "/usr/lib/thr0wback-pid1.dylib" /* in iOS 3 */
@@ -824,6 +824,30 @@ static int shim_verdict(int st) {
 
 
 /* ---------- (0.1.101) iOS 2's memory requests, translated ---------- */
+/* (0.1.145) iOS 1's drawing library writes small pieces of code into plain memory and runs them. The first iPhone let
+ * any memory run; iOS 4 stops the program ("Bus error": SpringBoard, 18 times in 3 minutes). An iOS 1 program that
+ * stops like that gets that page made runnable and goes on. What a stop asks for: 1 run, 2 write, 0 a real crash.
+ * prot, maxp: the memory's, now and at most (1 read, 2 write, 4 run); mine: a page changed here before */
+__attribute__((unused)) static int nx_want(int kind, int code, uint32_t pc, uint32_t at, int prot, int maxp, int mine) {
+	pc &= ~1u;
+	if (kind != 1 || code != 2) return 0; /* (EXC_BAD_ACCESS, KERN_PROTECTION_FAILURE) */
+	if (at >= pc && at - pc < 4 && !(prot & 4) && (prot & 1) && (maxp & 4)) return 1;
+	if (mine && !(prot & 2) && (maxp & 2)) return 2;
+	return 0;
+}
+/* the same instruction again and again: no use (1: stop trying) */
+__attribute__((unused)) static int nx_same(int pid, uint32_t pc) {
+	static int lp, n;
+	static uint32_t lpc;
+	if (pid != lp || pc != lpc) {
+		lp = pid, lpc = pc, n = 0;
+		return 0;
+	}
+	return ++n > 8;
+}
+static unsigned long nx_runs, nx_writes, nx_no; /* pages made runnable, writable again, couldn't */
+static int nx_both = -1;                       /* the kernel lets a page be both: 1 yes, 0 no, -1 not known */
+
 /* iOS 2's libraries and its loader (dyld) ask the kernel for memory (vm_allocate, vm_protect, ...) with the old
  * 32-bit messages (3800-3899). iOS 4's kernel has no 32-bit set any more (xnu's VM32_SUPPORT is off on the phone):
  * it answers "bad message ID". So iOS 2's loader can't place a library that isn't in its shared cache (the helper:
@@ -1300,6 +1324,16 @@ static mach_port_t vmx_place(mach_port_t t) {
 	return ours;
 }
 
+/* (0.1.145) a stop's task port is the program's own one, so a port of ours: the real one and its pid */
+__attribute__((unused)) static mach_port_t vmx_real(mach_port_t x, int *pid) {
+	mach_port_t t = MACH_PORT_NULL;
+	int i;
+	pthread_mutex_lock(&vmx_mu);
+	for (i = 0; i < VMX_MAX && !t; i++)
+		if (x && vmx_t[i].ours && (vmx_t[i].ours == x || vmx_t[i].real == x)) t = vmx_t[i].real, *pid = vmx_t[i].pid;
+	pthread_mutex_unlock(&vmx_mu);
+	return t;
+}
 static int vmx_ours(mach_port_t x) {
 	int i, r = 0;
 	pthread_mutex_lock(&vmx_mu);
@@ -1890,12 +1924,13 @@ static void xc_save(const char *head) {
 	(void)fsync(fd);
 	close(fd);
 }
-static int xc_name(task_t t, char *nm, size_t cap) { /* the program's name; its number */
+static int xc_name(task_t t, int known, char *nm, size_t cap) { /* the program's name; its number */
 	struct kinfo_proc k;
 	size_t n = sizeof k;
 	int pid = -1, mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_PID, 0};
 	snprintf(nm, cap, "?");
-	if (pid_for_task(t, &pid)) return -1;
+	if (known > 0) pid = known;
+	else if (pid_for_task(t, &pid)) return -1;
 	mib[3] = pid;
 	memset(&k, 0, sizeof k);
 	if (!sysctl(mib, 4, &k, &n, NULL, 0) && n == sizeof k) snprintf(nm, cap, "%.17s", k.kp_proc.p_comm);
@@ -1911,8 +1946,52 @@ static int xc_new(const char *nm) { /* 1: written down */
 	xc_seen[i].c++, xc_said++;
 	return 1;
 }
+/* (0.1.145) 1: the page is right now, the program goes on */
+static struct { int pid; uint32_t page; } nx_t[256];
+static int nx_n;
+static int nx_fix(task_t t, int pid, thread_act_t th, int kind, int code, uint32_t at) {
+	arm_thread_state_t s;
+	mach_msg_type_number_t n = ARM_THREAD_STATE_COUNT, c = VM_REGION_BASIC_INFO_COUNT_64;
+	struct vm_region_basic_info_64 bi;
+	vm_address_t ad = at;
+	vm_size_t sz = 0, len = 0x1000;
+	mach_port_t on = MACH_PORT_NULL;
+	uint32_t page = at & ~0xfffu;
+	int w, i, mine = 0;
+	if (thread_get_state(th, ARM_THREAD_STATE, (thread_state_t)&s, &n)) return 0;
+	if (vm_region_64(t, &ad, &sz, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&bi, &c, &on) || ad > at) return 0;
+	for (i = 0; i < nx_n && !mine; i++) mine = nx_t[i].pid == pid && nx_t[i].page == page;
+	if (!(w = nx_want(kind, code, s.__pc, at, bi.protection, bi.max_protection, mine)) || nx_same(pid, s.__pc)) return 0;
+	if (w == 2) {
+		if (vm_protect(t, page, 0x1000, FALSE, VM_PROT_READ | VM_PROT_WRITE)) return nx_no++, 0;
+		return nx_writes++, 1;
+	}
+	if ((at & 0xfff) >= 0xff0 && ad + sz >= page + 0x2000) len = 0x2000; /* (it goes on into the next page) */
+	if (nx_both && (bi.protection & 2)) {
+		if (!vm_protect(t, page, len, FALSE, VM_PROT_READ | VM_PROT_WRITE | VM_PROT_EXECUTE)) {
+			ad = page, c = VM_REGION_BASIC_INFO_COUNT_64;
+			if (!vm_region_64(t, &ad, &sz, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&bi, &c, &on) && ad <= page &&
+			    (bi.protection & 6) == 6) {
+				nx_both = 1;
+				return nx_runs++, 1;
+			}
+		}
+		if (nx_both < 0) nx_both = 0;
+	}
+	/* not both: runnable now, writable again when something writes there */
+	for (; len; len -= 0x1000, page += 0x1000) {
+		if (vm_protect(t, page, 0x1000, FALSE, VM_PROT_READ | VM_PROT_EXECUTE)) return nx_no++, 0;
+		for (mine = i = 0; i < nx_n && !mine; i++) mine = nx_t[i].pid == pid && nx_t[i].page == page;
+		if (!mine) { /* (full: the oldest one goes) */
+			if (nx_n == 256) memmove(nx_t, nx_t + 1, sizeof nx_t - sizeof nx_t[0]), nx_n--;
+			nx_t[nx_n].pid = pid, nx_t[nx_n++].page = page;
+		}
+	}
+	return nx_runs++, 1;
+}
+static pthread_mutex_t xc_mu = PTHREAD_MUTEX_INITIALIZER; /* (0.1.145) the text being written: the stops' thread, the watch */
 /* a crash waiting at the port: written down (the first two), then it goes on as always */
-static void xc_look(void) {
+static void xc_look(int ms) {
 	static int seen;
 	struct {
 		mach_msg_header_t h;
@@ -1926,41 +2005,59 @@ static void xc_look(void) {
 	} m;
 	struct { mach_msg_header_t h; NDR_record_t ndr; kern_return_t ret; } r;
 	if (!xcn || xc_going) seen = 0;
-	while (xc_port && !mach_msg(&m.h, MACH_RCV_MSG | MACH_RCV_TIMEOUT, 0, sizeof m, xc_port, 0, MACH_PORT_NULL)) {
+	while (xc_port && !mach_msg(&m.h, MACH_RCV_MSG | MACH_RCV_TIMEOUT, 0, sizeof m, xc_port, (mach_msg_timeout_t)ms, MACH_PORT_NULL)) {
+		int fixed = 0, pid = 0;
 		if (m.h.msgh_id == 2401 && (m.h.msgh_bits & MACH_MSGH_BITS_COMPLEX) && m.b.msgh_descriptor_count == 2 && (xc_going || seen++ < 2)) {
 			char nm[40], hd[120];
-			int pid = 0;
+			task_t rt = os1 ? vmx_real(m.t.name, &pid) : MACH_PORT_NULL;
+			if (!rt) rt = m.t.name;
+			if (os1 && m.cnt > 1 && pid > 1 && nx_fix(rt, pid, m.th.name, (int)m.exc, (int)m.code[0], (uint32_t)m.code[1])) {
+				fixed = 1;
+				goto next;
+			}
+			pthread_mutex_lock(&xc_mu);
 			if (xc_going) {
-				pid = xc_name(m.t.name, nm, sizeof nm);
-				if (!xc_new(nm)) goto next;
+				pid = xc_name(rt, pid, nm, sizeof nm);
+				if (!xc_new(nm)) {
+					pthread_mutex_unlock(&xc_mu);
+					goto next;
+				}
 				xcn = 0, xcd[0] = 0, xc_prog = xc_file(nm);
 			}
 			X("   the crash: kind %d, code %x %x\n", (int)m.exc, m.cnt > 0 ? (unsigned)m.code[0] : 0, m.cnt > 1 ? (unsigned)m.code[1] : 0);
-			if (m.cnt > 1) xc_region(m.t.name, (uint32_t)m.code[1]);
-			xc_thread(m.t.name, m.th.name);
+			if (m.cnt > 1) xc_region(rt, (uint32_t)m.code[1]);
+			xc_thread(rt, m.th.name);
 			if (xc_going) {
 				snprintf(hd, sizeof hd, "%ld s: %s[%d] crashed:\n", (long)(time(NULL) - t0), nm, pid);
 				xc_save(hd);
 			}
+			pthread_mutex_unlock(&xc_mu);
 		}
 	next:
 		memset(&r, 0, sizeof r);
 		r.h.msgh_bits = MACH_MSGH_BITS(MACH_MSGH_BITS_REMOTE(m.h.msgh_bits), 0);
 		r.h.msgh_size = sizeof r, r.h.msgh_remote_port = m.h.msgh_remote_port, r.h.msgh_id = m.h.msgh_id + 100;
-		r.ndr = NDR_record, r.ret = KERN_FAILURE; /* (not handled here: the next one) */
+		r.ndr = NDR_record, r.ret = fixed ? KERN_SUCCESS : KERN_FAILURE; /* (not handled here: the next one) */
 		if (m.h.msgh_bits & MACH_MSGH_BITS_COMPLEX) (void)mach_port_deallocate(mach_task_self(), m.th.name), (void)mach_port_deallocate(mach_task_self(), m.t.name);
 		(void)mach_msg(&r.h, MACH_SEND_MSG | MACH_SEND_TIMEOUT, sizeof r, 0, MACH_PORT_NULL, 1000, MACH_PORT_NULL);
 	}
 }
+/* (0.1.145) while iOS 1 runs: a thread of its own, a stopped program waits for its answer */
+static int xc_thr;
+static void *xc_run(void *u) {
+	(void)u;
+	for (;;) xc_look(1000);
+	return NULL;
+}
 /* it doesn't answer: where its threads are */
-static void xc_stuck(pid_t c) {
+static void xc_stuck(pid_t c, unsigned most) {
 	task_t t = MACH_PORT_NULL;
 	thread_act_array_t th = NULL;
 	mach_msg_type_number_t n = 0, i;
 	if (task_for_pid(mach_task_self(), c, &t)) return;
 	if (!task_threads(t, &th, &n)) {
 		for (i = 0; i < n; i++) {
-			if (i < 3) X("   it waits, thread %u of %u:\n", (unsigned)i + 1, (unsigned)n), xc_thread(t, th[i]);
+			if (i < most) X("   it waits, thread %u of %u:\n", (unsigned)i + 1, (unsigned)n), xc_thread(t, th[i]);
 			(void)mach_port_deallocate(mach_task_self(), th[i]);
 		}
 		(void)vm_deallocate(mach_task_self(), (vm_address_t)th, n * sizeof th[0]);
@@ -1969,10 +2066,14 @@ static void xc_stuck(pid_t c) {
 }
 static void xc_waits(const char *name, pid_t c) { /* (0.1.141) while iOS 1 runs: where this program is now */
 	char hd[120];
+	pthread_mutex_lock(&xc_mu);
 	xcn = 0, xcd[0] = 0, xc_prog = xc_file(name);
-	xc_stuck(c);
+	X("   (its code in plain memory: let run %lu, writable again %lu, couldn't %lu; both at once: %s)\n", nx_runs, nx_writes, nx_no,
+	  nx_both < 0 ? "not tried" : nx_both ? "yes" : "no");
+	xc_stuck(c, !strcmp(name, "SpringBoard") ? 8 : 3);
 	snprintf(hd, sizeof hd, "%ld s: %s[%d] is running:\n", (long)(time(NULL) - t0), name, (int)c);
 	xc_save(hd);
+	pthread_mutex_unlock(&xc_mu);
 }
 #define XC_MASK (EXC_MASK_BAD_ACCESS | EXC_MASK_BAD_INSTRUCTION | EXC_MASK_ARITHMETIC | EXC_MASK_SOFTWARE | EXC_MASK_BREAKPOINT)
 static struct { exception_mask_t m[EXC_TYPES_COUNT]; mach_port_t p[EXC_TYPES_COUNT]; exception_behavior_t b[EXC_TYPES_COUNT]; thread_state_flavor_t f[EXC_TYPES_COUNT]; mach_msg_type_number_t n; } xc_old;
@@ -2033,7 +2134,7 @@ static int probe_exec(const char *path, char *const argv[], char *const env[], c
 			memmove(out, out + ((size_t)n - h), h);
 			n = (int)h;
 		}
-		if (os1) xc_look();
+		if (os1) xc_look(0);
 		if (poll(&pf, 1, os1 ? 100 : 1000) <= 0) continue;
 		if ((got = read(p[0], out + n, cap - 1 - (size_t)n)) <= 0) break;
 		n += (int)got;
@@ -2041,11 +2142,11 @@ static int probe_exec(const char *path, char *const argv[], char *const env[], c
 	out[n] = 0;
 	close(p[0]);
 	for (i = 0; i < 20 && waitpid(c, &st, WNOHANG) == 0; i++) {
-		if (os1) xc_look();
+		if (os1) xc_look(0);
 		usleep(100000);
 	}
 	if (i == 20) {
-		if (os1) xc_stuck(c);
+		if (os1) xc_stuck(c, 3);
 		kill(c, SIGKILL);
 		waitpid(c, &st, 0);
 		return -1;
@@ -2755,6 +2856,8 @@ static void nap(long el) { tfake += el < 180 ? 2 : el < 1800 ? 10 : 60; }
 static void restart(void) {
 	save_kmsg();
 	if (os2) L("iOS 2 memory translator: %lu answered, %lu passed on, %lu unknown\n", vmx_done[0], vmx_done[1], vmx_done[2]);
+	if (os1) L("iOS 1: code in plain memory (0.1.145): let run %lu, writable again %lu, couldn't %lu, both at once %s\n", nx_runs, nx_writes, nx_no,
+	           nx_both < 0 ? "not tried" : nx_both ? "yes" : "no");
 	L("restart: in 5 s\n");
 	printf("REBOOT\n");
 	exit(0);
@@ -2865,7 +2968,11 @@ static pid_t start_ios3(void) {
 	pid_t c = fork();
 	sigset_t s;
 	if (c && xc) xc_off();
-	if (c && os1) xc_going = 1;
+	if (c && os1) {
+		pthread_t th;
+		xc_going = 1;
+		if (!pthread_create(&th, NULL, xc_run, NULL)) pthread_detach(th), xc_thr = 1; /* (0.1.145) */
+	}
 	if (c) {
 		if (c > 0 && os2) vmx_adopt(c); /* (0.1.102) */
 		return c;
@@ -2917,7 +3024,10 @@ static void save_kmsg(void) {
 static void nap(long el) {
 	if (os1) { /* (0.1.141) */
 		int i;
-		for (i = 0; i < 20; i++) xc_look(), nap_ms(100);
+		for (i = 0; i < 20; i++) {
+			if (!xc_thr) xc_look(0);
+			nap_ms(100);
+		}
 		return;
 	}
 	sleep(el < 180 ? 2 : el < 1800 ? 10 : 60);
@@ -2937,6 +3047,8 @@ static void restart(void) {
 	fsync_in3(OUT3);
 	fsync_in3("/private/var/log/syslog");
 	if (os2) L("iOS 2 memory translator: %lu answered, %lu passed on, %lu unknown\n", vmx_done[0], vmx_done[1], vmx_done[2]);
+	if (os1) L("iOS 1: code in plain memory (0.1.145): let run %lu, writable again %lu, couldn't %lu, both at once %s\n", nx_runs, nx_writes, nx_no,
+	           nx_both < 0 ? "not tried" : nx_both ? "yes" : "no");
 	L("restart: in 5 s\n");
 	if (logfd >= 0) fsync(logfd);
 	sync();
@@ -3603,14 +3715,14 @@ static void watch(pid_t l3, proc_t_ *prev, int np) {
 			if (sb_pid && has_pid(cur, nc, sb_pid) && el - sb_t >= 60) sb_ok = 1; /* up for a minute: let it run */
 			cpu_meter(el, cur, nc); /* (0.1.84) */
 			/* (0.1.81) the graphics chip test: once, when the home screen has been up 40 s (or at 150 s anyway) */
-			if (os1 && ((!w1 && el >= 25) || (w1 == 1 && el >= 70) || (w1 == 2 && el >= 130))) { /* (0.1.141) who waits, and where */
+			if (os1 && ((!w1 && el >= 25) || (w1 == 1 && el >= 60) || (w1 == 2 && el >= 100) || (w1 == 3 && el >= 160))) { /* (0.1.141) who waits, and where */
 				static const char *const who[] = {"SpringBoard", "launchctl", "launchd", NULL};
-				int k, j;
+				int k, j, got = 0;
 				w1++;
-				for (k = 0; who[k]; k++)
+				for (k = 0; who[k] && !got; k++) /* (0.1.145: launchd only when no SpringBoard is there) */
 					for (j = 0; j < nc; j++)
 						if (cur[j].pid > 1 && !strcmp(cur[j].name, who[k])) {
-							xc_waits(who[k], cur[j].pid);
+							xc_waits(who[k], cur[j].pid), got = 1;
 							break;
 						}
 			}
@@ -5774,8 +5886,8 @@ static int ios1_notes(char *b, size_t cap) {
  * names (only names) its drawing libraries give, and the ones they ask others for */
 static unsigned long le32(const unsigned char *p); /* (further down) */
 static int draw_name(const char *n) {
-	static const char *const w[] = {"MBX", "CoreSurface", "Framebuffer", "_IOMobile", "_IOService", "_IOConnect", "_gl", "_egl", "EAGL", "_GSEvent", "_GSMain", "_GSScreen", "_LKSurface",
-	                                "_LKRender", "_LKWindowServer", "Display", "Swap", NULL};
+	static const char *const w[] = {"mbx", "MBX", "Framebuffer", "_IOService", "_gl", "_egl", "RenderServer", "RenderOGL", "RenderBitmap", "RenderUpdate", "RenderContext", "Display", "display",
+	                                "erver", "oftware", "Swap", "swap", "_ogl", "_sw_", "enderer", NULL};
 	int i;
 	for (i = 0; w[i]; i++)
 		if (strstr(n, w[i])) return 1;
@@ -5787,7 +5899,7 @@ static void W_names1(const char *path, int all) {
 	char *str = NULL;
 	uint32_t i, at = 28, nc, so = 0, sn = 0, to = 0, ts = 0;
 	unsigned n[2] = {0, 0};
-	int fd = -1, u;
+	int fd = -1, u, room = 300;
 	ssize_t hn;
 	snprintf(q, sizeof q, "%s", path);
 	if ((fd = open(q, O_RDONLY)) < 0) return;
@@ -5807,12 +5919,12 @@ static void W_names1(const char *path, int all) {
 		for (i = 0; i < sn; i++) {
 			const unsigned char *e = sy + 12 * i;
 			uint32_t x = (uint32_t)le32(e);
-			int und = (e[4] & 0x0e) == 0;
-			if ((e[4] & 0xe0) || !(e[4] & 1) || !x || x >= ts || und != u) continue;
-			if (!(all && !u) && !draw_name(str + x)) continue;
-			if (++n[u] <= 220) WF(" %.60s", str + x);
+			int und = (e[4] & 0x0e) == 0 || (e[4] & 0x0e) == 0x0c; /* (0.1.145: and those bound before) */
+			if ((e[4] & 0xe0) || (!(e[4] & 1) && !all) || !x || x >= ts || und != u) continue;
+			if (!draw_name(str + x)) continue;
+			if (++n[u] <= (unsigned)room) WF(" %.60s", str + x);
 		}
-		WF(n[u] > 220 ? " ... (%u)" : " (%u)", n[u]);
+		WF(n[u] > (unsigned)room ? " ... (%u)" : " (%u)", n[u]);
 	}
 	WF("\n");
 out:
@@ -5821,7 +5933,7 @@ out:
 }
 static void W_draw1(void) {
 	static const char *const d[] = {"/System/Library/PrivateFrameworks", "/System/Library/Frameworks", NULL};
-	static const char *const in[] = {"MBX2D", "MBXConnect", "CoreSurface", "LayerKit", "GraphicsServices", "OpenGLES", "IOMobileFramebuffer", "Celestial", NULL};
+	static const char *const in[] = {"LayerKit", "UIKit", NULL};
 	char root[900], q[1100];
 	int i, k;
 #ifdef TEST
@@ -5830,22 +5942,11 @@ static void W_draw1(void) {
 	snprintf(root, sizeof root, "/private/var/ios1");
 #endif
 	if (access(root, F_OK)) return;
-	WF("\n== iOS 1: how it draws (names only, 0.1.144) ==\n");
-	for (k = 0; d[k]; k++) {
-		DIR *dh;
-		struct dirent *e;
-		snprintf(q, sizeof q, "%s%s", root, d[k]);
-		if (!(dh = opendir(q))) continue;
-		WF("%s:", strrchr(d[k], '/') + 1);
-		while ((e = readdir(dh)))
-			if (e->d_name[0] != '.') WF(" %.*s", (int)strcspn(e->d_name, "."), e->d_name);
-		WF("\n");
-		closedir(dh);
-	}
+	WF("\n== iOS 1: how it draws (names only, 0.1.145) ==\n");
 	for (i = 0; in[i]; i++)
 		for (k = 0; d[k]; k++) {
 			snprintf(q, sizeof q, "%s%s/%s.framework/%s", root, d[k], in[i], in[i]);
-			W_names1(q, i < 3 || i == 6);
+			W_names1(q, !i);
 		}
 	snprintf(q, sizeof q, "%s/System/Library/CoreServices/SpringBoard.app/SpringBoard", root);
 	W_names1(q, 0);
