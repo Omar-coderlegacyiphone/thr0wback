@@ -315,7 +315,7 @@ extern launch_data_t launch_msg(const launch_data_t);
 extern int proc_kmsgbuf(void *buffer, uint32_t buffersize) __attribute__((weak_import));
 #endif
 
-#define VERSION   "0.1.147"
+#define VERSION   "0.1.148"
 #define PAGE      18                          /* report lines per screen */
 #define W         40                          /* screen width */
 #define SHIM_IN   "/usr/lib/thr0wback-pid1.dylib" /* in iOS 3 */
@@ -343,6 +343,7 @@ static const char *s2_dev = "/dev/rdisk0s5"; /* (0.1.91: step2_ok's volume: #6 f
 /* (0.1.93) iOS 2: go2 and prep2 work in its folder (/private/var/ios2) as go and prep do on #5: nothing to mount */
 static int os2;
 static int os1; /* (0.1.135) iOS 1.0, in a folder too (os2 is set with it): installed, tested, started (go1, 0.1.141) */
+static int os3f; /* (0.1.148) iOS 3 in a folder too (/private/var/ios3), not on #5: new installs, and one moved there (move) */
 static const char *dyld_now; /* (0.1.99) the loader in iOS 2's folder */
 static int vmx_ok; /* (0.1.101) the memory translator runs */
 static int bind_now; /* (0.1.98) iOS 2: DYLD_BIND_AT_LAUNCH=1 (everything bound before main, as iOS 2's own prebound programs) */
@@ -1518,11 +1519,11 @@ static int step2_ok(void) {
 }
 static int tdirty = -1; /* TEST_DIRTY: #5 wasn't closed properly, until a read-write mount or fsck */
 static int mount5(int rw, char *err, size_t esz) {
-	if (os2) { /* (0.1.93) iOS 2's folder: nothing to mount */
+	if (os2 || os3f) { /* (0.1.93) iOS 2's folder (0.1.148: iOS 3's): nothing to mount */
 		char p[1100];
 		struct stat st;
 		(void)rw;
-		if (in3(p, sizeof p, "/sbin/launchd") || stat(p, &st)) return snprintf(err, esz, "iOS 2's folder isn't there: install it"), -1;
+		if (in3(p, sizeof p, "/sbin/launchd") || stat(p, &st)) return snprintf(err, esz, "%s's folder isn't there: install it", os_name), -1;
 		return 0;
 	}
 	if (tdirty < 0) tdirty = getenv("TEST_DIRTY") != NULL;
@@ -1640,10 +1641,10 @@ static int mount5(int rw, char *err, size_t esz) {
 	char on[1024];
 	int ro = 0, r;
 	const char *tool = find_tool(mount_at);
-	if (os2) { /* (0.1.93) iOS 2's folder: nothing to mount */
+	if (os2 || os3f) { /* (0.1.93) iOS 2's folder (0.1.148: iOS 3's): nothing to mount */
 		char p[1100];
 		struct stat st;
-		if (in3(p, sizeof p, "/sbin/launchd") || stat(p, &st)) return snprintf(err, esz, "iOS 2's folder isn't there: install it"), -1;
+		if (in3(p, sizeof p, "/sbin/launchd") || stat(p, &st)) return snprintf(err, esz, "%s's folder isn't there: install it", os_name), -1;
 		return 0;
 	}
 	if (mounted_on("/dev/disk0s5", on, sizeof on, &ro)) {
@@ -2622,14 +2623,15 @@ static uint64_t disk_size(const char *dev) {
 #endif
 
 static int space(void) {
-	uint64_t d = disk_size("/dev/rdisk0"), p = d ? disk_size("/dev/rdisk0s5") : 0;
+	uint64_t d = disk_size("/dev/rdisk0"), p = d && !os3f ? disk_size("/dev/rdisk0s5") : 0;
 	if (!d) {
 		printf("Can't read the disk's size.\n");
 		return 1;
 	}
 	printf("space: phone %llu MB, iOS 3 ", (unsigned long long)(d >> 20));
-	if (!p) printf("none\n");
-	else printf("%llu MB%s\n", (unsigned long long)(p >> 20), step2_ok() ? "" : " (not filled yet)");
+	if (os3f && s2_ok) printf("folder\n"); /* (0.1.148) */
+	else if (!p) printf("none\n");
+	else printf("%llu MB%s\n", (unsigned long long)(p >> 20), os3f || step2_ok() ? "" : " (not filled yet)");
 	return 0;
 }
 
@@ -2648,6 +2650,7 @@ static int prep(void) {
 	                " 3. saves iOS 2's messages to a file\n"
 	                " 4. puts the helper in, tests it\n"
 	                "iOS 4 is not changed.\n");
+	else if (os3f) printf("Getting iOS 3 ready, in its folder:\nits phone and erase programs are put\naside, the helper goes in, then a test.\niOS 4 is not changed.\n");
 	else printf("This changes only #5 (iOS 3):\n"
 	       " 1. moves iOS 3's phone program\n    (CommCenter) and erase program\n"
 	       "    (obliteration) to /Thr0wback/off\n"
@@ -2659,7 +2662,7 @@ static int prep(void) {
 		printf("Nothing done.\n");
 		return 1;
 	}
-	if (!os2) printf("mounting #5...\n");
+	if (!os2 && !os3f) printf("mounting #5...\n");
 	if (mount5(1, err, sizeof err) || check_files(err, sizeof err)) goto out;
 	printf("1. phone and erase programs\n");
 	if ((n = turn_off(err, sizeof err)) < 0) goto out;
@@ -3965,13 +3968,13 @@ static int go(void) {
 	}
 	t0 = time(NULL);
 	stamp(when, sizeof when, t0);
-	L("started %s (%s)%s\n", when, VERSION, os1 ? ": iOS 1, in its folder" : os2 ? ": iOS 2, in its folder" : "");
+	L("started %s (%s)%s\n", when, VERSION, os1 ? ": iOS 1, in its folder" : os2 ? ": iOS 2, in its folder" : os3f ? ": iOS 3, in its folder" : "");
 	L("SpringBoard helper: %s\n", sb_res);
 	if (!os2) net_ready();
 	if (os2) L("iOS 2: loader: %s, memory translator: %s (0.1.101)\n", dyld_now, vmx_ok ? "on" : "off");
 	{
 		unsigned long long fr, all;
-		if (space5(&fr, &all) == 0) L("%s: %llu MB free of %llu MB\n", os2 ? "iOS 4's storage (its folder)" : "#5", mb(fr), mb(all));
+		if (space5(&fr, &all) == 0) L("%s: %llu MB free of %llu MB\n", os2 || os3f ? "iOS 4's storage (its folder)" : "#5", mb(fr), mb(all));
 	}
 	{ /* (0.1.31) */
 		char sp[1100];
@@ -4850,7 +4853,7 @@ static void rep_daemons(void) {
 
 static const char *result(int inside) {
 	if (!s2_ok) return "NOT READY: first ios3_disk install";
-	if (!inside) return "can't look inside #5 (see 1.)";
+	if (!inside) return os3f ? "can't look inside iOS 3's folder" : "can't look inside #5 (see 1.)";
 	if (pr.missing[0]) return "NOT READY: iOS 3 file missing";
 	if (!pr.record || pr.risky_left || !pr.helper) return "READY for: ios3_boot prep";
 	if (os1) return "READY: ios3_boot go1 (iOS 1, a try)";
@@ -4881,17 +4884,17 @@ static int show_page(int page) {
 static int gather(char *head, size_t hsz) {
 	char err[1200] = "";
 	int inside = 0;
-	if (os2) P("-- 1. %s in its folder --\n", os_name);
+	if (os2 || os3f) P("-- 1. %s in its folder --\n", os_name);
 	else P("-- 1. iOS 3 on #5 --\n");
 	if ((s2_ok = os_ok())) {
-		if (!os2) P("step 2 done: %llu files, %llu MB\n", s2_files, mb(s2_bytes));
+		if (!os2 && !os3f) P("step 2 done: %llu files, %llu MB\n", s2_files, mb(s2_bytes));
 		if (mount5(0, err, sizeof err) == 0) inside = 1;
 		else if (!strncmp(err, "mount_hfs: exit", 15) && repair5(err, sizeof err) == 0) inside = 1;
 		if (repaired5) P("#5 repaired (%s): the phone\n crashed while iOS 3 used it\n", repaired5 == 1 ? "journal replayed" : "fsck_hfs");
 		if (!inside) PW(err, 3);
 		else {
 			unsigned long long fr, all;
-			if (space5(&fr, &all) == 0) P("#5: %llu MB free of %llu MB%s\n", mb(fr), mb(all), fr < (20ull << 20) ? " (!! almost full)" : "");
+			if (space5(&fr, &all) == 0) P("%s: %llu MB free of %llu MB%s\n", os2 || os3f ? "iOS 4's storage" : "#5", mb(fr), mb(all), fr < (20ull << 20) ? " (!! almost full)" : "");
 		}
 	} else
 		PW(s2_why, 2);
@@ -4915,7 +4918,7 @@ static int gather(char *head, size_t hsz) {
 	}
 	if (os1) S(s2_ok ? "ok" : "!!", s2_ok ? "iOS 1 is in its folder (the last start was iOS 1)" : "iOS 1 isn't installed");
 	else if (os2) S(s2_ok ? "ok" : "!!", s2_ok ? "iOS 2 is in its folder (the last start was iOS 2)" : "iOS 2 isn't installed");
-	else S(s2_ok ? "ok" : "!!", s2_ok ? "iOS 3 is on #5 (step 2)" : "iOS 3 isn't on #5 yet");
+	else S(s2_ok ? "ok" : "!!", !s2_ok ? "iOS 3 isn't installed" : os3f ? "iOS 3 is in its folder" : "iOS 3 is on #5 (step 2)");
 	if (inside) {
 		if (pr.missing[0]) S("!!", "iOS 3 file missing: %.30s", pr.missing);
 		if (pr.record && !pr.risky_left && pr.helper) S("ok", "prep done, helper works");
@@ -9643,7 +9646,7 @@ static int dev_gone(void) {
 	struct statfs f;
 	struct stat st;
 	int i;
-	if (!os1) return 1;
+	if (!os2 && !os3f) return 1; /* (0.1.148: iOS 2's and iOS 3's folders too) */
 	if (snprintf(d, sizeof d, "%s/dev", inst_folder) >= (int)sizeof d) return 0;
 	if (lstat(d, &st)) return errno == ENOENT;
 	if (!S_ISDIR(st.st_mode)) return 1; /* (a link: never followed) */
@@ -9657,7 +9660,7 @@ static int dev_gone(void) {
 #endif
 static void rm_rf(const char *p) {
 	const char *argv[] = {t_rm, "-rf", p, NULL};
-	if (os1 && p && !strcmp(p, inst_folder) && !dev_gone()) {
+	if (p && !strcmp(p, inst_folder) && !dev_gone()) {
 		printf("the devices are still in its folder:\nnot deleted. Restart the iPhone, then\ntry again.\n");
 		return;
 	}
@@ -9665,12 +9668,12 @@ static void rm_rf(const char *p) {
 }
 
 #ifdef TEST
-static int disk5_there(void) { return os2 || !getenv("TEST_NO_P5"); }
+static int disk5_there(void) { return os2 || os3f || !getenv("TEST_NO_P5"); }
 static void unmount_ours(void) {}
 #else
 static int disk5_there(void) { /* (0.1.92: iOS 2 is in a folder: always room) */
 	struct stat st;
-	if (os2) return 1;
+	if (os2 || os3f) return 1;
 	return stat(s2_dev, &st) == 0;
 }
 static void unmount_ours(void) { /* #5, if ios3_boot (prep, go's checks) left it mounted on its own place */
@@ -9686,8 +9689,10 @@ static void unmount_ours(void) { /* #5, if ios3_boot (prep, go's checks) left it
  * (written when the folder was checked) and a whole folder */
 static int os_ok(void) {
 	struct stat st;
-	if (!os2) return step2_ok();
-	return !stat(step2_file, &st) && folder_whole();
+	if (!os2 && !os3f) return step2_ok();
+	if (!stat(step2_file, &st) && folder_whole()) return 1;
+	snprintf(s2_why, sizeof s2_why, "%s isn't installed", os_name);
+	return 0;
 }
 static int os2_record(void) {
 	char b[1200];
@@ -9696,6 +9701,46 @@ static int os2_record(void) {
 	if (n < 0 || n >= (int)sizeof b) n = snprintf(b, sizeof b, "%s in its folder\n", os_full);
 	if ((fd = open(step2_file, O_WRONLY | O_CREAT | O_TRUNC, 0644)) < 0) return -1;
 	ok = write(fd, b, (size_t)n) == n && !fsync(fd);
+	return close(fd) || !ok ? -1 : 0;
+}
+
+/* (0.1.148) iOS 3's place: its folder if it's there (its record says so); else #5, if step 2 put it there; else (not
+ * installed) the folder: a new one needs no partition */
+static void os3_folder(int on) {
+	static const char *old_rec, *old_mnt;
+#ifdef TEST
+	static char rec[1024];
+	snprintf(rec, sizeof rec, "%s/step2-ios3-folder.txt", inst_var);
+#else
+	static const char rec[] = "/private/var/root/thr0wback-ios3-folder.txt";
+#endif
+	if (!old_rec) old_rec = step2_file, old_mnt = mnt;
+	os3f = on;
+	step2_file = on ? rec : old_rec, mnt = on ? inst_folder : old_mnt;
+	os_part = on ? "its folder" : "#5", os_room = on ? "a folder" : "1 GB";
+}
+static void os3_setup(void) {
+	char p[1100];
+	struct stat st;
+	os3_folder(1);
+	if (!stat(step2_file, &st) && !in3(p, sizeof p, "/sbin/launchd") && !stat(p, &st)) { /* (counting its files takes seconds: os_ok, later) */
+		s2_ok = 1;
+		return;
+	}
+	os3_folder(0);
+	if ((s2_ok = os_ok())) return;
+	os3_folder(1);
+}
+/* a new iOS 3's folder: its list of disks names none (iOS 4's have the same names as an iOS 3 phone's own) */
+static int os3_nodisks(void) {
+	static const char none[] = "# iOS 3 runs in a folder of iOS 4's storage: it has no disks of its own\n";
+	char a[1100], b[1100];
+	struct stat st;
+	int fd, ok;
+	if (in3(a, sizeof a, "/private/etc/fstab") || in3(b, sizeof b, "/private/etc/fstab.orig")) return -1;
+	if (!lstat(a, &st) && (lstat(b, &st) ? rename(a, b) : unlink(a))) return -1;
+	if ((fd = open(a, O_WRONLY | O_CREAT | O_EXCL, 0644)) < 0) return -1;
+	ok = !write_all(fd, none, sizeof none - 1) && !fsync(fd);
 	return close(fd) || !ok ? -1 : 0;
 }
 
@@ -9712,7 +9757,7 @@ static void os2_setup(void) {
 	step2_file = "/private/var/root/thr0wback-ios2-folder.txt"; /* (0.1.92: install writes it, the folder checked) */
 	t_disk = "/usr/bin/ios2_disk";
 #endif
-	os2 = 1;
+	os2 = 1, os3f = 0;
 	mnt = inst_folder; /* (0.1.93) go2, prep2 and the report work in iOS 2's folder */
 	model_src = "N82AP.plist";
 #ifdef TEST
@@ -9774,6 +9819,7 @@ static void os1_setup(void) { /* (0.1.135) iOS 2's way (a folder), its own place
 static int status_cmd(void) {
 	s2_ok = os_ok();
 	printf("installed: %s\n", s2_ok && !inst_has(".started") ? "yes" : "no"); /* (an install stopped half way: no) */
+	if (!os2) printf("place: %s\n", !s2_ok ? "none" : os3f ? "folder" : "space"); /* (0.1.148) */
 	printf("room: %s\n", disk5_there() ? "yes" : "no");
 	printf("work: %s\n", inst_has(".started") ? "yes" : "no");
 	printf("free: %llu MB\n", var_free_mb());
@@ -9804,13 +9850,13 @@ static int erase_cmd(void) {
 		printf("NOT STARTED: an iOS is being installed\nright now. Wait for it to end.\n");
 		return 1;
 	}
-	if (os2) { /* (0.1.92: the folder, the record and an install's leftovers) */
+	if (os2 || os3f) { /* (0.1.92: the folder, the record and an install's leftovers) */
 		struct stat st;
 		if (stat(inst_folder, &st) && stat(inst_work, &st) && stat(step2_file, &st)) {
 			printf("%s isn't on this phone: nothing to\ndelete.\n", os_name);
 			return 0;
 		}
-		printf("It erases %s's folder: %s and\neverything in it. iOS 3 and iOS 4\naren't changed.\n", os_name, os_name);
+		printf("It erases %s's folder: %s and\neverything in it. %s and iOS 4\naren't changed.\n", os_name, os_name, os3f ? "iOS 2" : "iOS 3");
 		if (!ask_yes()) {
 			printf("Nothing done.\n");
 			return 1;
@@ -9821,6 +9867,13 @@ static int erase_cmd(void) {
 		if (!stat(inst_folder, &st)) {
 			printf("FAILED: %s's folder is still there.\n", os_name);
 			return 1;
+		}
+		if (os3f) {
+			os3_folder(0);
+			if (os_ok()) {
+				printf("DELETED: iOS 3's folder. Its old copy on\n#5 is still there: it starts that one.\n");
+				return 0;
+			}
 		}
 		printf("DELETED: %s is off this phone.\n", os_name);
 		return 0;
@@ -9855,7 +9908,7 @@ static int make_cmd(void) {
 		printf("NOT STARTED: an iOS is being installed\nright now. Wait for it to end.\n");
 		return 1;
 	}
-	if (os2) { /* (0.1.92) */
+	if (os2 || os3f) { /* (0.1.92) */
 		printf("%s needs no space made: it goes in\na folder. Tap Install.\n", os_name);
 		return 0;
 	}
@@ -9866,6 +9919,52 @@ static int make_cmd(void) {
 	r = run_tool(argv, "yes\n");
 	if (r == 0) printf("MADE: %s's space is there. Restart\nthe phone, then open Thr0wback again.\n", os_name);
 	return r ? 1 : 0;
+}
+
+/* (0.1.148) move: iOS 3 from #5 to its folder (ios3_disk out: a copy, every file checked). #5 is only read: it stays, a
+ * spare, and it's the one that starts again if the folder is deleted */
+static int move_cmd(void) {
+	const char *argv[] = {t_disk, "out", NULL};
+	char nw[1100], old[1100];
+	struct stat st;
+	int r;
+	printf("ios3_boot %s move\n", VERSION);
+	signal(SIGHUP, SIG_IGN), signal(SIGPIPE, SIG_IGN);
+	if (!inst_lock_get(1)) {
+		printf("NOT STARTED: an iOS is being installed\nright now. Wait for it to end.\n");
+		return 1;
+	}
+	if (os3f) {
+		printf(s2_ok ? "MOVED: iOS 3 is in its folder already.\n" : "NOT STARTED: iOS 3 isn't installed.\n");
+		return !s2_ok;
+	}
+	if (snprintf(nw, sizeof nw, "%s.new", inst_folder) >= (int)sizeof nw || snprintf(old, sizeof old, "%s.old", inst_folder) >= (int)sizeof old) return 1;
+	printf("It copies iOS 3 from its space (#5) to a\nfolder, %s, and checks\nevery file. The one on #5 stays, a spare.\niOS 4 isn't changed.\n", inst_folder);
+	if (!ask_yes()) {
+		printf("Nothing done.\n");
+		return 1;
+	}
+	if (!lstat(inst_folder, &st)) { /* (an unpacked one from an old install, or somebody's own: kept, under another name) */
+		if (rmdir(inst_folder) && (!lstat(old, &st) || rename(inst_folder, old))) {
+			printf("NOT STARTED: there are already an\nios3 and an ios3.old folder in\n%s.\n", inst_var);
+			return 1;
+		}
+		if (!lstat(old, &st)) printf("(the ios3 folder that was there is\nios3.old now)\n");
+	}
+	rm_rf(nw); /* (a copy that was stopped: only this makes ios3.new) */
+	if ((r = run_tool(argv, "yes\n"))) {
+		rm_rf(nw);
+		printf("FAILED: the copy (exit %d). iOS 3 is\nstill in its space, as before.\n", r);
+		return 1;
+	}
+	os3_folder(1);
+	if (!folder_whole() || os2_record()) {
+		os3_folder(0);
+		printf("FAILED: checking the folder. iOS 3 is\nstill in its space, as before.\n");
+		return 1;
+	}
+	printf("MOVED: iOS 3 is in its folder. Slide to\nstart it.\n");
+	return 0;
 }
 
 /* ---------- 0.1.135: iOS 1.0 in a folder: can its programs run on iOS 4's kernel at all? ---------- */
@@ -10863,7 +10962,7 @@ static int install_cmd(void) {
 	printf("It will:\n");
 	if (!s2_ok && !inst_has(".extracted")) printf(" 1. download %s from Apple\n    (%llu MB)\n", os_full, inst_size >> 20);
 	if (!s2_ok && !inst_has(".unpacked")) printf(" 2. decrypt and unpack it\n");
-	if (!s2_ok) printf(os2 ? " 3. check every file (it stays in a\n    folder)\n" : " 3. put it on %s and check every file\n", os_part);
+	if (!s2_ok) printf(os2 || os3f ? " 3. check every file (it stays in a\n    folder)\n" : " 3. put it on %s and check every file\n", os_part);
 	if (!os2) printf(" 4. get it ready (as Get iOS 3 ready)\n");
 	printf("It needs about %llu MB free (%llu MB now).\niOS 4 isn't changed.\n", need, fr = var_free_mb());
 	if (fr < need) {
@@ -10882,7 +10981,7 @@ static int install_cmd(void) {
 	}
 	inst_mark(".started");
 	if (s2_ok)
-		printf(os2 ? "1-3. %s is already in its folder\n" : "1-3. %s is already on %s\n", os_name, os_part);
+		printf(os2 || os3f ? "1-3. %s is already in its folder\n" : "1-3. %s is already on %s\n", os_name, os_part);
 	else if (!inst_has(".unpacked")) {
 		if (!inst_has(".extracted")) {
 			printf("1. downloading from Apple (http)...\n");
@@ -10924,9 +11023,9 @@ static int install_cmd(void) {
 		}
 	} else
 		printf("1-2. %s is already unpacked\n", os_name);
-	if (!s2_ok && os2) { /* (0.1.92) it stays where it was unpacked: checked, then its record */
+	if (!s2_ok && (os2 || os3f)) { /* (0.1.92) it stays where it was unpacked: checked, then its record */
 		printf("3. checking every file...\n");
-		if (!folder_whole() || os2_record()) {
+		if (!folder_whole() || (os3f && os3_nodisks()) || os2_record()) {
 			printf("FAILED: checking %s's folder. Try\nagain: it goes on where it was.\n", os_name);
 			return 1;
 		}
@@ -10954,7 +11053,7 @@ static int install_cmd(void) {
 		return 1;
 	}
 	printf("   cleaning up...\n");
-	rm_rf(inst_folder);
+	if (!os3f) rm_rf(inst_folder);
 	rm_rf(inst_work);
 	printf("INSTALLED: iOS 3 is ready. Slide to\nstart it.\n");
 	return 0;
@@ -11028,7 +11127,7 @@ int main(int argc, char **argv) {
 #endif
 	if (cmd[0] == 'p' && atoi(cmd + 1) > 0) return show_page(atoi(cmd + 1));
 	if (cmd[0] && strcmp(cmd, "prep") && strcmp(cmd, "go") && strcmp(cmd, "web") && strcmp(cmd, "map") && strcmp(cmd, "update") &&
-	    strcmp(cmd, "space") && strcmp(cmd, "status") && strcmp(cmd, "install") && strcmp(cmd, "erase") && strcmp(cmd, "make") &&
+	    strcmp(cmd, "space") && strcmp(cmd, "status") && strcmp(cmd, "install") && strcmp(cmd, "erase") && strcmp(cmd, "make") && strcmp(cmd, "move") &&
 	    strcmp(cmd, "status2") && strcmp(cmd, "install2") && strcmp(cmd, "erase2") && strcmp(cmd, "make2") && strcmp(cmd, "go2") &&
 	    strcmp(cmd, "prep2") && strcmp(cmd, "go1") && strcmp(cmd, "status1") && strcmp(cmd, "install1") && strcmp(cmd, "erase1")) {
 		printf("Usage: ios3_boot (a report; ios3_boot p2, p3 ... for the next pages)\n"
@@ -11038,8 +11137,9 @@ int main(int argc, char **argv) {
 		       "       ios3_boot go (starts iOS 3, asks first)\n"
 		       "       ios3_boot update (gets the newest version; the others do it too)\n"
 		       "       ios3_boot space (how big the disk and iOS 3's part are)\n"
-		       "       ios3_boot install (downloads iOS 3 and puts it on #5, asks first)\n"
-		       "       ios3_boot erase (deletes iOS 3 from #5, asks first)\n"
+		       "       ios3_boot install (downloads iOS 3 and puts it in a folder, asks first)\n"
+		       "       ios3_boot erase (deletes iOS 3, asks first)\n"
+		       "       ios3_boot move (iOS 3 from #5 to a folder, asks first)\n"
 		       "       ios3_boot make (makes iOS 3's space, #5: ios3_disk make, asks first)\n"
 		       "       ios3_boot status (one line each: installed, room, work, free)\n"
 		       "       ios3_boot install2, erase2, status2, prep2, go2 (the same for iOS 2.2.1, in a folder)\n"
@@ -11072,6 +11172,7 @@ int main(int argc, char **argv) {
 		if (b[0] == '2') os2_setup();
 		else if (b[0] == '1') os1_setup();
 	}
+	if (!os2) os3_setup(); /* (0.1.148) */
 	if (!strcmp(cmd, "space")) return space(); /* (quick and read-only: no update first) */
 	if (!strcmp(cmd, "status")) return status_cmd(); /* (0.1.78, the same) */
 	self_update(argv);
@@ -11080,6 +11181,7 @@ int main(int argc, char **argv) {
 	if (!strcmp(cmd, "install")) return install_cmd();
 	if (!strcmp(cmd, "erase")) return erase_cmd();
 	if (!strcmp(cmd, "make")) return make_cmd();
+	if (!strcmp(cmd, "move")) return move_cmd();
 	if (!strcmp(cmd, "go")) return go();
 	if (!strcmp(cmd, "web")) return web(0);
 	if (!strcmp(cmd, "map")) return web(1);

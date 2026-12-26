@@ -577,7 +577,7 @@ html,body{height:100%;margin:0;padding:0;background:#1c1d1f;overflow:hidden;-web
   tap($("r_map"),function(){ if(start("map","x"))working("x_status","Reading iOS 3's screen code (a minute or two)"); });
   tap($("r_prep"),function(){
     if(busy)return;
-    ask("Get iOS 3 ready?","This changes only iOS 3's part of the phone (#5). Nothing on iOS 4 changes.",function(){
+    ask("Get iOS 3 ready?","This changes only iOS 3. Nothing on iOS 4 changes.",function(){
       if(start("prep","x"))working("x_status","Getting iOS 3 ready");
     });
   });
@@ -585,17 +585,18 @@ html,body{height:100%;margin:0;padding:0;background:#1c1d1f;overflow:hidden;-web
   var recheck=false; /* deleted: the Install screen comes when Extras closes */
   tap($("r_del"),function(){
     if(busy)return;
-    ask("Delete iOS 3?","iOS 3 and everything in it are erased. Its space stays, to install it again. iOS 4 isn't changed.",function(){
+    ask("Delete iOS 3?",place3==="folder"?"iOS 3 and its folder are erased, so the space is free again. iOS 4 isn't changed.":"iOS 3 and everything in it are erased. Its space stays. iOS 4 isn't changed.",function(){
       if(start("erase","x"))working("x_status","Deleting iOS 3");
     });
   });
   // ---- 1.16: Install iOS 3 (ios3_boot install): from Apple, onto iOS 3's part, ready to slide ----
   var inState=null; /* what ios3_boot status said */
   var picked=false, have3=null; /* 2.15 */
+  var place3=null; /* 2.75: where iOS 3 is: "folder", "space" (#5) or "none" */
   var osv=""; /* 2.14: "" iOS 3, "2" iOS 2 (ios3_boot install2, make2, erase2, status2) */
   var OS={"":{name:"iOS 3",room:"1 GB",mb:"291 MB",full:"iOS 3.1.3"},"2":{name:"iOS 2",room:"2 GB",mb:"246 MB",full:"iOS 2.2.1"},"1":{name:"iOS 1",room:"",mb:"91 MB",full:"iOS 1.0"}}; /* 2.61: "1" iOS 1.0: in a folder, tested, not started */
   var T1="\n\nIt's a try: iOS 1's own programs run here, its home screen doesn't show yet."; /* 2.61 */
-  function on2(v){ osv=v; var o=OS[v]; say("in_title","Install "+o.name); IN_RESTART=o.name+"'s space is made.\n\nNow restart the iPhone: hold Power, slide to power off, then turn it on. Then open Thr0wback again."; IN_TEXT="Gets "+o.full+" from Apple ("+o.mb+") and puts it "+(v?"in a folder on iOS 4's storage. No restart. It needs 1.5 GB free.\n\nUse Wi-Fi and the charger. It takes 30 to 60 minutes. Keep the app open.":"in "+o.name+"'s space. iOS 4 isn't changed.\n\nUse Wi-Fi and plug in the charger. It takes about 30 to 60 minutes. Keep the app open.");
+  function on2(v){ osv=v; var o=OS[v]; say("in_title","Install "+o.name); IN_RESTART=o.name+"'s space is made.\n\nNow restart the iPhone: hold Power, slide to power off, then turn it on. Then open Thr0wback again."; IN_TEXT="Gets "+o.full+" from Apple ("+o.mb+") and puts it "+(1?"in a folder on iOS 4's storage. No restart. It needs 1.5 GB free.\n\nUse Wi-Fi and the charger. It takes 30 to 60 minutes. Keep the app open.":"in "+o.name+"'s space. iOS 4 isn't changed.\n\nUse Wi-Fi and plug in the charger. It takes about 30 to 60 minutes. Keep the app open.");
     if(v==="1")IN_TEXT="Gets iOS 1.0 from Apple (91 MB) and puts it in a folder. It needs 700 MB free. Use Wi-Fi and the charger."+T1; }
   function stVal(k){ var i, m; for(i=lines.length-1;i>=0;i--){ m=new RegExp("^"+k+": (.*)$").exec(lines[i]); if(m)return m[1]; } return null; }
   function checkStatus(){ if(!busy)start("status"+osv,"status"); }
@@ -609,7 +610,7 @@ html,body{height:100%;margin:0;padding:0;background:#1c1d1f;overflow:hidden;-web
   function inBtn(label){ say("in_btn",label||""); show("in_btn",!!label); }
   function inBar(p){ show("in_bar",p!==null); if(p!==null)$("in_fill").style.width=Math.round(264*p/100)+"px"; }
   var IN_RESTART="iOS 3's space is made.\n\nNow restart the iPhone: hold Power, slide to power off, then turn it on. Then open Thr0wback again.";
-  var IN_TEXT="Gets iOS 3.1.3 from Apple (291 MB) and puts it in iOS 3's space. iOS 4 isn't changed.\n\nUse Wi-Fi and plug in the charger. It takes about 30 to 60 minutes. Keep the app open.";
+  var IN_TEXT="Gets iOS 3.1.3 from Apple (291 MB) and puts it in a folder on iOS 4's storage. No restart. It needs 1.5 GB free.\n\nUse Wi-Fi and the charger. It takes 30 to 60 minutes. Keep the app open.";
   function statusDone(code){
     var ins=stVal("installed");
     if((code!==0||!ins)&&osv){ /* 2.14 */
@@ -618,15 +619,21 @@ html,body{height:100%;margin:0;padding:0;background:#1c1d1f;overflow:hidden;-web
     }
     if(code!==0||!ins)return; /* (an old ios3_boot: the slide as before) */
     if(!picked&&!osv)have3=ins==="yes";
+    if(!osv)place3=stVal("place");
     say("in_title",(ins==="yes"&&picked?"":"Install ")+OS[osv].name);
     if(ins==="yes"&&osv==="1"){ /* 2.61: in: test it again, or delete it */
       lines=[]; say("in_log",""); inBar(null); say("in_step","");
       say("in_text","iOS 1.0 is in its folder."+T1+"\n\nTo try to start it: tap the button left of Extras, pick iOS 1, then slide.");
       inBtn("Test"); inState={}; inShow(true); show("in_del",true); return;
     }
+    if(ins==="yes"&&picked&&!osv&&place3==="space"){ /* 2.75: iOS 3 on #5: it can go in a folder */
+      lines=[]; say("in_log",""); inBar(null); say("in_step","");
+      say("in_text","iOS 3 is installed in its own space (#5).\n\nMove to a folder: it's copied to a folder, like iOS 2, and every file is checked. The one here stays, a spare. It needs about 1 GB free and takes about 15 minutes.");
+      inBtn("Move to a folder"); inState={move:true}; inShow(true); show("in_del",true); return;
+    }
     if(ins==="yes"&&picked){ /* 2.15: picked in New operating system, and it's in */
       lines=[]; say("in_log",""); inBar(null); say("in_step","");
-      say("in_text",osv?"iOS 2 is installed in its folder, and checked.\n\nTo start it: tap the button left of Extras, pick iOS 2, then slide.\n\nDelete: iOS 2 and its folder are erased.":"iOS 3 is installed in its own space (#5).\n\nSlide to start it.\n\nDelete: iOS 3 is erased, its space stays.");
+      say("in_text",osv?"iOS 2 is installed in its folder, and checked.\n\nTo start it: tap the button left of Extras, pick iOS 2, then slide.\n\nDelete: iOS 2 and its folder are erased.":"iOS 3 is installed in its folder.\n\nSlide to start it.\n\nDelete: iOS 3 and its folder are erased.");
       inBtn("OK"); inState={done:true}; inShow(true); show("in_del",true); return;
     }
     if(ins==="yes"){ inShow(false); return; }
@@ -646,7 +653,7 @@ html,body{height:100%;margin:0;padding:0;background:#1c1d1f;overflow:hidden;-web
   var IN_STEPS=[[/^1\. downloading/,0,"Downloading"],[/^   taking out/,41,"Taking out the system"],[/^2\. decrypting/,44,"Decrypting"],
     [/^   unpacking/,50,"Unpacking"],[/^3\. putting it on/,60,"Putting it in its space"],[/^2\. copying/,62,"Copying the files"],
     [/^4\. checking every file/,80,"Checking every file"],[/^4\. getting it ready/,92,"Getting it ready"],[/^4\. testing iOS 1/,92,"Testing iOS 1"],[/^   cleaning up/,98,"Cleaning up"],
-    [/^1-3\. iOS \d is already/,90,"Getting it ready"],[/^1-2\. iOS \d is already/,58,"Putting it in its space"]];
+    [/^1-3\. iOS \d is already/,90,"Getting it ready"],[/^1-2\. iOS \d is already/,58,"Checking every file"],[/^3\. checking every file/,80,"Checking every file"]];
   function inProgress(){
     var i, j, m, p=null, t=null;
     for(i=lines.length-1;i>=0&&p===null;i--){
@@ -686,8 +693,26 @@ html,body{height:100%;margin:0;padding:0;background:#1c1d1f;overflow:hidden;-web
     say("in_text",(j||"It stopped (see below).")+"\n\nTap Try again: it goes on where it was. If it keeps failing, take a photo of this.");
     inBtn("Try again"); inState={retry:true};
   }
+  function moveDone(code){ /* 2.75 */
+    var i, why="";
+    for(i=lines.length-1;i>=0;i--)if(/^(NOT STARTED|FAILED|MOVED)/.test(lines[i])){ why=lines.slice(i,i+4).join(" ").replace(/\s+/g," "); break; }
+    xOff(false);
+    if(code===0&&/^MOVED/.test(why)){ place3="folder"; inBar(100); still("in_step","Done!"); say("in_text","iOS 3 is in its folder now.\n\nSlide to start it."); inBtn("OK"); inState={done:true}; return; }
+    still("in_step","Not done.");
+    say("in_text",(why.replace(/^(NOT STARTED|FAILED): ?/,"")||"It stopped (see below).")+"\n\niOS 3 is still where it was. Take a photo of this.");
+    inBtn("OK"); inState={done:true};
+  }
   tap($("in_btn"),function(){
     if(busy)return;
+    if(inState&&inState.move){
+      ask("Move iOS 3?","iOS 3 is copied to a folder and checked. The old one stays, a spare. iOS 4 isn't changed.",function(){
+        if(!start("move","in"))return;
+        inBtn(null); show("in_close",false); show("in_del",false); xOff(true);
+        say("in_text","Moving iOS 3. Keep the app open and the charger in.\nIt takes about 15 minutes.");
+        inBar(0); working("in_step","Starting");
+      });
+      return;
+    }
     if(inState&&inState.done){ inClose(); return; }
     if(inState&&inState.running){ checkStatus(); return; }
     if(inState&&inState.make){
@@ -714,7 +739,7 @@ html,body{height:100%;margin:0;padding:0;background:#1c1d1f;overflow:hidden;-web
   tap($("in_del"),function(){
     if(busy)return;
     var n=OS[osv].name;
-    ask("Delete "+n+"?",n+" is erased. "+(osv?"Its folder goes too, so the space is free again. iOS 3":"Its space stays, to install it again. iOS 2")+" and iOS 4 aren't changed.",function(){
+    ask("Delete "+n+"?",n+" is erased. "+(osv?"Its folder goes too, so the space is free again. iOS 3":place3==="folder"?"Its folder goes too, so the space is free again. iOS 2":"Its space stays. iOS 2")+" and iOS 4 aren't changed.",function(){
       if(!start("erase"+osv,"in"))return;
       inBtn(null); show("in_del",false); show("in_close",false); xOff(true);
       say("in_text","Deleting "+OS[osv].name+"."); inBar(null); working("in_step","Deleting");
@@ -739,7 +764,7 @@ html,body{height:100%;margin:0;padding:0;background:#1c1d1f;overflow:hidden;-web
   tap($("pk_no"),function(){ pkCb=null; fadeOut("pk"); dim(false); });
   tap($("r_new"),function(){
     if(busy)return;
-    pick("New operating system",[{t:"iOS 3",s:"iOS 3.1.3: 1 GB of space"},{t:"iOS 2",s:"iOS 2.2.1: in a folder, no restart"},{t:"iOS 1",s:"iOS 1.0: a try, no home screen yet"}],function(k){
+    pick("New operating system",[{t:"iOS 3",s:"iOS 3.1.3: in a folder, no restart"},{t:"iOS 2",s:"iOS 2.2.1: in a folder, no restart"},{t:"iOS 1",s:"iOS 1.0: a try, no home screen yet"}],function(k){
       closeX();
       setTimeout(function(){ if(busy)return; picked=true; on2(["","2","1"][k]); checkStatus(); },NAV+60);
     });
@@ -880,6 +905,7 @@ html,body{height:100%;margin:0;padding:0;background:#1c1d1f;overflow:hidden;-web
     setRows();
     render();
     for(i=0;i<lines.length;i++)if(/^Usage: ios3_boot/.test(lines[i]))old=true;
+    if(/^space: .*iOS 3 folder/m.test(lines.join("\n"))){ still("x_status","iOS 3 is in a folder: it uses iOS 4's storage."); return; } /* 2.75 */
     if(!sp)still("x_status",old?"Update Thr0wback in Cydia, then try again.":why?friendly(why):"It didn't work (see below). Take a photo of it.");
     else if(!sp.made)still("x_status","iOS 3 has no space on this iPhone yet.");
     else{ still("x_status","iOS 3's space: "+sp.made+" GB of your "+sp.gb+" GB iPhone."); wheelShow(sp,false); }
@@ -925,6 +951,7 @@ html,body{height:100%;margin:0;padding:0;background:#1c1d1f;overflow:hidden;-web
       }
       if(cmd==="status"||cmd==="status2"||cmd==="status1"){ statusDone(code); if(!busy){ if(have2===null)start("status2","st2"); else if(have1===null)start("status1","st1"); } return; }
       if(cmd==="install"||cmd==="install2"||cmd==="install1"){ inDone(code); show("in_close",picked); return; }
+      if(cmd==="move"){ moveDone(code); show("in_close",picked); return; }
       if(cmd==="make"||cmd==="make2"){ makeDone(code); show("in_close",picked); return; }
       if(cmd==="erase2"||cmd==="erase1"||(cmd==="erase"&&where==="in")){ delDone(code); return; }
       if(cmd==="go"||cmd==="go2"||cmd==="go1"){

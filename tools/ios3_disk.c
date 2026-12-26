@@ -26,6 +26,13 @@
  *                     4. mounts it again and checks every file, byte by byte, against the folder.
  *                    iOS 4's partitions and the folder are only read. Run again, it starts over.
  *
+ *   ios3_disk out    (0.1.12) iOS 3 from #5 to a folder, /private/var/ios3 (as iOS 2 and 1 are). Asks for yes, then:
+ *                     1. copies everything on #5 to /private/var/ios3.new (owner, mode, dates, links);
+ *                     2. checks every file, byte by byte;
+ *                     3. the copy's fstab names no disk (the old one is kept as fstab.orig, if there's none yet);
+ *                     4. only then the folder gets its name.
+ *                    #5 is only read and stays as it is, a spare. The partition table isn't touched.
+ *
  * What 0.1.6 found on the phone: var's disk (disk0s2s1, under Apple's EffacingMediaFilter) is all
  * of Data, from its first sector; the filesystem just leaves Data's last sector unused (all 0).
  * So cutting Data's end only needs the filesystem shrunk first. The backup partition table lists
@@ -59,7 +66,7 @@
 extern int fsctl(const char *, unsigned long, void *, unsigned int);
 #endif
 
-#define VERSION   "0.1.11"
+#define VERSION   "0.1.12"
 /* (0.1.11) one source, two tools: ios3_disk (iOS 3 on #5, 1 GB, cut from Data's end) and, built with -DIOS2,
  * ios2_disk (iOS 2 on #6, 2 GB, cut from Data's end again, right before #5: it needs iOS 3's #5 there already) */
 #ifdef IOS2
@@ -1647,7 +1654,8 @@ out:
 	return r;
 }
 
-static int is_fstab(const char *rel) { return !strcmp(rel, "/private/etc/fstab"); }
+static int plain_fstab; /* (0.1.12) out: the check comes before fstab is changed: a file like the others */
+static int is_fstab(const char *rel) { return !plain_fstab && !strcmp(rel, "/private/etc/fstab"); }
 
 /* iOS 3's fstab: root is #5 (rw), no separate var; the old one is kept as fstab.orig */
 static int write_fstab(void) {
@@ -2084,6 +2092,138 @@ fail:
 	return 1;
 }
 
+/* ---------- (0.1.12) out: from #5 to a folder ---------- */
+
+#define FOLDER_FSTAB "# " OSNAME " runs in a folder of iOS 4's storage: it has no disks of its own\n"
+#define OUT_SPARE_MB 300u /* left free on iOS 4's storage */
+#ifdef TEST
+static uint64_t out_used(void) { return 40ull << 20; }
+static uint64_t out_free(void) { return getenv("TEST_FULL") ? 60ull << 20 : 4096ull << 20; }
+#else
+static uint64_t out_used(void) {
+	struct statfs f;
+	return statfs(mnt, &f) == 0 ? ((uint64_t)f.f_blocks - (uint64_t)f.f_bfree) * (uint64_t)f.f_bsize : 0;
+}
+static uint64_t out_free(void) {
+	struct statfs f;
+	return statfs(VAR, &f) == 0 ? (uint64_t)f.f_bavail * (uint64_t)f.f_bsize : 0;
+}
+#endif
+
+/* the copy's list of disks: none (iOS 4's have the same names as an iOS 3 phone's own) */
+static int folder_fstab(const char *root) {
+	char p[1024], o[1024];
+	struct stat st, so;
+	int fd;
+	errno = 0;
+	if (at(p, sizeof p, root, "/private/etc/fstab") || at(o, sizeof o, root, "/private/etc/fstab.orig")) return cfail("path too long:", "fstab");
+	if (lstat(p, &st) || !S_ISREG(st.st_mode)) return cfail("no file", "/private/etc/fstab");
+	if (lstat(o, &so) ? rename(p, o) : unlink(p)) return cfail("can't change", "/private/etc/fstab");
+	if ((fd = open(p, O_WRONLY | O_CREAT | O_EXCL, 0644)) < 0) return cfail("can't make", "/private/etc/fstab");
+	if (write_all(fd, (const unsigned char *)FOLDER_FSTAB, strlen(FOLDER_FSTAB)) || fchown(fd, st.st_uid, st.st_gid) ||
+	    fchmod(fd, st.st_mode & 07777) || fsync(fd)) {
+		close(fd);
+		return cfail("can't write", "/private/etc/fstab");
+	}
+	return close(fd) ? cfail("can't write", "/private/etc/fstab") : 0;
+}
+
+static int out_cmd(void) {
+	static char nw[1024];
+	const char *vol = mnt, *fold = os_dir, *what = "", *tool = "";
+	struct stat st, sx;
+	uint64_t used, fr;
+	int mounted = 0, n = 0;
+	printf("" TOOL " %s out (" OSNAME " from #" SLOT_S " to a folder)\n", VERSION);
+	gather();
+	if (bad || state != ST_DONE || s2 != S2_DONE || !pT || strcmp(pT->name, VOLNAME) || (sT_mounted && !sT_ours)) {
+		printf("NOT STARTED: " OSNAME " isn't on #" SLOT_S "%s.\nNothing done.\n", sT_mounted && !sT_ours ? ", or something else uses it" : "");
+		return 1;
+	}
+	if ((size_t)snprintf(nw, sizeof nw, "%s.new", fold) >= sizeof nw) return 1;
+	if (!lstat(fold, &sx) || !lstat(nw, &sx)) {
+		printf("NOT STARTED: %s is there\nalready. Nothing done.\n", lstat(fold, &sx) ? nw : fold);
+		return 1;
+	}
+	close_all();
+	c_err[0] = 0;
+	STEP("1 (mounting #" SLOT_S ")");
+	tool = "mount_hfs";
+	if (!sT_mounted) {
+		if ((n = do_mount()) != 0) goto tool_fail;
+		mounted = 1;
+	}
+	if (!mount_is_5()) {
+		mounted = 0;
+		snprintf(c_err, sizeof c_err, "%s is not #" SLOT_S "", mnt);
+		goto fail;
+	}
+	used = out_used(), fr = out_free();
+	if (!used || fr < used + ((uint64_t)OUT_SPARE_MB << 20)) {
+		printf("NOT STARTED: not enough free space.\nIt needs %llu MB, there are %llu MB.\nNothing done.\n", mb(used) + OUT_SPARE_MB, mb(fr));
+		if (mounted) (void)do_unmount();
+		return 1;
+	}
+	printf("It copies " OSNAME " (%llu MB) from #" SLOT_S " to\n%s and checks every file.\n#" SLOT_S " stays as it is, a spare. iOS 4\nisn't changed.\n", mb(used), fold);
+	if (!ask_yes()) {
+		printf("Nothing done.\n");
+		if (mounted) (void)do_unmount();
+		return 1;
+	}
+	STEP("2 (copying)");
+	printf("2. copying...\n");
+	if (lstat(vol, &st) || mkdir(nw, 0700)) goto fail;
+	os_dir = vol, mnt = nw; /* (the copy and the check: from here to there) */
+	memset(&cc, 0, sizeof cc);
+	c_total = used, c_mark = 128u << 20;
+	hl_clear();
+	n = copy_dir("", st.st_dev, 0);
+	if (!n && (lchown(nw, st.st_uid, st.st_gid) || chmod(nw, st.st_mode & 07777))) n = cfail("can't set owner/mode of", "/");
+	if (!n) {
+		printf("   done: %llu files, %llu MB\n", U(cc.files), mb(cc.bytes));
+		sync();
+		STEP("4 (checking)");
+		printf("4. checking every file...\n");
+		memset(&cc, 0, sizeof cc);
+		c_mark = 128u << 20;
+		hl_clear();
+		plain_fstab = 1;
+#ifdef TEST
+		if (getenv("TEST_OUT_FLIP")) {
+			char p[1024];
+			FILE *f = at(p, sizeof p, nw, getenv("TEST_OUT_FLIP")) ? NULL : fopen(p, "r+b");
+			if (f) fputc('X', f), fclose(f);
+		}
+#endif
+		n = verify_dir("", st.st_dev, 0);
+	}
+	os_dir = fold, mnt = vol;
+	if (n) goto fail;
+	printf("   done: all %llu files the same\n", U(cc.files));
+	STEP("5 (its list of disks)");
+	if (folder_fstab(nw)) goto fail;
+	STEP("6 (unmounting #" SLOT_S ")");
+	if (mounted && do_unmount()) goto fail;
+	mounted = 0;
+	sync();
+	STEP("7 (the folder's name)");
+	if (rename(nw, fold)) goto fail;
+	sync();
+	hl_clear();
+	printf("COPIED: " OSNAME " is in %s.\n", fold);
+	return 0;
+tool_fail:
+	if (n > 0) snprintf(c_err, sizeof c_err, "%s: exit %d", tool, n);
+fail:
+	printf("FAILED at step %s", what);
+	if (c_err[0]) printf(":\n %s\n", c_err);
+	else printf(": %s\n", errno ? strerror(errno) : "unexpected");
+	if (mounted && do_unmount()) printf("(#" SLOT_S " is still mounted on %s)\n", mnt);
+	printf(OSNAME " on #" SLOT_S " is as it was.\n");
+	hl_clear();
+	return 1;
+}
+
 /* ---------- pages ---------- */
 
 static int show_page(int page) {
@@ -2112,14 +2252,14 @@ static int show_page(int page) {
 
 int main(int argc, char **argv) {
 	char head[160];
-	int fd, n, do_make = 0, do_install = 0, do_erase = 0, r;
+	int fd, n, do_make = 0, do_install = 0, do_erase = 0, do_out = 0, r;
 	setvbuf(stdout, NULL, _IONBF, 0);
 #ifdef TEST
 	{
 		static char s0[1024], s1[1024], dir[1024], m[1024], rec[1024];
 		if (argc == 2 && argv[1][0] == 'p' && atoi(argv[1] + 1) > 0) return show_page(atoi(argv[1] + 1));
-		if (argc != 4 && !(argc == 5 && (!strcmp(argv[4], "make") || !strcmp(argv[4], "install") || !strcmp(argv[4], "erase")))) {
-			printf("Usage: " TOOL " <disk image> <work dir> <var's start in Data, sectors> [make | install | erase]\n");
+		if (argc != 4 && !(argc == 5 && (!strcmp(argv[4], "make") || !strcmp(argv[4], "install") || !strcmp(argv[4], "erase") || !strcmp(argv[4], "out")))) {
+			printf("Usage: " TOOL " <disk image> <work dir> <var's start in Data, sectors> [make | install | erase | out]\n");
 			return 1;
 		}
 		test_img = argv[1];
@@ -2133,17 +2273,20 @@ int main(int argc, char **argv) {
 		do_make = argc == 5 && !strcmp(argv[4], "make");
 		do_install = argc == 5 && !strcmp(argv[4], "install");
 		do_erase = argc == 5 && !strcmp(argv[4], "erase");
+		do_out = argc == 5 && !strcmp(argv[4], "out");
 	}
 #else
 	if (argc == 2 && argv[1][0] == 'p' && atoi(argv[1] + 1) > 0) return show_page(atoi(argv[1] + 1));
 	if (argc == 2 && !strcmp(argv[1], "make")) do_make = 1;
 	else if (argc == 2 && !strcmp(argv[1], "install")) do_install = 1;
 	else if (argc == 2 && !strcmp(argv[1], "erase")) do_erase = 1;
+	else if (argc == 2 && !strcmp(argv[1], "out")) do_out = 1;
 	else if (argc > 1) {
 		printf("Usage: " TOOL " (a report; " TOOL " p2, p3 ... for the next pages)\n"
 		       "       " TOOL " make (step 1, asks first)\n"
 		       "       " TOOL " install (step 2, asks first)\n"
-		       "       " TOOL " erase (" OSNAME " off #" SLOT_S ", #" SLOT_S " kept; asks first)\n");
+		       "       " TOOL " erase (" OSNAME " off #" SLOT_S ", #" SLOT_S " kept; asks first)\n"
+		       "       " TOOL " out (" OSNAME " copied from #" SLOT_S " to a folder; asks first)\n");
 		return 1;
 	}
 	if (geteuid() != 0) {
@@ -2151,8 +2294,8 @@ int main(int argc, char **argv) {
 		return 1;
 	}
 #endif
-	if (do_make || do_install || do_erase) {
-		r = do_make ? make() : do_install ? install() : erase();
+	if (do_make || do_install || do_erase || do_out) {
+		r = do_make ? make() : do_install ? install() : do_out ? out_cmd() : erase();
 		close_all();
 		return r;
 	}
