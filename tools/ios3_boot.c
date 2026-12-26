@@ -315,7 +315,7 @@ extern launch_data_t launch_msg(const launch_data_t);
 extern int proc_kmsgbuf(void *buffer, uint32_t buffersize) __attribute__((weak_import));
 #endif
 
-#define VERSION   "0.1.141"
+#define VERSION   "0.1.142"
 #define PAGE      18                          /* report lines per screen */
 #define W         40                          /* screen width */
 #define SHIM_IN   "/usr/lib/thr0wback-pid1.dylib" /* in iOS 3 */
@@ -3673,6 +3673,8 @@ static void out_start(const char *when) {
 	}
 }
 
+static void ios1_step(const char *what, int start);
+static int ios1_stuck(const char *what);
 static int ios1_disks(char *err, size_t esz);
 static int ios1_fix(char *err, size_t esz);
 static int ios1_ready(int helper);
@@ -3735,8 +3737,10 @@ static int go(void) {
 		printf("   off: phone program %s, erase program %s\n", pr.off_cc ? "yes" : "(none found)", pr.off_ob ? "yes" : "(none found)");
 		if (model_file(err, sizeof err) < 0 || syslog_on(err, sizeof err)) goto not_started;
 	}
+	if (os1) ios1_step(NULL, 1), ios1_step("its disk programs put aside", 1);
 	if (os1 && ios1_disks(err, sizeof err)) goto not_started; /* (0.1.141) never iOS 4's disks */
 	if (helper_put(err, sizeof err) || dev_up(err, sizeof err)) goto not_started; /* the helper: this package's */
+	if (os1) ios1_step("its loader, chip and signatures", 1);
 	if (os1 && ios1_fix(err, sizeof err)) goto not_started;
 	if (os2) sb_hide(1); /* (0.1.96) the SpringBoard helper is checked on its own, after */
 	if (os2) { /* (0.1.101) iOS 2's own loader again (0.1.99's newer ones don't keep r9), its memory requests translated */
@@ -3753,7 +3757,12 @@ static int go(void) {
 		printf("Memory translator: %s\n", vmx_ok ? "on" : "can't start");
 		ld[0] = 0, nld = 1;
 	}
-	n = shim_test();
+	if (os1 && ios1_stuck("the helper's own test")) n = 0, snprintf(shim_out, sizeof shim_out, "not done: the phone restarted in it last time");
+	else {
+		if (os1) ios1_step("the helper's own test", 1);
+		n = shim_test();
+		if (os1) ios1_step("the helper's own test", 0);
+	}
 	if (os2) printf("Translator: %s\n", vmx_note()); /* (0.1.102) */
 	if (os2) sb_hide(0);
 	if (os1) { /* (0.1.141) iOS 1: what counts is whether its own launchd runs with the helper in it */
@@ -3832,6 +3841,7 @@ static int go(void) {
 #else
 	tprocs = getenv("TEST_PROCS") ? fopen(getenv("TEST_PROCS"), "r") : NULL;
 #endif
+	if (os1) ios1_step("iOS 4's programs stop", 1);
 	if ((i = stop_ios4()) == -1) { /* iOS 4 is still all there: just leave */
 		L("not started\n");
 		dev_down();
@@ -3856,6 +3866,7 @@ static int go(void) {
 		vmx_ok = !vmx_start();
 		L("iOS 2: memory translator %s\n", vmx_ok ? "on" : "CAN'T START");
 	}
+	if (os1) ios1_step("iOS 1's launchd started for real", 1);
 	if ((l3 = start_ios3()) < 0) {
 		L("iOS 3 launchd: can't start: %s\n", strerror(errno));
 		restart();
@@ -3863,9 +3874,11 @@ static int go(void) {
 	L("iOS 3 launchd: pid %d\n", (int)l3);
 	wd_launchd(l3);
 	if (os2) L("iOS 2 launchd translator: %s\n", vmx_note()); /* (0.1.102) */
+	if (os1) ios1_step("iOS 1 runs (its boot log says the rest)", 1);
 	watch(l3, base, nb < 0 ? 0 : nb);
 	return 0;
 not_started:
+	if (os1) ios1_step("not started (it says why above)", 0);
 	dev_down();
 	unmount5();
 	printf("NOT STARTED: %s\nNothing was changed.\n", err);
@@ -4737,6 +4750,20 @@ static int gather(char *head, size_t hsz) {
 		if (pr.missing[0]) S("!!", "iOS 3 file missing: %.30s", pr.missing);
 		if (pr.record && !pr.risky_left && pr.helper) S("ok", "prep done, helper works");
 		else S("--", "prep not done yet");
+	}
+	{ /* (0.1.142) */
+		static char gb[24001];
+		static wfile_t pf;
+		char *l, *e, *last = NULL, w[32];
+		if (read_file(ios1go, gb, sizeof gb) > 0) {
+			for (l = gb; l && *l; l = e ? e + 1 : NULL) {
+				e = strchr(l, '\n');
+				if (!strncmp(l, "> ", 2) || !strncmp(l, "< ", 2)) last = l;
+			}
+			S("--", "iOS 1: %.*s", (int)strcspn(gb, "\n"), gb);
+			if (last) S("--", "iOS 1's last step: %.*s", (int)strcspn(last, "\n"), last);
+		}
+		if (newest_files(panic_dirs, 0, "panic", &pf, 1) == 1) stamp(w, sizeof w, pf.t), S("--", "the newest kernel crash: %s", w);
 	}
 	{
 		struct stat st;
@@ -10294,7 +10321,50 @@ static int ios1_fix(char *err, size_t esz) {
 	if (in3(lb, sizeof lb, "/usr/lib/libSystem.B.dylib") || lib_fix(lb, &why) < 0) return snprintf(err, esz, "its libSystem: %s", why), -1;
 	sign_all(inst_folder, 0);
 	ios1_chip(0);
+	if (!in3(lb, sizeof lb, OUT3)) (void)unlink(lb); /* (these tests' own) */
 	return 0;
+}
+/* (0.1.142) 0.1.141's start restarted the phone at once and nothing said where: each step is on the disk before it's done
+ * (start 1), and after (0). NULL: a new start; the step the last one stopped in is remembered, and its test left out */
+static char ios1_was[80];
+static void ios1_disk(const char *b) {
+	int fd = open(ios1go, O_WRONLY | O_CREAT | O_APPEND, 0644);
+	if (fd < 0) return;
+	(void)write_all(fd, b, strlen(b));
+	(void)fsync(fd);
+#ifdef F_FULLFSYNC
+	(void)fcntl(fd, F_FULLFSYNC, 0); /* (all the way to the flash) */
+#endif
+	close(fd);
+}
+static void ios1_step(const char *what, int start) {
+	char b[300], when[40];
+	stamp(when, sizeof when, time(NULL));
+	if (!what) {
+		static char old[24001];
+		char *l, *e, *last = NULL;
+		int fd;
+		ios1_was[0] = 0;
+		if (read_file(ios1go, old, sizeof old) > 0) {
+			for (l = old; l && *l; l = e ? e + 1 : NULL) {
+				e = strchr(l, '\n');
+				if (!strncmp(l, "> ", 2)) last = l + 2;
+				else if (!strncmp(l, "< ", 2)) last = NULL;
+			}
+			if (last) snprintf(ios1_was, sizeof ios1_was, "%.*s", (int)strcspn(last, "\n"), last);
+		}
+		if ((fd = open(ios1go, O_WRONLY | O_CREAT | O_TRUNC, 0644)) >= 0) close(fd);
+		snprintf(b, sizeof b, "iOS 1's start, %s, %s%s%s\n", VERSION, when, ios1_was[0] ? "; the last start stopped in: " : "", ios1_was);
+		ios1_disk(b);
+		return;
+	}
+	snprintf(b, sizeof b, "%s %s\n", start ? ">" : "<", what);
+	ios1_disk(b);
+}
+static int ios1_stuck(const char *what) { return !strcmp(ios1_was, what); }
+static void ios1_t1(void) { /* what T1 has now, to the disk */
+	ios1_disk(t1f);
+	t1n = 0, t1f[0] = 0;
 }
 /* its launchd and its launchctl with the helper in them, before iOS 4 stops: 1 launchd runs. Into the file for the report */
 static int ios1_ready(int helper) {
@@ -10302,24 +10372,37 @@ static int ios1_ready(int helper) {
 	char *a1[] = {"/sbin/launchd", "-h", NULL}, *a2[] = {"/bin/launchctl", "help", NULL};
 	char *e1[] = {"DYLD_INSERT_LIBRARIES=" SHIM_IN, "DYLD_FORCE_FLAT_NAMESPACE=1", NULL};
 	char *e2[] = {"DYLD_INSERT_LIBRARIES=" SHIM_IN, "DYLD_FORCE_FLAT_NAMESPACE=1", "THR0WBACK_KID=1", NULL};
-	char res[80], lg[900], when[40], p[1100];
+	char res[80], lg[900], p[1100];
 	int st, ok, fd, k;
-	stamp(when, sizeof when, time(NULL));
-	T1("iOS 1's start, %s, %s\nthe helper's own test: %s (%s)\n", VERSION, when, helper ? "ok" : "no", shim_out);
+	T1("the helper's own test: %s (%s)\n", helper ? "ok" : "no", shim_out);
+	ios1_t1();
+	if (ios1_stuck("launchd with the helper")) {
+		T1("launchd with the helper: not done, the phone restarted in it last time: NOT STARTED\n");
+		ios1_t1();
+		return 0;
+	}
+	ios1_step("launchd with the helper", 1);
 	st = probe_exec(a1[0], a1, e1, out, sizeof out), ok = probe_ran(st, out);
+	ios1_step("launchd with the helper", 0);
 	probe_tail(out, lg, sizeof lg, 12, 800);
 	T1("launchd with the helper: %s: %s\n  (translator: %s)\n%s", probe_res(st, out, res, sizeof res), lg, vmx_note(), xcd);
 	printf("launchd with the helper: %s\n", res);
-	st = probe_exec(a2[0], a2, e2, out, sizeof out), k = probe_ran(st, out);
-	probe_tail(out, lg, sizeof lg, 6, 500);
-	T1("launchctl with the helper: %s: %s\n%s", probe_res(st, out, res, sizeof res), lg, xcd);
-	printf("launchctl with the helper: %s\n", res);
+	ios1_t1();
+	if ((k = !ios1_stuck("launchctl with the helper"))) {
+		ios1_step("launchctl with the helper", 1);
+		st = probe_exec(a2[0], a2, e2, out, sizeof out), k = probe_ran(st, out);
+		ios1_step("launchctl with the helper", 0);
+		probe_tail(out, lg, sizeof lg, 6, 500);
+		T1("launchctl with the helper: %s: %s\n%s", probe_res(st, out, res, sizeof res), lg, xcd);
+		printf("launchctl with the helper: %s\n", res);
+	}
 	if (!in3(p, sizeof p, "/Thr0wback/kid.txt")) {
 		(void)unlink(p);
 		if (k && (fd = open(p, O_WRONLY | O_CREAT | O_TRUNC, 0644)) >= 0) close(fd);
 	}
+	if (!in3(p, sizeof p, OUT3) && read_tail(p, out, 3000) > 0) T1("what they wrote:\n%s\n", out); /* (0.1.142) */
 	T1("%s\n", ok ? "now it starts:" : "NOT STARTED");
-	if ((fd = open(ios1go, O_WRONLY | O_CREAT | O_TRUNC, 0644)) >= 0) (void)write_all(fd, t1f, t1n), fsync(fd), close(fd);
+	ios1_t1();
 	return ok;
 }
 /* the tests: how far iOS 1 gets (0 nothing ran, 1 the test program, 2 its own program too) */

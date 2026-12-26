@@ -82,6 +82,11 @@ static void *real(const char *name) {
 int t0_sys(int n, const void *a, const void *b, const void *c, const void *d, const void *e);
 static pid_t r_getpid(void) { return (pid_t)t0_sys(20, 0, 0, 0, 0, 0); }
 static pid_t r_getppid(void) { return (pid_t)t0_sys(39, 0, 0, 0, 0, 0); }
+static int r_kill(pid_t p, int sig) {
+	int r = t0_sys(37, (void *)(long)p, (void *)(long)sig, (void *)1, 0, 0);
+	if (r < 0) errno = -r;
+	return r < 0 ? -1 : 0;
+}
 #else
 static pid_t r_getpid(void) { return (pid_t)syscall(SYS_getpid); }
 static pid_t r_getppid(void) { return (pid_t)syscall(SYS_getppid); }
@@ -464,7 +469,7 @@ static int t_posix_spawn(pid_t *pid, const char *path, const posix_spawn_file_ac
 			b[0] = (short)(b[0] | POSIX_SPAWN_START_SUSPENDED);
 			if ((e = k_spawn(&c, path, b, argv, envp))) return e;
 			if (pid) *pid = c;
-			if (vmx_ask_for(c)) (void)kill(c, SIGCONT);
+			if (vmx_ask_for(c)) (void)r_kill(c, SIGCONT);
 			return 0;
 		}
 	}
@@ -647,6 +652,27 @@ int posix_spawnp(pid_t *pid, const char *file, const posix_spawn_file_actions_t 
 }
 int execve(const char *path, char *const argv[], char *const envp[]) { return t_execve(path, argv, envp); }
 #ifdef IOS1
+/* (0.1.142) iOS 1's launchd thinks it's process 1, and process 1 restarts the phone when it can't go on, and signals every
+ * program there is when it stops. Here that would be iOS 4's phone and iOS 4's programs: never. The first time it stops right
+ * there, so ios3_boot sees who asked */
+int reboot(int how) {
+	static int asked;
+	note1("asked to restart the phone (not done)", NULL, how);
+	if (!asked) asked = 1, __builtin_trap();
+	_exit(99);
+}
+int kill(pid_t p, int sig) {
+	if (p == 0 || (p == 1 && !kid)) p = me; /* (itself) */
+	if (p == 1 || p == -1) {
+		note1(p == 1 ? "a signal to process 1 (not sent)" : "a signal to every program (not sent)", NULL, sig);
+		return 0;
+	}
+	return r_kill(p, sig);
+}
+int killpg(pid_t g, int sig) {
+	if (g <= 1) return kill(g == 1 ? 1 : 0, sig);
+	return r_kill(-g, sig);
+}
 /* (0.1.141) libSystem's own execv and execvp would go past execve() above */
 extern char ***_NSGetEnviron(void);
 int execv(const char *path, char *const argv[]) { return t_execve(path, argv, *_NSGetEnviron()); }
