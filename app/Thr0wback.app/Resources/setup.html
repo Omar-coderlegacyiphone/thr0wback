@@ -224,7 +224,7 @@ html,body{height:100%;margin:0;padding:0;background:#1c1d1f;overflow:hidden;-web
   <div id="x_rows">
    <div class="row first" id="r_map"><div class="rt">Screen map</div><div class="rs">how iOS 3's screen code starts</div><div class="chev">&rsaquo;</div></div>
    <div class="row" id="r_prep"><div class="rt">Get iOS 3 ready</div><div class="rs">needed once (or when asked)</div><div class="chev">&rsaquo;</div></div>
-   <div class="row" id="r_space"><div class="rt">iOS 3's space</div><div class="rs">how much of the iPhone iOS 3 has</div><div class="chev">&rsaquo;</div></div>
+   <div class="row" id="r_delay"><div class="rt">Start timer</div><div class="rs" id="r_delay_s">how long after the slide an iOS starts</div><div class="chev">&rsaquo;</div></div>
    <div class="row" id="r_del"><div class="rt">Delete iOS 3</div><div class="rs">erase it from this iPhone</div><div class="chev">&rsaquo;</div></div>
    <div class="row last" id="r_new"><div class="rt">New operating system</div><div class="rs">install or delete iOS 3, 2 and 1</div><div class="chev">&rsaquo;</div></div>
   </div>
@@ -526,7 +526,7 @@ html,body{height:100%;margin:0;padding:0;background:#1c1d1f;overflow:hidden;-web
     }
   }
   function setRows(){
-    var ids=["r_web","r_map","r_prep","r_space","r_del","r_new","r_info","r_disk","r_log"], i;
+    var ids=["r_web","r_map","r_prep","r_delay","r_del","r_new","r_info","r_disk","r_log"], i;
     for(i=0;i<ids.length;i++)cls($(ids[i]),"off",!!busy);
     cls($("x_done"),"off",busy==="prep"||busy==="erase");
     show("x_stop",busy==="web"||busy==="map");
@@ -620,6 +620,7 @@ html,body{height:100%;margin:0;padding:0;background:#1c1d1f;overflow:hidden;-web
     if(code!==0||!ins)return; /* (an old ios3_boot: the slide as before) */
     if(!osv)have3=ins==="yes";
     if(!osv)place3=stVal("place");
+    dlSet(stVal("delay"));
     say("in_title",(ins==="yes"&&picked?"":"Install ")+OS[osv].name);
     if(ins==="yes"&&osv==="1"){ /* 2.61: in: test it again, or delete it */
       lines=[]; say("in_log",""); inBar(null); say("in_step","");
@@ -757,7 +758,7 @@ html,body{height:100%;margin:0;padding:0;background:#1c1d1f;overflow:hidden;-web
   function pick(title,items,cb){
     var h="", i;
     for(i=0;i<items.length;i++)h+='<div class="row'+(i?"":" first")+(i===items.length-1?" last":"")+(items[i].off?" off":"")+'" id="pk_'+i+'"><div class="rt">'+items[i].t+'</div><div class="rs">'+items[i].s+'</div><div class="'+(items[i].chk?"chk":"chev")+'">'+(items[i].chk?"&#10003;":items[i].plain?"":"&rsaquo;")+'</div></div>';
-    $("pk_rows").innerHTML=h; pkCb=cb; $("pk").style.height=(98+49*items.length)+"px"; $("pk").style.top=(items.length>2?88:112)+"px"; $("pk_no").style.top=(56+49*items.length)+"px"; /* 2.61: three fit too */ say("pk_title",title);
+    $("pk_rows").innerHTML=h; pkCb=cb; $("pk").style.height=(98+49*items.length)+"px"; $("pk").style.top=(items.length>3?64:items.length>2?88:112)+"px"; $("pk_no").style.top=(56+49*items.length)+"px"; /* 2.61: three fit too */ say("pk_title",title);
     for(i=0;i<items.length;i++)(function(k){ tap($("pk_"+k),function(){ var f=pkCb; pkCb=null; fadeOut("pk"); dim(false); if(f)f(k); }); })(i);
     dim(true); popIn("pk");
   }
@@ -911,7 +912,16 @@ html,body{height:100%;margin:0;padding:0;background:#1c1d1f;overflow:hidden;-web
     else if(!sp.made)still("x_status","iOS 3 has no space on this iPhone yet.");
     else{ still("x_status","iOS 3's space: "+sp.made+" GB of your "+sp.gb+" GB iPhone."); wheelShow(sp,false); }
   }
-  tap($("r_space"),function(){ if(start("space","x"))working("x_status","Looking at the disk"); });
+  // ---- 2.78: Start timer: the wait after the slide (ios3_boot delay0, 3, 5, 10; status says which) ----
+  var DL=[0,3,5,10], delay=5;
+  function dlName(n){ return n?n+" seconds":"Instantly"; }
+  function dlSet(n){ if(n===null||!/^\d+$/.test(n))return; delay=+n; say("r_delay_s","after the slide: "+dlName(delay).toLowerCase()); }
+  tap($("r_delay"),function(){
+    var it=[], i;
+    if(busy)return;
+    for(i=0;i<DL.length;i++)it.push({t:dlName(DL[i]),s:DL[i]?"waits, then starts":"no waiting after the slide",chk:DL[i]===delay,plain:true});
+    pick("Start timer",it,function(k){ if(start("delay"+DL[k],"x"))working("x_status","Saving"); });
+  });
 
   // from the app: each line ios3_boot prints, then how it ended
   window.t0={
@@ -965,6 +975,7 @@ html,body{height:100%;margin:0;padding:0;background:#1c1d1f;overflow:hidden;-web
       setRows();
       noUrl();
       render();
+      if(/^delay/.test(cmd)&&code===0){ dlSet(stVal("delay")); lines=[]; render(); still("x_status",delay?"Saved: an iOS starts "+delay+" seconds after the slide.":"Saved: an iOS starts right after the slide."); return; }
       if(cmd==="prep")still("x_status",code===0?"Done: iOS 3 is ready.":"Not done (see below). Take a photo of it.");
       else if(cmd==="erase"){ recheck=code===0; still("x_status",code===0?"Deleted. Tap Done to install iOS 3 again.":why?friendly(why):"Not done (see below). Take a photo of it."); }
       else if(url)still("x_status",code===0?"Stopped. Tap Send report again any time.":"Stopped.");

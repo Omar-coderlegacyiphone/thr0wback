@@ -83,7 +83,7 @@ static void t0_line(void *ctx, const char *s) {
 
 - (BOOL)webView:(UIWebView *)webView shouldStartLoadWithRequest:(NSURLRequest *)request navigationType:(UIWebViewNavigationType)type {
     static const char *const cmds[] = {"go",        "web",       "map",      "prep",    "space", "tool-info",
-                                       "tool-disk", "tool-log",  "install",  "erase",   "status", "make", "move", "install2", "erase2", "status2", "make2", "go2", "prep2",
+                                       "tool-disk", "tool-log",  "install",  "erase",   "status", "make", "move", "delay0", "delay3", "delay5", "delay10", "install2", "erase2", "status2", "make2", "go2", "prep2",
                                        "install1", "erase1", "status1", "go1", NULL}; /* 2.61: iOS 1.0, a test; 2.67: go1 */
     NSURL *u = [request URL];
     NSString *scheme = [[u scheme] lowercaseString];

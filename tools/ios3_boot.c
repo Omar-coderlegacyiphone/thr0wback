@@ -315,7 +315,7 @@ extern launch_data_t launch_msg(const launch_data_t);
 extern int proc_kmsgbuf(void *buffer, uint32_t buffersize) __attribute__((weak_import));
 #endif
 
-#define VERSION   "0.1.149"
+#define VERSION   "0.1.150"
 #define PAGE      18                          /* report lines per screen */
 #define W         40                          /* screen width */
 #define SHIM_IN   "/usr/lib/thr0wback-pid1.dylib" /* in iOS 3 */
@@ -344,6 +344,16 @@ static const char *s2_dev = "/dev/rdisk0s5"; /* (0.1.91: step2_ok's volume: #6 f
 static int os2;
 static int os1; /* (0.1.135) iOS 1.0, in a folder too (os2 is set with it): installed, tested, started (go1, 0.1.141) */
 static int os3f; /* (0.1.148) iOS 3 in a folder too (/private/var/ios3), not on #5: new installs, and one moved there (move) */
+static const char *delay_file = "/private/var/root/thr0wback-delay.txt"; /* (0.1.150) seconds from the slide's checks to the start */
+static int delay_get(void) { /* 0 to 10; 5 if it was never set */
+	char b[16] = "";
+	int fd = open(delay_file, O_RDONLY), n = 0, i;
+	if (fd < 0) return 5;
+	if (read(fd, b, sizeof b - 1) < 0) b[0] = 0;
+	close(fd);
+	for (i = 0; b[i] >= '0' && b[i] <= '9' && i < 3; i++) n = n * 10 + b[i] - '0';
+	return i && n <= 10 ? n : 5;
+}
 static const char *dyld_now; /* (0.1.99) the loader in iOS 2's folder */
 static int vmx_ok; /* (0.1.101) the memory translator runs */
 static int bind_now; /* (0.1.98) iOS 2: DYLD_BIND_AT_LAUNCH=1 (everything bound before main, as iOS 2's own prebound programs) */
@@ -3989,10 +3999,13 @@ static int go(void) {
 	swap_rec(); /* (0.1.33: while iOS 4 runs) */
 	if (out_warn[0]) printf("Helper test: ok, but iOS 3's\nprograms' output may not be saved:\n%s\n", out_warn);
 	else printf("Helper test: ok.\n");
-	printf("Starting in 5 s. See you in %s!\n", os_name);
+	i = delay_get(); /* (0.1.150) */
+	if (i) printf("Starting in %d s. See you in %s!\n", i, os_name);
+	else printf("Starting now. See you in %s!\n", os_name);
 	fflush(stdout);
 #ifndef TEST
-	sleep(5);
+	if (i) sleep((unsigned)i);
+	else usleep(300000); /* (the app shows the line) */
 	{
 		pid_t c = fork(), s;
 		int nul;
@@ -9690,7 +9703,13 @@ static void unmount_ours(void) { /* #5, if ios3_boot (prep, go's checks) left it
 static int os_ok(void) {
 	struct stat st;
 	if (!os2 && !os3f) return step2_ok();
-	if (!stat(step2_file, &st) && folder_whole()) return 1;
+	{ /* (0.1.150: its record was written after every file was counted: not again at each start) */
+		char a[1100], b[1100];
+		if (snprintf(a, sizeof a, "%s/sbin/launchd", inst_folder) < (int)sizeof a &&
+		    snprintf(b, sizeof b, "%s/System/Library/CoreServices/SpringBoard.app/SpringBoard", inst_folder) < (int)sizeof b &&
+		    !stat(step2_file, &st) && !stat(a, &st) && !stat(b, &st))
+			return 1;
+	}
 	snprintf(s2_why, sizeof s2_why, "%s isn't installed", os_name);
 	return 0;
 }
@@ -9816,6 +9835,16 @@ static void os1_setup(void) { /* (0.1.135) iOS 2's way (a folder), its own place
 	os_min_files = 1000; /* (the smallest one: English only) */
 }
 
+/* (0.1.150) delay0 (now), delay3, delay5, delay10 */
+static int delay_cmd(const char *n) {
+	int fd = open(delay_file, O_WRONLY | O_CREAT | O_TRUNC, 0644), ok;
+	if (fd < 0) return printf("FAILED: can't save it: %s\n", strerror(errno)), 1;
+	ok = !write_all(fd, n, strlen(n)) && !fsync(fd);
+	if (close(fd) || !ok) return printf("FAILED: can't save it.\n"), 1;
+	printf("delay: %d\n", delay_get());
+	return 0;
+}
+
 static int status_cmd(void) {
 	s2_ok = os_ok();
 	printf("installed: %s\n", s2_ok && !inst_has(".started") ? "yes" : "no"); /* (an install stopped half way: no) */
@@ -9824,6 +9853,7 @@ static int status_cmd(void) {
 	printf("work: %s\n", inst_has(".started") ? "yes" : "no");
 	printf("free: %llu MB\n", var_free_mb());
 	printf("running: %s\n", inst_lock_get(0) ? "no" : "yes");
+	printf("delay: %d\n", delay_get()); /* (0.1.150) */
 	if (!disk5_there()) { /* (0.1.80) no #5 yet: can it be made (ios3_disk's own read-only checks)? */
 		const char *argv[] = {t_disk, NULL};
 		static char out[16384];
@@ -11090,6 +11120,10 @@ int main(int argc, char **argv) {
 		snprintf(nu, sizeof nu, "%s/noupdate", argv[1]), no_update = nu;
 		snprintf(cd, sizeof cd, "%s/cydia-debs", argv[1]), cydia_debs = cd;
 		{
+			static char df[1024];
+			snprintf(df, sizeof df, "%s/delay.txt", argv[1]), delay_file = df;
+		}
+		{
 			static char lo[1024];
 			snprintf(lo, sizeof lo, "%s/last-os.txt", argv[1]), last_os = lo;
 			static char it[1024];
@@ -11128,6 +11162,7 @@ int main(int argc, char **argv) {
 	if (cmd[0] == 'p' && atoi(cmd + 1) > 0) return show_page(atoi(cmd + 1));
 	if (cmd[0] && strcmp(cmd, "prep") && strcmp(cmd, "go") && strcmp(cmd, "web") && strcmp(cmd, "map") && strcmp(cmd, "update") &&
 	    strcmp(cmd, "space") && strcmp(cmd, "status") && strcmp(cmd, "install") && strcmp(cmd, "erase") && strcmp(cmd, "make") && strcmp(cmd, "move") &&
+	    strcmp(cmd, "delay0") && strcmp(cmd, "delay3") && strcmp(cmd, "delay5") && strcmp(cmd, "delay10") &&
 	    strcmp(cmd, "status2") && strcmp(cmd, "install2") && strcmp(cmd, "erase2") && strcmp(cmd, "make2") && strcmp(cmd, "go2") &&
 	    strcmp(cmd, "prep2") && strcmp(cmd, "go1") && strcmp(cmd, "status1") && strcmp(cmd, "install1") && strcmp(cmd, "erase1")) {
 		printf("Usage: ios3_boot (a report; ios3_boot p2, p3 ... for the next pages)\n"
@@ -11139,6 +11174,7 @@ int main(int argc, char **argv) {
 		       "       ios3_boot space (how big the disk and iOS 3's part are)\n"
 		       "       ios3_boot install (downloads iOS 3 and puts it in a folder, asks first)\n"
 		       "       ios3_boot erase (deletes iOS 3, asks first)\n"
+		       "       ios3_boot delay0, delay3, delay5, delay10 (seconds before an iOS starts)\n"
 		       "       ios3_boot move (iOS 3 from #5 to a folder, asks first)\n"
 		       "       ios3_boot make (makes iOS 3's space, #5: ios3_disk make, asks first)\n"
 		       "       ios3_boot status (one line each: installed, room, work, free)\n"
@@ -11173,6 +11209,7 @@ int main(int argc, char **argv) {
 		else if (b[0] == '1') os1_setup();
 	}
 	if (!os2) os3_setup(); /* (0.1.148) */
+	if (!strncmp(cmd, "delay", 5)) return delay_cmd(cmd + 5); /* (0.1.150) */
 	if (!strcmp(cmd, "space")) return space(); /* (quick and read-only: no update first) */
 	if (!strcmp(cmd, "status")) return status_cmd(); /* (0.1.78, the same) */
 	self_update(argv);
