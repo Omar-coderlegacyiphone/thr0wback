@@ -315,7 +315,7 @@ extern launch_data_t launch_msg(const launch_data_t);
 extern int proc_kmsgbuf(void *buffer, uint32_t buffersize) __attribute__((weak_import));
 #endif
 
-#define VERSION   "0.1.150"
+#define VERSION   "0.1.151"
 #define PAGE      18                          /* report lines per screen */
 #define W         40                          /* screen width */
 #define SHIM_IN   "/usr/lib/thr0wback-pid1.dylib" /* in iOS 3 */
@@ -10150,6 +10150,566 @@ static void sign_all(const char *dir, int depth) {
 	closedir(d);
 }
 
+/* ---------- (0.1.151) Import IPA: an app from a file on iOS 4 into iOS 3's and iOS 2's folder ----------
+ * ios3_boot ipas          lists the .ipa files in the places apps and iFile put them (each with a number)
+ * ios3_boot ipa-<n>-<t>   puts file n in iOS 3 (t 3), iOS 2 (2) or both (b), or takes it out again (r)
+ * It goes in /Applications, as Cydia's apps do. It never replaces an app that isn't an imported one (they have a mark).
+ * An app that is locked (bought: encrypted for one account), or made for a newer iOS or another chip, is refused. */
+#define IPA_MAX 40
+#define IPA_MARK "Thr0wback-import.txt"
+static const char *ipa_list = "/private/var/root/thr0wback-ipas.txt";
+static struct { char path[700]; time_t t; } ipaf[IPA_MAX];
+static int nipaf;
+
+typedef struct {
+	int fd, n;
+	unsigned long long size;
+	unsigned char *cd;
+	size_t cl;
+	int (*init)(z_stream *, int, const char *, int), (*inf)(z_stream *, int), (*end)(z_stream *);
+	unsigned long (*crc)(unsigned long, const unsigned char *, unsigned);
+} zf_t;
+typedef struct { char name[700]; int method, flags, link; unsigned long long csize, usize, off; unsigned long crc; } ze_t;
+static void zf_close(zf_t *z) {
+	if (z->fd >= 0) close(z->fd);
+	free(z->cd), z->cd = NULL, z->fd = -1;
+}
+static int zf_open(zf_t *z, const char *path) {
+	unsigned char *tail = NULL, *p;
+	size_t tl;
+	struct stat st;
+	void *l = dlopen("/usr/lib/libz.1.dylib", RTLD_LAZY);
+	memset(z, 0, sizeof *z);
+	if (!l) l = dlopen("/usr/lib/libz.dylib", RTLD_LAZY);
+	if (!l) l = dlopen("libz.so.1", RTLD_LAZY);
+	if ((z->fd = open(path, O_RDONLY | O_NONBLOCK)) < 0 || !l) return zf_close(z), -1;
+	z->init = (int (*)(z_stream *, int, const char *, int))dlsym(l, "inflateInit2_"), z->inf = (int (*)(z_stream *, int))dlsym(l, "inflate");
+	z->end = (int (*)(z_stream *))dlsym(l, "inflateEnd"), z->crc = (unsigned long (*)(unsigned long, const unsigned char *, unsigned))dlsym(l, "crc32");
+	if (!z->init || !z->inf || !z->end || !z->crc || fstat(z->fd, &st) || !S_ISREG(st.st_mode) || st.st_size < 22 || !(tail = malloc(66000))) goto bad;
+	z->size = (unsigned long long)st.st_size;
+	tl = z->size < 66000 ? (size_t)z->size : 66000;
+	if (pread(z->fd, tail, tl, (off_t)(z->size - tl)) != (ssize_t)tl) goto bad;
+	for (p = tail + tl - 22; p >= tail && le32(p) != 0x06054b50u; p--)
+		;
+	if (p < tail) goto bad;
+	{
+		unsigned long long cd = le32(p + 16), cl = le32(p + 12);
+		z->n = (int)le16(p + 10);
+		if (cl > (16u << 20) || cd + cl > z->size || z->n > 30000 || !(z->cd = malloc((size_t)cl + 1))) goto bad;
+		if (pread(z->fd, z->cd, (size_t)cl, (off_t)cd) != (ssize_t)cl) goto bad;
+		z->cl = (size_t)cl;
+	}
+	free(tail);
+	return 0;
+bad:
+	free(tail);
+	zf_close(z);
+	return -1;
+}
+/* the next entry (at: 0 first): 1 one, 0 no more, -1 damaged */
+static int zf_next(const zf_t *z, size_t *at, ze_t *e) {
+	const unsigned char *c = z->cd + *at;
+	size_t nl;
+	if (*at + 46 > z->cl) return *at == z->cl ? 0 : -1;
+	if (le32(c) != 0x02014b50u) return -1;
+	nl = le16(c + 28);
+	if (*at + 46 + nl > z->cl || nl >= sizeof e->name || memchr(c + 46, 0, nl)) return -1;
+	memcpy(e->name, c + 46, nl), e->name[nl] = 0;
+	e->flags = (int)le16(c + 8), e->method = (int)le16(c + 10), e->crc = le32(c + 16), e->csize = le32(c + 20), e->usize = le32(c + 24), e->off = le32(c + 42);
+	e->link = c[5] == 3 && ((le32(c + 38) >> 16) & 0170000) == 0120000;
+	*at += 46 + nl + le16(c + 30) + le16(c + 32);
+	return 1;
+}
+/* an entry's bytes, to a file (fd) or to memory (m, usize bytes). 0 good */
+static int zf_get(const zf_t *z, const ze_t *e, int fd, unsigned char *m) {
+	static unsigned char in[65536], ob[65536];
+	unsigned char lh[30];
+	unsigned long long off, left, got = 0;
+	unsigned long crc = 0;
+	z_stream s;
+	int zr = Z_OK, r = -1;
+	if ((e->flags & 1) || (e->method != 0 && e->method != 8) || pread(z->fd, lh, 30, (off_t)e->off) != 30 || le32(lh) != 0x04034b50u) return -1;
+	off = e->off + 30ull + le16(lh + 26) + le16(lh + 28);
+	if (off + e->csize > z->size) return -1;
+	memset(&s, 0, sizeof s);
+	if (e->method == 8 && z->init(&s, -15, ZLIB_VERSION, (int)sizeof s) != Z_OK) return -1;
+	for (left = e->csize; left > 0 || (e->method == 8 && zr != Z_STREAM_END);) {
+		size_t k = left < sizeof in ? (size_t)left : sizeof in;
+		if (e->method == 8 && zr == Z_STREAM_END) goto out;
+		if (!k && e->method == 8 && s.avail_out) goto out; /* (it ends too early) */
+		if (k && pread(z->fd, in, k, (off_t)off) != (ssize_t)k) goto out;
+		off += k, left -= k;
+		s.next_in = in, s.avail_in = (unsigned)k;
+		do {
+			const unsigned char *o = in;
+			size_t g = k;
+			if (e->method == 8) {
+				s.next_out = ob, s.avail_out = sizeof ob;
+				zr = z->inf(&s, Z_NO_FLUSH);
+				if (zr != Z_OK && zr != Z_STREAM_END && zr != Z_BUF_ERROR) goto out;
+				o = ob, g = sizeof ob - s.avail_out;
+			}
+			if (got + g > e->usize) goto out;
+			crc = z->crc(crc, o, (unsigned)g);
+			if (m) memcpy(m + got, o, g);
+			else if (g && write_all(fd, o, g)) goto out;
+			got += g;
+		} while (e->method == 8 && zr == Z_OK && !s.avail_out);
+	}
+	if (got == e->usize && crc == e->crc) r = 0;
+out:
+	if (e->method == 8) z->end(&s);
+	return r;
+}
+
+/* ----- Info.plist, the two kinds: XML and binary ----- */
+typedef struct { const unsigned char *b; size_t n, tab; int os, rs; unsigned long long num, top; } bp_t;
+static unsigned long long bp_int(const unsigned char *p, int n) {
+	unsigned long long v = 0;
+	while (n-- > 0) v = v << 8 | *p++;
+	return v;
+}
+static int bp_open(bp_t *p, const unsigned char *b, size_t n) {
+	unsigned long long t;
+	if (n < 40 || memcmp(b, "bplist0", 7)) return -1;
+	p->b = b, p->n = n - 32, p->os = b[n - 26], p->rs = b[n - 25];
+	p->num = bp_int(b + n - 24, 8), p->top = bp_int(b + n - 16, 8), t = bp_int(b + n - 8, 8);
+	if (p->os < 1 || p->os > 8 || p->rs < 1 || p->rs > 8 || p->num > n || t > p->n || p->num * (unsigned)p->os > p->n - t) return -1;
+	p->tab = (size_t)t;
+	return 0;
+}
+/* object i: its kind (the high half of its first byte), its count and where its bytes start. -1 bad */
+static int bp_obj(const bp_t *p, unsigned long long i, unsigned long long *cnt, size_t *at) {
+	unsigned long long o;
+	int k, c;
+	if (i >= p->num) return -1;
+	o = bp_int(p->b + p->tab + (size_t)i * (size_t)p->os, p->os);
+	if (o >= p->tab) return -1;
+	k = p->b[o] >> 4, c = p->b[o] & 15, o++;
+	if (k != 1 && c == 15 && k >= 4) {
+		int l;
+		if (o >= p->tab || p->b[o] >> 4 != 1) return -1;
+		l = 1 << (p->b[o] & 15), o++;
+		if (l > 8 || o + (unsigned)l > p->tab) return -1;
+		*cnt = bp_int(p->b + o, l), o += (unsigned)l;
+	} else *cnt = (unsigned long long)c;
+	if (*cnt > p->n) return -1;
+	{
+		unsigned long long len = k == 1 ? 1ull << (c < 4 ? c : 4) : k == 5 || k == 4 ? *cnt : k == 6 ? *cnt * 2 : k == 10 ? *cnt * (unsigned)p->rs : k == 13 ? *cnt * 2 * (unsigned)p->rs : 0;
+		if (o + len > p->tab) return -1;
+	}
+	*at = (size_t)o;
+	return k;
+}
+static int bp_str(const bp_t *p, unsigned long long i, char *out, size_t sz) {
+	unsigned long long c, j;
+	size_t at, l = 0;
+	int k = bp_obj(p, i, &c, &at);
+	if (k != 5 && k != 6) return -1;
+	for (j = 0; j < c && l + 4 < sz; j++) {
+		unsigned u = k == 5 ? p->b[at + j] : (unsigned)p->b[at + 2 * j] << 8 | p->b[at + 2 * j + 1];
+		if (u < 0x80) out[l++] = (char)u;
+		else if (u < 0x800) out[l++] = (char)(0xc0 | u >> 6), out[l++] = (char)(0x80 | (u & 63));
+		else if (u >= 0xd800 && u < 0xe000) out[l++] = '?';
+		else out[l++] = (char)(0xe0 | u >> 12), out[l++] = (char)(0x80 | ((u >> 6) & 63)), out[l++] = (char)(0x80 | (u & 63));
+	}
+	out[l] = 0;
+	return 0;
+}
+/* the string at key, or an array's (or one) number(s) as a list "1 2". 0 there */
+static int pl_get(const unsigned char *b, size_t n, const char *key, char *out, size_t sz) {
+	bp_t p;
+	out[0] = 0;
+	if (!bp_open(&p, b, n)) {
+		unsigned long long c, i;
+		size_t at;
+		char k[128];
+		if (bp_obj(&p, p.top, &c, &at) != 13) return -1;
+		for (i = 0; i < c; i++) {
+			unsigned long long v, vc, j;
+			size_t va, l = 0;
+			int kd;
+			if (bp_str(&p, bp_int(b + at + i * (unsigned)p.rs, p.rs), k, sizeof k) || strcmp(k, key)) continue;
+			v = bp_int(b + at + (c + i) * (unsigned)p.rs, p.rs);
+			if (!bp_str(&p, v, out, sz)) return 0;
+			kd = bp_obj(&p, v, &vc, &va);
+			if (kd == 1) return snprintf(out, sz, "%llu", bp_int(b + va, 1 << (vc < 3 ? vc : 3))), 0;
+			if (kd != 10) return -1;
+			for (j = 0; j < vc && l + 24 < sz; j++) {
+				unsigned long long e = bp_int(b + va + j * (unsigned)p.rs, p.rs), ec;
+				size_t ea;
+				char s[24];
+				if (bp_str(&p, e, s, sizeof s)) {
+					if (bp_obj(&p, e, &ec, &ea) != 1) continue;
+					snprintf(s, sizeof s, "%llu", bp_int(b + ea, 1 << (ec < 3 ? ec : 3)));
+				}
+				l += (size_t)snprintf(out + l, sz - l, "%s%s", l ? " " : "", s);
+			}
+			return 0;
+		}
+		return -1;
+	}
+	{ /* XML (b ends with a 0) */
+		char k[160];
+		const char *s, *e;
+		size_t l = 0;
+		snprintf(k, sizeof k, "<key>%s</key>", key);
+		if (!(s = strstr((const char *)b, k))) return -1;
+		s += strlen(k), s += strspn(s, " \t\r\n");
+		if (!strncmp(s, "<array>", 7)) {
+			e = strstr(s, "</array>");
+			for (s += 7; e && s < e && l + 24 < sz;) {
+				const char *v = strchr(s, '>');
+				if (!v || v >= e) break;
+				if (v[1] >= '0' && v[1] <= '9') l += (size_t)snprintf(out + l, sz - l, "%s%d", l ? " " : "", atoi(v + 1));
+				s = v + 1;
+			}
+			return 0;
+		}
+		if (strncmp(s, "<string>", 8) && strncmp(s, "<integer>", 9)) return -1;
+		s = strchr(s, '>') + 1;
+		if (!(e = strchr(s, '<'))) return -1;
+		while (s < e && l + 2 < sz) {
+			if (!strncmp(s, "&amp;", 5)) out[l++] = '&', s += 5;
+			else if (!strncmp(s, "&lt;", 4)) out[l++] = '<', s += 4;
+			else if (!strncmp(s, "&gt;", 4)) out[l++] = '>', s += 4;
+			else out[l++] = *s++;
+		}
+		out[l] = 0;
+		return 0;
+	}
+}
+
+typedef struct {
+	zf_t z;
+	char dir[260], name[128], id[160], exe[200], min[24], fam[64]; /* dir: "X.app" */
+	unsigned long long total;
+} ipa_t;
+static void clean_line(char *s) {
+	for (; *s; s++)
+		if ((unsigned char)*s < ' ' || *s == 127 || *s == '|') *s = ' ';
+}
+static int plain_name(const char *s) { /* one name, not a way out of its folder */
+	return s[0] && strcmp(s, ".") && strcmp(s, "..") && !strchr(s, '/');
+}
+/* opens an IPA and reads what it is. why: what's wrong */
+static int ipa_open(ipa_t *a, const char *path, const char **why) {
+	ze_t e;
+	size_t at = 0;
+	int r;
+	unsigned char *b;
+	memset(a, 0, sizeof *a);
+	*why = "it's damaged, or not an IPA";
+	if (zf_open(&a->z, path)) return -1;
+	while ((r = zf_next(&a->z, &at, &e)) > 0) {
+		const char *s;
+		size_t l;
+		a->total += e.usize;
+		if (strncmp(e.name, "Payload/", 8) || !(s = strchr(e.name + 8, '/')) || strcmp(s, "/Info.plist")) continue;
+		l = (size_t)(s - e.name - 8);
+		if (l < 5 || l >= sizeof a->dir || strncmp(s - 4, ".app", 4) || a->dir[0]) continue;
+		memcpy(a->dir, e.name + 8, l), a->dir[l] = 0;
+		if (e.usize > (4u << 20) || !(b = calloc(1, (size_t)e.usize + 1))) goto bad;
+		if (zf_get(&a->z, &e, -1, b)) {
+			free(b);
+			goto bad;
+		}
+		(void)pl_get(b, (size_t)e.usize, "CFBundleIdentifier", a->id, sizeof a->id);
+		(void)pl_get(b, (size_t)e.usize, "CFBundleExecutable", a->exe, sizeof a->exe);
+		(void)pl_get(b, (size_t)e.usize, "MinimumOSVersion", a->min, sizeof a->min);
+		(void)pl_get(b, (size_t)e.usize, "UIDeviceFamily", a->fam, sizeof a->fam);
+		if (pl_get(b, (size_t)e.usize, "CFBundleDisplayName", a->name, sizeof a->name) || !a->name[0] || strchr(a->name, '$')) (void)pl_get(b, (size_t)e.usize, "CFBundleName", a->name, sizeof a->name);
+		free(b);
+		if (!a->name[0]) snprintf(a->name, sizeof a->name, "%.*s", (int)(l - 4 > 120 ? 120 : l - 4), a->dir);
+	}
+	if (r < 0) goto bad;
+	*why = "there's no app in it";
+	if (!a->dir[0] || !plain_name(a->dir) || a->dir[0] == '.' || !plain_name(a->exe) || !a->id[0]) goto bad;
+	clean_line(a->name), clean_line(a->min);
+	return 0;
+bad:
+	zf_close(&a->z);
+	return -1;
+}
+static int ver_cmp(const char *a, const char *b) {
+	int i;
+	for (i = 0; i < 4; i++) {
+		int x = atoi(a), y = atoi(b);
+		if (x != y) return x < y ? -1 : 1;
+		a += strspn(a, "0123456789"), b += strspn(b, "0123456789");
+		a += *a == '.', b += *b == '.';
+	}
+	return 0;
+}
+/* what stops it in this iOS (o 3 or 2): NULL nothing its Info.plist knows */
+static const char *ipa_stops(const ipa_t *a, int o) {
+	static char w[80];
+	if (!strncmp(a->id, "com.apple.", 10)) return "it's one of Apple's own";
+	if (a->fam[0] && !strchr(a->fam, '1')) return "it's only for iPad";
+	if (a->min[0] && ver_cmp(a->min, o == 3 ? "3.1.3" : "2.2.1") > 0) return snprintf(w, sizeof w, "it needs iOS %s", a->min), w;
+	return NULL;
+}
+
+static void ipa_scan(const char *dir, int depth) {
+	DIR *d = opendir(dir);
+	struct dirent *e;
+	struct stat st;
+	char p[700];
+	if (!d) return;
+	while ((e = readdir(d))) {
+		size_t l = strlen(e->d_name);
+		if (e->d_name[0] == '.' || !strcmp(e->d_name, "DCIM") || !strcmp(e->d_name, "iTunes_Control") || !strcmp(e->d_name, "PhotoData")) continue;
+		if (snprintf(p, sizeof p, "%s/%s", dir, e->d_name) >= (int)sizeof p || strpbrk(p, "\r\n") || lstat(p, &st)) continue;
+		if (S_ISDIR(st.st_mode)) {
+			if (depth > 0 && !(l > 4 && !strcmp(e->d_name + l - 4, ".app"))) ipa_scan(p, depth - 1);
+		} else if (S_ISREG(st.st_mode) && l > 4 && !strcasecmp(e->d_name + l - 4, ".ipa")) {
+			int i, j;
+			for (i = 0; i < nipaf && ipaf[i].t >= st.st_mtime; i++) /* the newest first */
+				;
+			if (i >= IPA_MAX) continue;
+			if (nipaf < IPA_MAX) nipaf++;
+			for (j = nipaf - 1; j > i; j--) ipaf[j] = ipaf[j - 1];
+			snprintf(ipaf[i].path, sizeof ipaf[i].path, "%s", p), ipaf[i].t = st.st_mtime;
+		}
+	}
+	closedir(d);
+}
+/* is this app in the folder now, put there by us: 1; another one with that name: -1 */
+static int ipa_in(const char *dir) {
+	char p[1100], q[1200];
+	struct stat st;
+	if (snprintf(p, sizeof p, "%s/Applications/%s", mnt, dir) >= (int)sizeof p || lstat(p, &st)) return 0;
+	snprintf(q, sizeof q, "%s/" IPA_MARK, p);
+	return S_ISDIR(st.st_mode) && !lstat(q, &st) ? 1 : -1;
+}
+static int ipas_cmd(void) {
+#ifdef TEST
+	const char *const at[] = {inst_var, NULL};
+	static const int dp[] = {1};
+#else
+	static const char *const at[] = {"/private/var/mobile/Documents", "/private/var/mobile/Media", "/private/var/mobile/Downloads", "/private/var/mobile/Library/Downloads",
+	                                 "/private/var/mobile/Applications", "/private/var/root/Documents", "/private/var/mobile", "/private/var/root", NULL};
+	static const int dp[] = {3, 4, 3, 3, 3, 2, 0, 0};
+#endif
+	int i, k, fd, in[IPA_MAX][2], three, two = 0;
+	static ipa_t a;
+	const char *why;
+	for (i = 0; at[i]; i++) ipa_scan(at[i], dp[i]);
+	if ((fd = open(ipa_list, O_WRONLY | O_CREAT | O_TRUNC, 0600)) < 0) return printf("FAILED: can't save the list: %s\n", strerror(errno)), 1;
+	for (i = 0; i < nipaf; i++)
+		if (write_all(fd, ipaf[i].path, strlen(ipaf[i].path)) || write_all(fd, "\n", 1)) break;
+	close(fd);
+	memset(in, 0, sizeof in);
+	os3_setup(), three = os_ok();
+	for (k = 0; k < 2; k++) {
+		if (k) os2_setup(), two = os_ok();
+		for (i = 0; i < nipaf; i++)
+			if (!ipa_open(&a, ipaf[i].path, &why)) in[i][k] = ipa_in(a.dir) == 1, zf_close(&a.z);
+	}
+	printf("has: %s%s\n", three ? "3" : "", two ? "2" : "");
+	for (i = 0; i < nipaf; i++) {
+		const char *f = strrchr(ipaf[i].path, '/') + 1;
+		char file[100];
+		snprintf(file, sizeof file, "%s", f), clean_line(file);
+		if (ipa_open(&a, ipaf[i].path, &why)) printf("ipa: %d|%s||%s|\n", i, file, why);
+		else {
+			int no2 = ipa_stops(&a, 2) != NULL;
+			const char *w = ipa_stops(&a, 3); /* (last: its words are in one place) */
+			printf("ipa: %d|%s|%s%s|%s|%s%s\n", i, a.name, w ? "" : "3", no2 ? "" : "2", w ? w : a.min, in[i][0] ? "3" : "", in[i][1] ? "2" : "");
+			zf_close(&a.z);
+		}
+	}
+	printf("ipas: %d\n", nipaf);
+	return 0;
+}
+
+/* the program for this iOS: one kind of code, not locked, signed. NULL good */
+static const char *ipa_program(const char *path, int o) {
+	static char w[200];
+	unsigned char h[4096], *b = NULL;
+	int fd = open(path, O_RDONLY), j;
+	ssize_t n;
+	uint32_t i, nf, off = 0, len = 0, best = 0, cs, at, nc;
+	struct stat st;
+	const char *why = "its program can't be read", *sw;
+	if (fd < 0 || fstat(fd, &st) || (n = pread(fd, h, sizeof h, 0)) < 32) goto out;
+	if (be32(h) == 0xcafebabeu) {
+		nf = be32(h + 4);
+		if (nf < 1 || nf > 20 || 8 + nf * 20 > (uint32_t)n) goto out;
+		for (i = 0; i < nf; i++) {
+			const unsigned char *f = h + 8 + 20 * i;
+			uint32_t sub = be32(f + 4) & 0xffffff;
+			if (be32(f) != 12 || (sub != 6 && sub != 9 && sub != 0) || (sub == 9 && o == 2) || sub + 1 <= best) continue;
+			best = sub + 1, off = be32(f + 8), len = be32(f + 12);
+		}
+		why = o == 2 ? "it's not made for iOS 2's chip (armv6)" : "it's made for a newer chip";
+		if (!best) goto out;
+	} else {
+		len = (uint32_t)st.st_size;
+		why = "it's made for a newer chip";
+		if (le32(h) != 0xfeedfaceu || le32(h + 4) != 12) goto out;
+		i = (uint32_t)le32(h + 8) & 0xffffff;
+		if (i != 0 && i != 6 && i != 9) goto out;
+		why = "it's not made for iOS 2's chip (armv6)";
+		if (i == 9 && o == 2) goto out;
+	}
+	why = "its program is damaged";
+	if (len < 4096 || len > (64u << 20) || (unsigned long long)off + len > (unsigned long long)st.st_size || !(b = malloc(len))) goto out;
+	if (pread(fd, b, len, off) != (ssize_t)len || le32(b) != 0xfeedfaceu || le32(b + 4) != 12) goto out;
+	nc = (uint32_t)le32(b + 16), cs = (uint32_t)le32(b + 20);
+	if (cs > len - 28 || nc > 4096) goto out;
+	for (i = 0, at = 28; i < nc; i++) {
+		uint32_t c, l;
+		if (at + 8 > 28 + cs) goto out;
+		c = (uint32_t)le32(b + at), l = (uint32_t)le32(b + at + 4);
+		if (l < 8 || l > 28 + cs - at) goto out;
+		if (c == 0x21 && l >= 20 && le32(b + at + 16)) { why = "it's locked: bought in the App Store,\nit only runs where it was bought"; goto out; }
+		if (o == 2 && (c == 0x22 || c == 0x80000022u)) { why = "it's built for iOS 3.1 or newer"; goto out; }
+		at += l;
+	}
+	if (off || len != (uint32_t)st.st_size) { /* only the part for this phone */
+		int t = open(path, O_WRONLY | O_TRUNC);
+		why = "can't write its program";
+		if (t < 0) goto out;
+		j = write_all(t, b, len);
+		if (close(t) || j) goto out;
+	}
+	if (mo_sign(path, &sw) < 0) { snprintf(w, sizeof w, "its program can't be signed (%s)", sw), why = w; goto out; }
+	why = NULL;
+out:
+	if (fd >= 0) close(fd);
+	free(b);
+	return why;
+}
+static int mk_dirs(char *p, size_t from) { /* every folder of p after from (p's last part is a file) */
+	size_t i;
+	for (i = from; p[i]; i++)
+		if (p[i] == '/') {
+			p[i] = 0;
+			if (mkdir(p, 0755) && errno != EEXIST) return p[i] = '/', -1;
+			p[i] = '/';
+		}
+	return 0;
+}
+/* puts it in the iOS that's set up now. NULL good */
+static const char *ipa_put(ipa_t *a, int o) {
+	static char w[300];
+	char work[1100], app[1500], p[2300], q[1500];
+	const char *why;
+	size_t at = 0, pl = strlen(a->dir) + 9, wl;
+	struct stat st;
+	unsigned long long fr, all;
+	ze_t e;
+	int r, fd, n = 0, was;
+	if ((why = ipa_stops(a, o))) return why;
+	if ((was = ipa_in(a->dir)) < 0) return "that iOS has its own app with this name";
+	if (in3(q, sizeof q, "/Applications") || lstat(q, &st) || !S_ISDIR(st.st_mode)) return "its Applications folder isn't there";
+	if (a->total > (700ull << 20)) return "it's too big";
+	if (!space5(&fr, &all) && fr < a->total + (30ull << 20)) return "not enough free space";
+	if (in3(work, sizeof work, "/Thr0wback") || (mkdir(work, 0755) && errno != EEXIST) || in3(work, sizeof work, "/Thr0wback/import.new")) return "can't make a folder";
+	rm_rf(work);
+	if (mkdir(work, 0755) || snprintf(app, sizeof app, "%s/%s", work, a->dir) >= (int)sizeof app || mkdir(app, 0755)) return "can't make a folder";
+	wl = strlen(app) + 1;
+	while ((r = zf_next(&a->z, &at, &e)) > 0) {
+		const char *rel, *s;
+		size_t l = strlen(e.name);
+		if (strncmp(e.name, "Payload/", 8) || l <= pl || strncmp(e.name + 8, a->dir, pl - 9) || e.name[pl - 1] != '/') continue;
+		rel = e.name + pl;
+		why = "it has a file with a strange name";
+		for (s = rel; *s;) { /* never out of its folder */
+			size_t k = strcspn(s, "/");
+			if (!k || (k == 1 && s[0] == '.') || (k == 2 && s[0] == '.' && s[1] == '.')) goto bad;
+			s += k, s += *s == '/';
+		}
+		if (e.link || !strcmp(rel, IPA_MARK)) continue; /* (old apps' only link names their signature's list) */
+		why = "can't write its files";
+		if (snprintf(p, sizeof p, "%s/%s", app, rel) >= (int)sizeof p || mk_dirs(p, wl)) goto bad;
+		if (p[strlen(p) - 1] == '/') continue;
+		if ((fd = open(p, O_WRONLY | O_CREAT | O_EXCL, 0644)) < 0) goto bad;
+		r = zf_get(&a->z, &e, fd, NULL);
+		(void)fchmod(fd, strcmp(rel, a->exe) ? 0644 : 0755);
+		if (close(fd) || r) { why = "it's damaged (or the phone is full)"; goto bad; }
+		n++;
+	}
+	why = "it's damaged";
+	if (r < 0) goto bad;
+	snprintf(p, sizeof p, "%s/%s", app, a->exe);
+	if ((why = ipa_program(p, o))) goto bad;
+	(void)chmod(p, 0755);
+	sign_all(app, 1); /* (its own libraries, if it has any) */
+	why = "can't write its files";
+	snprintf(p, sizeof p, "%s/" IPA_MARK, app);
+	if ((fd = open(p, O_WRONLY | O_CREAT | O_EXCL, 0644)) < 0) goto bad;
+	r = write_all(fd, a->id, strlen(a->id));
+	if (close(fd) || r) goto bad;
+	snprintf(q, sizeof q, "%s/Applications/%s", mnt, a->dir);
+	if (was) rm_rf(q); /* (an imported one: this one takes its place) */
+	if (rename(app, q)) { snprintf(w, sizeof w, "can't put it in Applications: %s", strerror(errno)), why = w; goto bad; }
+	rm_rf(work);
+	return NULL;
+bad:
+	rm_rf(work);
+	return why;
+}
+/* that iOS makes its list of apps again at its next start; and the folder apps save their files in */
+static void ipa_fresh(void) {
+	char p[1100];
+	if (!in3(p, sizeof p, "/private/var/mobile/Library/Caches/com.apple.mobile.installation.plist")) (void)unlink(p);
+	if (!in3(p, sizeof p, "/private/var/mobile/Documents") && !mkdir(p, 0755) && lchown(p, 501, 501)) { /* (it stays root's then) */ }
+}
+static int ipa_ok_cmd(const char *c) { /* ipa-<0 to 39>-<3, 2, b or r> */
+	int n = 0;
+	if (strncmp(c, "ipa-", 4)) return 0;
+	for (c += 4; *c >= '0' && *c <= '9' && n < 3; c++) n++;
+	return n > 0 && n < 3 && c[0] == '-' && c[1] && strchr("32br", c[1]) && !c[2];
+}
+static int ipa_cmd(const char *c) {
+	static ipa_t a;
+	static char lb[IPA_MAX * 702];
+	int n = atoi(c + 4), t = c[strlen(c) - 1], k, good = 0, i;
+	char *s = lb, *e;
+	const char *why;
+	char err[600];
+	printf("ios3_boot %s import\n", VERSION);
+	if (!inst_lock_get(1)) return printf("FAILED: an iOS is being installed right now.\n"), 1;
+	if (read_file(ipa_list, lb, sizeof lb) < 0) return printf("FAILED: no list yet.\n"), 1;
+	for (i = 0; i < n && (s = strchr(s, '\n')); i++) s++;
+	if (!s || !(e = strchr(s, '\n'))) return printf("FAILED: that file isn't in the list.\n"), 1;
+	*e = 0;
+	if (ipa_open(&a, s, &why)) return printf("FAILED: %s.\n", why), 1;
+	for (k = 3; k >= 2; k--) {
+		if (t != 'b' && t != 'r' && t != '0' + k) continue;
+		if (k == 3) os3_setup();
+		else os2_setup();
+		if (!os_ok()) {
+			if (t != 'r') printf("%s: not installed\n", os_name);
+			continue;
+		}
+		if (mount5(1, err, sizeof err)) {
+			printf("%s: %s\n", os_name, err);
+			continue;
+		}
+		if (t == 'r') {
+			char p[1500];
+			if (ipa_in(a.dir) == 1) {
+				snprintf(p, sizeof p, "%s/Applications/%s", mnt, a.dir);
+				rm_rf(p), ipa_fresh();
+				if (!ipa_in(a.dir)) good++, printf("%s: taken out\n", os_name);
+			}
+		} else {
+			printf("%s: importing...\n", os_name);
+			if ((why = ipa_put(&a, k))) printf("%s: no, %s\n", os_name, why);
+			else ipa_fresh(), good++, printf("%s: imported\n", os_name);
+		}
+		sync();
+		unmount5();
+	}
+	zf_close(&a.z);
+	if (good) printf("DONE: %s\n", a.name);
+	else printf("FAILED: %s\n", a.name);
+	return !good;
+}
+
 static const char *ios1test = "/private/var/root/thr0wback-ios1-test.txt";
 static const char *ios1dyld2 = "/private/var/ios2/usr/lib/dyld"; /* iOS 2's own loader, if it's on the phone */
 #define DYLD1_KEEP "/usr/lib/dyld.ios1"
@@ -11122,6 +11682,8 @@ int main(int argc, char **argv) {
 		{
 			static char df[1024];
 			snprintf(df, sizeof df, "%s/delay.txt", argv[1]), delay_file = df;
+			static char il2[1024];
+			snprintf(il2, sizeof il2, "%s/ipas.txt", argv[1]), ipa_list = il2;
 		}
 		{
 			static char lo[1024];
@@ -11162,7 +11724,7 @@ int main(int argc, char **argv) {
 	if (cmd[0] == 'p' && atoi(cmd + 1) > 0) return show_page(atoi(cmd + 1));
 	if (cmd[0] && strcmp(cmd, "prep") && strcmp(cmd, "go") && strcmp(cmd, "web") && strcmp(cmd, "map") && strcmp(cmd, "update") &&
 	    strcmp(cmd, "space") && strcmp(cmd, "status") && strcmp(cmd, "install") && strcmp(cmd, "erase") && strcmp(cmd, "make") && strcmp(cmd, "move") &&
-	    strcmp(cmd, "delay0") && strcmp(cmd, "delay3") && strcmp(cmd, "delay5") && strcmp(cmd, "delay10") &&
+	    strcmp(cmd, "ipas") && !ipa_ok_cmd(cmd) && strcmp(cmd, "delay0") && strcmp(cmd, "delay3") && strcmp(cmd, "delay5") && strcmp(cmd, "delay10") &&
 	    strcmp(cmd, "status2") && strcmp(cmd, "install2") && strcmp(cmd, "erase2") && strcmp(cmd, "make2") && strcmp(cmd, "go2") &&
 	    strcmp(cmd, "prep2") && strcmp(cmd, "go1") && strcmp(cmd, "status1") && strcmp(cmd, "install1") && strcmp(cmd, "erase1")) {
 		printf("Usage: ios3_boot (a report; ios3_boot p2, p3 ... for the next pages)\n"
@@ -11175,6 +11737,7 @@ int main(int argc, char **argv) {
 		       "       ios3_boot install (downloads iOS 3 and puts it in a folder, asks first)\n"
 		       "       ios3_boot erase (deletes iOS 3, asks first)\n"
 		       "       ios3_boot delay0, delay3, delay5, delay10 (seconds before an iOS starts)\n"
+		       "       ios3_boot ipas (lists the .ipa files), ipa-<number>-<3, 2, b: both, r: out> (imports one)\n"
 		       "       ios3_boot move (iOS 3 from #5 to a folder, asks first)\n"
 		       "       ios3_boot make (makes iOS 3's space, #5: ios3_disk make, asks first)\n"
 		       "       ios3_boot status (one line each: installed, room, work, free)\n"
@@ -11188,6 +11751,8 @@ int main(int argc, char **argv) {
 		return 1;
 	}
 #endif
+	if (!strcmp(cmd, "ipas")) return ipas_cmd(); /* (0.1.151) */
+	if (ipa_ok_cmd(cmd)) return ipa_cmd(cmd);
 	if (cmd[0] && cmd[strlen(cmd) - 1] == '2') { /* (0.1.91) iOS 2's: install2, erase2, make2, status2 (0.1.93: go2, prep2) */
 		static char c1[16];
 		snprintf(c1, sizeof c1, "%.*s", (int)strlen(cmd) - 1, cmd);

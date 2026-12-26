@@ -35,6 +35,14 @@
 #define OLD_TOOL_OWNER 0 /* root */
 #endif
 
+/* 2.79: ipa-<0 to 99>-<3, 2, b or r>: imports file n of the list ipas made */
+static int ipa_word(const char *c) {
+	int n = 0;
+	if (strncmp(c, "ipa-", 4)) return 0;
+	for (c += 4; *c >= '0' && *c <= '9' && n < 3; c++) n++;
+	return n > 0 && n < 3 && c[0] == '-' && c[1] && strchr("32br", c[1]) && !c[2];
+}
+
 int main(int argc, char **argv) {
 	static const struct {
 		const char *name, *prog, *arg;
@@ -46,6 +54,7 @@ int main(int argc, char **argv) {
 	            {"install2", IOS3_BOOT, "install2"}, {"erase2", IOS3_BOOT, "erase2"}, {"status2", IOS3_BOOT, "status2"}, {"make2", IOS3_BOOT, "make2"},
 	            {"go2", IOS3_BOOT, "go2"},         {"prep2", IOS3_BOOT, "prep2"},
 	            {"install1", IOS3_BOOT, "install1"}, {"erase1", IOS3_BOOT, "erase1"}, {"status1", IOS3_BOOT, "status1"}, {"go1", IOS3_BOOT, "go1"}, /* 2.61: iOS 1.0, a test; 2.67: go1 */
+	            {"ipas", IOS3_BOOT, "ipas"}, {"ipa-", IOS3_BOOT, NULL}, /* 2.79 (ipa-: ipa_word looks at all of it) */
 	            {NULL, NULL, NULL}};
 	static char *const env[] = {"PATH=/usr/bin:/bin:/usr/sbin:/sbin", "HOME=" HOME_DIR, "USER=root", "LOGNAME=root",
 	                            "SHELL=/bin/sh", "THR0WBACK_UPDATED=1", "THR0WBACK_APP=1", NULL};
@@ -54,11 +63,11 @@ int main(int argc, char **argv) {
 	int i, fd, max, old;
 	setvbuf(stdout, NULL, _IONBF, 0);
 	if (argc != 2) {
-		printf("thr0wback-run: one command: go, web, map, prep, space, install, erase, status, make, move, delay0, delay3, delay5, delay10, install2, erase2, status2, make2, go2, prep2, install1, erase1, status1, go1, tool-info, tool-disk or "
+		printf("thr0wback-run: one command: go, web, map, prep, space, install, erase, status, make, move, delay0, delay3, delay5, delay10, ipas, ipa-<number>-<3, 2, b or r>, install2, erase2, status2, make2, go2, prep2, install1, erase1, status1, go1, tool-info, tool-disk or "
 		       "tool-log\n");
 		return 2;
 	}
-	for (i = 0; cmds[i].name && strcmp(argv[1], cmds[i].name); i++)
+	for (i = 0; cmds[i].name && (cmds[i].arg ? strcmp(argv[1], cmds[i].name) != 0 : !ipa_word(argv[1])); i++)
 		;
 	if (!cmds[i].name) {
 		printf("thr0wback-run: not a command it runs\n");
@@ -89,7 +98,7 @@ int main(int argc, char **argv) {
 		return 126;
 	}
 	signal(SIGPIPE, SIG_IGN); /* if the app is closed, it goes on (what it prints just isn't read) */
-	args[0] = (char *)cmds[i].prog, args[1] = (char *)cmds[i].arg, args[2] = NULL;
+	args[0] = (char *)cmds[i].prog, args[1] = cmds[i].arg ? (char *)cmds[i].arg : argv[1], args[2] = NULL;
 	execve(cmds[i].prog, args, env);
 	if (old) printf("Can't start the old Thr0wback tool: %s\n", strerror(errno));
 	else printf("Can't start ios3_boot: %s\n", strerror(errno));

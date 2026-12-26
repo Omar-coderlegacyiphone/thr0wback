@@ -25,6 +25,14 @@ static void t0_line(void *ctx, const char *s) {
     [js release];
 }
 
+/* 2.79: ipa-<0 to 99>-<3, 2, b or r>: imports file n of the list ipas made */
+static int ipa_word(const char *c) {
+    int n = 0;
+    if (strncmp(c, "ipa-", 4)) return 0;
+    for (c += 4; *c >= '0' && *c <= '9' && n < 3; c++) n++;
+    return n > 0 && n < 3 && c[0] == '-' && c[1] && strchr("32br", c[1]) && !c[2];
+}
+
 @implementation AppDelegate
 
 - (BOOL)application:(UIApplication *)application didFinishLaunchingWithOptions:(NSDictionary *)launchOptions {
@@ -83,7 +91,7 @@ static void t0_line(void *ctx, const char *s) {
 
 - (BOOL)webView:(UIWebView *)webView shouldStartLoadWithRequest:(NSURLRequest *)request navigationType:(UIWebViewNavigationType)type {
     static const char *const cmds[] = {"go",        "web",       "map",      "prep",    "space", "tool-info",
-                                       "tool-disk", "tool-log",  "install",  "erase",   "status", "make", "move", "delay0", "delay3", "delay5", "delay10", "install2", "erase2", "status2", "make2", "go2", "prep2",
+                                       "tool-disk", "tool-log",  "install",  "erase",   "status", "make", "move", "delay0", "delay3", "delay5", "delay10", "ipas", "install2", "erase2", "status2", "make2", "go2", "prep2",
                                        "install1", "erase1", "status1", "go1", NULL}; /* 2.61: iOS 1.0, a test; 2.67: go1 */
     NSURL *u = [request URL];
     NSString *scheme = [[u scheme] lowercaseString];
@@ -96,6 +104,7 @@ static void t0_line(void *ctx, const char *s) {
         for (i = 0; cmds[i] && strcmp(q + 2, cmds[i]); i++)
             ;
         if (cmds[i]) [self run:cmds[i]];
+        else if (ipa_word(q + 2)) [self run:q + 2]; /* (run: copies it) */
     }
     return NO;
 }
