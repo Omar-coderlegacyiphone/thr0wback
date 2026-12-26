@@ -173,7 +173,8 @@ static time_t t0; /* when ios3_boot started iOS 3, 0 if it didn't say */
 #ifdef IOS1
 /* (0.1.141) in launchctl: the programs it starts itself need ios3_boot's translator too (iOS 1's loader gets no memory
  * without it). There it is only that: launchctl's numbers are its real ones */
-static int kid;
+static int kid = 1; /* (0.1.143) only THR0WBACK_BOSS=1 (the real start) makes it process 1: 0.1.142's check of launchd ran
+                     * all of iOS 1's start beside iOS 4 and the phone restarted */
 #define KID_FILE "/Thr0wback/kid.txt" /* ios3_boot makes it when launchctl runs with the helper in it */
 #else
 #define kid 0
@@ -230,11 +231,12 @@ static const char *base(const char *path) {
 }
 
 #ifdef IOS1
-/* (0.1.141) a line in OUT_FILE from launchd or a copy of it */
+/* (0.1.141) a line in OUT_FILE from launchd or a copy of it. (0.1.143) all by the kernel's own calls (it's used before
+ * libSystem is ready), and on the disk at once: the phone can restart right after */
 static void note1(const char *what, const char *name, int e) {
 	char b[300], *p = b;
 	size_t l = strlen(what);
-	int fd = open(OUT_FILE, O_WRONLY | O_APPEND | O_CREAT | O_NOCTTY, 0666);
+	int fd = t0_sys(5, OUT_FILE, (void *)(long)(O_WRONLY | O_APPEND | O_CREAT | O_NOCTTY), (void *)0666, 0, 0);
 	if (fd < 0) return;
 	memcpy(p, "-- helper: ", 11), p += 11;
 	memcpy(p, what, l), p += l;
@@ -243,14 +245,15 @@ static void note1(const char *what, const char *name, int e) {
 		if ((l = strlen(name)) > 150) l = 150;
 		memcpy(p, name, l), p += l;
 	}
-	if (e) memcpy(p, ": error ", 8), p = put_num(p + 8, (unsigned long)e);
+	if (e) memcpy(p, ": number ", 9), p = put_num(p + 9, (unsigned long)e);
 	*p++ = '\n';
-	(void)write(fd, b, (size_t)(p - b));
-	close(fd);
+	(void)t0_sys(4, (void *)(long)fd, b, (void *)(long)(p - b), 0, 0);
+	(void)t0_sys(95, (void *)(long)fd, 0, 0, 0, 0);
+	(void)t0_sys(6, (void *)(long)fd, 0, 0, 0, 0);
 }
 /* never started: the modem's programs, and the ones that erase */
 static int never1(const char *path) {
-	static const char *const no[] = {"CommCenter", "bbupdater", "obliteration", NULL};
+	static const char *const no[] = {"CommCenter", "bbupdater", "obliteration", "reboot", "halt", "shutdown", NULL};
 	const char *b = base(path);
 	int i;
 	for (i = 0; no[i]; i++)
@@ -258,6 +261,7 @@ static int never1(const char *path) {
 			note1("never started here:", b, 0);
 			return 1;
 		}
+	note1("starts", path, 0);
 	return 0;
 }
 static void never(const char *path) {
@@ -620,6 +624,34 @@ static mach_msg_return_t t_mach_msg(mach_msg_header_t *m, mach_msg_option_t o, m
 }
 #endif
 
+#ifdef IOS1
+/* (0.1.143) iOS 1 runs this before its libSystem is ready (the program's own start does that, after): getenv() may see
+ * nothing yet. So the environment is the one the loader gives, changed in place, with no call to libSystem's */
+static int is_var(const char *e, const char *name) {
+	while (*name) if (*e++ != *name++) return 0;
+	return 1;
+}
+__attribute__((constructor)) static void start(int argc, char **argv, char **envp) {
+	int boss = 0, kd = 0, seen = 0;
+	char **o;
+	me = r_getpid();
+	if (argc > 0 && argc < 4096 && argv && envp == argv + argc + 1) {
+		for (o = envp; *envp; envp++) {
+			const char *e = *envp;
+			if (is_var(e, "DYLD_INSERT_LIBRARIES=")) seen = 1;
+			else if (is_var(e, "DYLD_FORCE_FLAT_NAMESPACE=")) ;
+			else if (is_var(e, "THR0WBACK_T0=")) {
+				for (e += 13, t0 = 0; *e >= '0' && *e <= '9'; e++) t0 = t0 * 10 + (*e - '0');
+			} else if (is_var(e, "THR0WBACK_BOSS=1")) boss = 1;
+			else if (is_var(e, "THR0WBACK_KID=")) kd = 1;
+			else *o++ = *envp;
+		}
+		*o = NULL;
+	}
+	kid = !(boss && !kd);
+	note1(!seen ? "in, but the loader gave it no settings" : kid ? "in, with its real number" : "in, as process 1", NULL, (int)me);
+}
+#else
 __attribute__((constructor)) static void start(void) {
 	const char *t = getenv("THR0WBACK_T0");
 	me = r_getpid();
@@ -627,11 +659,8 @@ __attribute__((constructor)) static void start(void) {
 	unsetenv("DYLD_INSERT_LIBRARIES");
 	unsetenv("DYLD_FORCE_FLAT_NAMESPACE"); /* (0.1.97, iOS 2) only launchd itself */
 	unsetenv("THR0WBACK_T0");
-#ifdef IOS1
-	kid = getenv("THR0WBACK_KID") != NULL;
-	unsetenv("THR0WBACK_KID");
-#endif
 }
+#endif
 
 #ifdef IOS2
 /* (0.1.97) iOS 2: launchd's own calls land here (flat namespace, see above) */

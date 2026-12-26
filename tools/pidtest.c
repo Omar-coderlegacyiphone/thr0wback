@@ -151,24 +151,35 @@ static int r9_test(void) {
 }
 #endif
 
+#ifdef IOS1 /* (0.1.143) how far it gets */
+#define STEP(w) (void)write(1, w "\n", sizeof w)
+#else
+#define STEP(w) ((void)0)
+#endif
+
 int main(int argc, char **argv) {
 	int ok_pid, ok_ppid = 0, ok_list = 0, ok_env, ok_out, st, p[2];
 	pid_t real = (pid_t)syscall(SYS_getpid), c = -1;
 	struct kinfo_proc kp;
 	size_t len = sizeof kp;
 #ifdef IOS1
+	if (!environ) environ = argv + argc + 1; /* (0.1.143) iOS 1's programs set it themselves too */
 	{ /* (0.1.141) in place of iOS 1's programs that check, mount or erase disks (the disks here are iOS 4's) */
 		const char *b = strrchr(argv[0], '/');
 		b = b ? b + 1 : argv[0];
-		if (!strncmp(b, "fsck", 4) || !strncmp(b, "newfs", 5) || !strncmp(b, "mount", 5)) {
+		if (!strncmp(b, "fsck", 4) || !strncmp(b, "newfs", 5) || !strncmp(b, "mount", 5) || !strcmp(b, "reboot") || !strcmp(b, "halt") || !strcmp(b, "shutdown")) {
 			(void)write(1, "(not done here: ", 16), (void)write(1, b, strlen(b)), (void)write(1, ")\n", 2);
 			return 0;
 		}
 	}
 	{ /* (0.1.141) iOS 1's programs do this first themselves (their crt1.o): without it no Mach call works */
-		int (*mi)(void) = (int (*)(void))dlsym(RTLD_DEFAULT, "mach_init");
+		int (*mi)(void);
+		if (argc == 1) STEP("step 1");
+		mi = (int (*)(void))dlsym(RTLD_DEFAULT, "mach_init");
+		if (argc == 1) STEP("step 2");
 		if (mi) (void)mi();
 		else printf("no mach_init\n");
+		if (argc == 1) STEP("step 3");
 	}
 #endif
 #ifdef IOS2
@@ -180,7 +191,9 @@ int main(int argc, char **argv) {
 		return 0;
 	}
 	ok_pid = getpid() == 1 && real != 1;
+	STEP("step 4");
 	ok_env = getenv("DYLD_INSERT_LIBRARIES") == NULL;
+	STEP("step 5");
 	if (pipe(p) == 0) {
 		if ((c = fork()) == 0) {
 			char b;
@@ -189,6 +202,7 @@ int main(int argc, char **argv) {
 			_exit(getppid() == 1 ? 0 : 3);
 		}
 		close(p[0]);
+		STEP("step 6");
 		if (c > 0) {
 			int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_PID, c};
 			if (sysctl(mib, 4, &kp, &len, NULL, 0) == 0 && len == sizeof kp) ok_list = kp.kp_eproc.e_ppid == 1;
@@ -196,8 +210,10 @@ int main(int argc, char **argv) {
 		close(p[1]);
 		if (c > 0 && waitpid(c, &st, 0) == c) ok_ppid = WIFEXITED(st) && WEXITSTATUS(st) == 0;
 	}
+	STEP("step 7");
 	fflush(stdout);
 	ok_out = out_test();
+	STEP("step 8");
 	printf("pid %d ppid %d list %d env %d out %d\n", ok_pid, ok_ppid, ok_list, ok_env, ok_out);
 	if (!ok_out) printf("out: %s\n", out_why);
 	fflush(stdout);
