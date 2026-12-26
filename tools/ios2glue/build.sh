@@ -33,10 +33,17 @@ $L -dylib -install_name /usr/lib/thr0wback-sb.dylib -o $O1/sb.dylib $O1/sb1.o $O
 for f in pid1.dylib pidtest sb.dylib; do $T/ldid -S $O1/$f; done
 for f in pid1.dylib sb.dylib pidtest; do $T/ldid -S $O/$f; done
 ls -l $O/pid1.dylib $O/sb.dylib $O/pidtest
-# (0.1.95) no r9 anywhere in them (it's iOS 2's thread pointer)
-# (0.1.130: a small number between the code, 0000xxxx, reads as "andeq": that's data, not code)
-for f in pid1.dylib sb.dylib pidtest ../ios1/pid1.dylib ../ios1/pidtest ../ios1/sb.dylib; do
-	n=$($T/otool -tv $O/$f | tail -n +2 | grep -vE '^[0-9a-f]+[[:space:]]+0000[0-9a-f]{4}[[:space:]]+andeq' | grep -E '[[:space:],{]r9\b|\bsb\b' | grep -cvE 'mov[[:space:]]+r[0-9]+, r9$' || true) # (only reading it, pidtest r9: fine)
-	[ "$n" = 0 ] || { echo "$f uses r9 ($n times)"; exit 1; }
-done
+# (0.1.95) no r9 anywhere in them (it's iOS 2's thread pointer). (0.1.152: from the compiler's own assembly, not otool's
+# reading of the finished file, which takes numbers and texts between the code for code)
+n=0
+r9() { # r9 <file> <words for the compiler>
+	f=$1; shift
+	$T/clang $CF "$@" -S $f -o $O/r9.s
+	grep -q 'bx.*lr\|pop' $O/r9.s || { echo "$f: no code to check"; exit 1; }
+	c=$(grep -E '^[[:space:]]+[a-z]' $O/r9.s | grep -vE '^[[:space:]]+\.' | grep -E '[[:space:],{-](r9|sb)([],}[:space:]!-]|$)' | grep -cvE 'mov[[:space:]]+r[0-9]+, r9$' || true) # (only reading it, pidtest: fine)
+	[ "$c" = 0 ] || { echo "$f uses r9 ($c times)"; exit 1; }
+}
+r9 pid1shim.c; r9 pidtest.c; r9 sbhelper.c; r9 pid1shim.c -DIOS1=1; r9 pidtest.c -DIOS1=1; r9 sb1.c -DIOS1=1
+grep -nE '[[:space:],{-](r9|sb)([],}[:space:]!-]|$)' ios2glue/*.s | grep -v '@.*r9' && { echo "a .s file uses r9"; exit 1; }
+rm -f $O/r9.s
 echo "no r9: ok"

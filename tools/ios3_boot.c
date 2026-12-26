@@ -315,7 +315,7 @@ extern launch_data_t launch_msg(const launch_data_t);
 extern int proc_kmsgbuf(void *buffer, uint32_t buffersize) __attribute__((weak_import));
 #endif
 
-#define VERSION   "0.1.151"
+#define VERSION   "0.1.152"
 #define PAGE      18                          /* report lines per screen */
 #define W         40                          /* screen width */
 #define SHIM_IN   "/usr/lib/thr0wback-pid1.dylib" /* in iOS 3 */
@@ -8602,7 +8602,9 @@ static size_t b64(const unsigned char *in, size_t n, char *out) {
 /* the report's sections, in the order they go in (the summary, before them all, first); a title: a line's start */
 static const struct {
 	const char *pre, *name; /* name: for the list of what's left out (NULL: a title line only) */
-} all1_sec[] = {{"== iOS 1 tests", "iOS 1 tests"},
+} all1_sec[] = {{"== iOS 1's screen", "iOS 1's screen"}, /* (0.1.152: these were stuck to the section before them, so left out with it) */
+                {"== iOS 1: what our helper saw", "iOS 1's helper"},
+                {"== iOS 1 tests", "iOS 1 tests"},
                 {"== apps that got stuck", "stuck apps"},
                 {"========== the graphics chip", "graphics chip"},
                 {"== the screen, drawn by the helper", "the helper's screen"},
@@ -8627,6 +8629,7 @@ static const struct {
                 {"== boot log, the start before", "boot log before"},
                 {"== iOS 3's /var/log", "/var/log"},
                 {"== every way iOS 3 talks", "all-ways scan"},
+                {"== iOS 1: how it draws", "how iOS 1 draws"},
                 {"== end ==", NULL},
                 {NULL, NULL}};
 
@@ -10600,7 +10603,7 @@ static const char *ipa_put(ipa_t *a, int o) {
 	struct stat st;
 	unsigned long long fr, all;
 	ze_t e;
-	int r, fd, n = 0, was;
+	int r, fd, was;
 	if ((why = ipa_stops(a, o))) return why;
 	if ((was = ipa_in(a->dir)) < 0) return "that iOS has its own app with this name";
 	if (in3(q, sizeof q, "/Applications") || lstat(q, &st) || !S_ISDIR(st.st_mode)) return "its Applications folder isn't there";
@@ -10629,7 +10632,6 @@ static const char *ipa_put(ipa_t *a, int o) {
 		r = zf_get(&a->z, &e, fd, NULL);
 		(void)fchmod(fd, strcmp(rel, a->exe) ? 0644 : 0755);
 		if (close(fd) || r) { why = "it's damaged (or the phone is full)"; goto bad; }
-		n++;
 	}
 	why = "it's damaged";
 	if (r < 0) goto bad;

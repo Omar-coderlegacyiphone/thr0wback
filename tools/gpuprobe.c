@@ -59,7 +59,7 @@
 #include <mach-o/nlist.h>
 #include <mach-o/dyld.h>
 
-#define VERSION   "0.1.147"
+#define VERSION   "0.1.152"
 #define MAX_LINES 240 /* (0.1.72: 140 before; the 32x8 picture and the memories too) */
 #define WORDS     96
 
@@ -1540,7 +1540,7 @@ static int show(const char *file, int secs, void *io, const char *pipe_) {
 	cfref s = NULL;
 	rect_t all;
 	struct timeval a, n;
-	int fd = -1, r, tok, i, pics = 0, sw = 0, bad = 0, first = 0, dot = -1, round = 60, mt = 0;
+	int fd = -1, r, tok, i, pics = 0, sw = 0, bad = 0, first = 0, dot = -1, round = 60, mt = 0, need = 1, idle = 0;
 	pthread_t th;
 	long lv, want;
 	out("show: gpuprobe %s: iOS 1's picture on the screen, for %d s (0: till the end)", VERSION, secs);
@@ -1581,6 +1581,7 @@ static int show(const char *file, int secs, void *io, const char *pipe_) {
 			if (nw && pics && hd[2] == wd) nw = show_rows(p, was, hd[2], hd[3], hd[4], &y0, &y1);
 			else if (nw) wd = hd[2], y0 = 0, y1 = hd[3], memcpy(was, p, (size_t)hd[4] * hd[3]), dot = 9; /* (the first: all of it, on black) */
 			if (nw || (!pics && d != dot)) {
+				need = 1;
 				if ((r = lock(s, 0, &seed)) && !bad++) out("show: lock: error %x", (unsigned)r);
 				if ((at = (uint32_t *)base(s))) {
 					if (nw) {
@@ -1591,9 +1592,16 @@ static int show(const char *file, int secs, void *io, const char *pipe_) {
 				if (!r) (void)unlock(s, 0, &seed);
 			}
 		}
-		if ((r = begin(fb, &tok)) || (r = layer(fb, 0, s, all, all, 0)) || (r = end(fb))) {
+		/* (0.1.152) a swap only when something changed, or each half second: 60 a second was too many for iOS 4's kernel
+		 * ("fCommandPool ... returned NULL"). One that didn't go is tried again at the next turn */
+		if (!need && ++idle < 32) r = 0;
+		else if ((r = begin(fb, &tok)) || (r = layer(fb, 0, s, all, all, 0)) || (r = end(fb))) {
 			if (r != (int)0xe00002d8u && bad++ < 5) out("show: swap %d: error %x", i, (unsigned)r);
-		} else if (!sw++) out("show: the first swap went");
+			need = 1;
+		} else {
+			need = idle = 0;
+			if (!sw++) out("show: the first swap went");
+		}
 		if (++round == 120) { /* (every 2 s) */
 			static int sets;
 			round = 0;

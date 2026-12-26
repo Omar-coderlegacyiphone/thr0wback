@@ -15,6 +15,10 @@
  * (0.1.147) Touch: iOS 4's side reads the finger and sends it here (TOUCH, a pipe). On the main thread the view under it is
  * found (hitTest:forEvent:) and gets mouseDown:, mouseDragged:, mouseUp:, as iOS 1's own window server would do. They carry
  * an event; ours is a made-up one, and the questions about it (GSEventGetLocationInWindow ...) are answered here.
+ * (0.1.152) It crashed SpringBoard twice (the 0.1.150 report): a window that was going away got watched again by its own
+ * goodbye (dealloc calls setContentView: and the like), then was used after it was gone; and iOS 1's UIApplication doesn't
+ * know sharedApplication (the buttons asked it). Now: a window that goes stays out, each one's class is checked before it's
+ * used, and the app is found another way. The drawing thread only works till the main thread has drawn.
  * Every function is looked up by name here, so nothing missing in iOS 1 can stop it from loading.
  */
 #include <stdarg.h>
@@ -321,8 +325,9 @@ extern void **h1_tab(void) __attribute__((visibility("hidden"))); /* where the r
 #define W(n) extern void h1_way##n(void) __attribute__((visibility("hidden")));
 W(0) W(1) W(2) W(3) W(4) W(5) W(6) W(7) W(8) W(9) W(10) W(11)
 static void (*const ways[12])(void) = {h1_way0, h1_way1, h1_way2, h1_way3, h1_way4, h1_way5, h1_way6, h1_way7, h1_way8, h1_way9, h1_way10, h1_way11};
-static id_ wins[24], ctxs[24];
-static int nwins, nctxs, gone_on; /* gone_on: we hear when a window goes */
+static id_ wins[24], wcls[24], ctxs[24]; /* wcls: each window's class when it came (0.1.152) */
+static id_ going[16]; /* (0.1.152) windows in their dealloc right now: it calls watched methods too. Empty again at the next timer */
+static int nwins, nctxs, gone_on, ngoing, lost_; /* gone_on: we hear when a window goes */
 static pthread_mutex_t wmx = PTHREAD_MUTEX_INITIALIZER, dmx = PTHREAD_MUTEX_INITIALIZER;
 
 static int keep(id_ *v, int *n, id_ o) { /* 1: new */
@@ -330,6 +335,7 @@ static int keep(id_ *v, int *n, id_ o) { /* 1: new */
 	for (i = 0; i < *n; i++)
 		if (v[i] == o) return 0;
 	if (*n >= 24) return 0;
+	if (v == wins) wcls[*n] = isa(o);
 	v[(*n)++] = o;
 	return 1;
 }
@@ -337,10 +343,34 @@ static void drop(id_ *v, int *n, id_ o) {
 	int i, k;
 	for (i = 0; i < *n; i++)
 		if (v[i] == o) {
-			for (k = i; k + 1 < *n; k++) v[k] = v[k + 1];
+			for (k = i; k + 1 < *n; k++) {
+				v[k] = v[k + 1];
+				if (v == wins) wcls[k] = wcls[k + 1];
+			}
 			(*n)--;
 			return;
 		}
+}
+static int is_going(id_ o, int back) { /* back: a new one at the same place: no longer going */
+	int i;
+	for (i = 0; i < ngoing; i++)
+		if (going[i] == o) {
+			if (back) going[i] = going[--ngoing];
+			return !back;
+		}
+	return 0;
+}
+/* the windows that are still windows, into w: how many. A place that holds something else now is forgotten */
+static int windows(id_ *w) {
+	int i, n = 0;
+	pthread_mutex_lock(&wmx);
+	for (i = 0; i < nwins;) {
+		if (isa(wins[i]) == wcls[i]) { w[n++] = wins[i++]; continue; }
+		if (lost_++ < 5) note("%d s: a window went without a word: forgotten", (int)secs());
+		drop(wins, &nwins, wins[i]);
+	}
+	pthread_mutex_unlock(&wmx);
+	return n;
 }
 static struct { const char *cls, *sel; int gone; } hooks[12] = {
     {"UIWindow", "initWithContentRect:", 0}, {"UIWindow", "initWithFrame:", 0}, {"UIWindow", "orderFront:", 0}, {"UIWindow", "makeKey:", 0},
@@ -355,8 +385,10 @@ __attribute__((visibility("hidden"))) void h1_rec(id_ self, int n, id_ a) {
 	if (hooks[n].cls[0] == 'U') {
 		if (!C_window || !kind(self, C_window)) return;
 		pthread_mutex_lock(&wmx);
-		if (hooks[n].gone) drop(wins, &nwins, self);
-		else new_ = keep(wins, &nwins, self) && !gone_on;
+		if (hooks[n].gone) {
+			drop(wins, &nwins, self);
+			if (!is_going(self, 0) && ngoing < 16) going[ngoing++] = self;
+		} else if (!is_going(self, n < 2)) new_ = keep(wins, &nwins, self) && !gone_on; /* (0, 1: a new one starts) */
 		pthread_mutex_unlock(&wmx);
 	} else {
 		pthread_mutex_lock(&wmx);
@@ -415,7 +447,7 @@ static void names_of(const char *cls, const char *const *want) {
 	if (cname(c)) note("names: %s: %d said, its parent %s", cls, n, ((id_ *)c)[1] ? cname(((id_ *)c)[1]) : "none");
 }
 static void names_all(void) {
-	static const char *const lw[] = {"ender", "isplay", "raw", "ontents", "ransform", "ublayers", "ontext", "idden", "pacity", "ackground", NULL};
+	static const char *const lw[] = {"ender", "isplay", "raw", "ontents", "ransform", "ublayers", "ontext", "idden", "pacity", "ackground", "resentation", "nimation", NULL};
 	static const char *const vw[] = {"ouse", "itTest", "vent", "ayer", "raw", "isplay", "ender", "indow", NULL};
 	static const char *const sw[] = {"vent", "utton", "indow", "ock", "ctivat", "isplay", "ouse", "ouch", "menuButton", NULL};
 	if (never('n')) return;
@@ -497,8 +529,8 @@ static void roots(void) { /* the windows' layers, the lowest first; without any,
 	float lv[24];
 	id_ wins_[24], ctxs_[24];
 	int i, j, nw, nc;
+	nw = windows(wins_);
 	pthread_mutex_lock(&wmx);
-	for (nw = nwins, i = 0; i < nw; i++) wins_[i] = wins[i];
 	for (nc = nctxs, i = 0; i < nc; i++) ctxs_[i] = ctxs[i];
 	pthread_mutex_unlock(&wmx);
 	nroot = 0;
@@ -644,6 +676,8 @@ static void round1(int main_) {
 		if (!how++) note("no way to draw is left");
 		goto end;
 	}
+	/* (0.1.152) once one is chosen, the other must show a quarter more: no jumping between two that are alike */
+	if (ways2 && usedway >= 0 && pics >= 4 && use != usedway && (usedway ? n1 : n0) >= 0 && (use ? n1 : n0) < (usedway ? n1 : n0) + ((usedway ? n1 : n0) >> 2)) use = usedway;
 	if (ways2) usedway = use;
 	pics++;
 	if (first || (ways2 && more++ < 6))
@@ -668,7 +702,7 @@ end:
 static unsigned t_sleep(unsigned n) { /* (liblockdown's) */
 	static int c;
 	if (++c == 1 || c == 100 || c == 1000) note("%d s: lockdown's wait of %d s made short (%d)", (int)secs(), (int)n, c);
-	nap_us(c < 2000 ? 2000 : 100000);
+	nap_us(c < 4000 ? 2000 : 5000); /* (0.1.152: it was 100 ms after a while: SpringBoard's main thread stood still 1 s a question) */
 	return 0;
 }
 /* ---------- touch (0.1.147) ---------- */
@@ -766,9 +800,7 @@ static void find_under(float x, float y) {
 	float lv[24], f[4];
 	int i, j, n, k = 0;
 	under = under_win = NULL;
-	pthread_mutex_lock(&wmx);
-	for (n = nwins, i = 0; i < n; i++) w[i] = wins[i];
-	pthread_mutex_unlock(&wmx);
+	n = windows(w);
 	for (i = 0; i < n; i++) { /* the highest first; of the same height, the newest */
 		id_ o = w[i];
 		float v = num(o, "windowLevel", 0);
@@ -791,12 +823,35 @@ static void find_under(float x, float y) {
 		return;
 	}
 }
+static id_ the_app(void) { /* (0.1.152) iOS 1's UIApplication doesn't know sharedApplication: UIKit's own UIApp, or up from a window */
+	static id_ *g;
+	static int looked;
+	id_ ac = F.cls("UIApplication"), w[24], o;
+	int i, k, n;
+	if (!looked++) {
+		g = find("UIKit.framework", "_UIApp");
+		note("the app: UIKit's UIApp %s, sharedApplication %s", g ? "found" : "not found", meth(ac, "sharedApplication") ? "yes" : "no");
+	}
+	if (g && *g) return *g;
+	if (meth(ac, "sharedApplication")) return F.send(ac, S("sharedApplication"));
+	for (n = windows(w), i = 0; i < n; i++)
+		for (o = w[i], k = 0; o && k < 20; k++, o = ask(o, "nextResponder"))
+			if (ac && kind(o, ac)) return o;
+	return NULL;
+}
 static void button(int which, int down) { /* the Home button; the power button (only a short press: never iOS 1's own power off) */
 	static uint32_t t_down;
-	id_ ac = F.cls("UIApplication"), app = ac ? F.send(ac, S("sharedApplication")) : NULL;
+	id_ app;
 	static const char *const nm[4] = {"menuButtonDown:", "menuButtonUp:", "lockButtonDown:", "lockButtonUp:"};
 	int k = which == 0x40 ? 0 : which == 0x30 ? 2 : -1;
-	if (k < 0 || !app || never('b')) return;
+	if (k < 0 || never('b')) return;
+	if (!keys) doing('b');
+	app = the_app();
+	if (!keys) done();
+	if (!app) {
+		if (!keys++) note("%d s: a button: the app isn't found", (int)secs());
+		return;
+	}
 	if (k == 2) {
 		uint32_t now = (uint32_t)(long)((F.now() - 1e8 * (double)(long)(F.now() / 1e8)) * 10);
 		if (down) { t_down = now; return; }
@@ -811,6 +866,25 @@ static void button(int which, int down) { /* the Home button; the power button (
 	if (keys <= 10) {
 		done();
 		note("%d s: %s button %s: SpringBoard %s it", (int)secs(), k ? "the power" : "the Home", k ? "pressed" : down ? "down" : "up", meth(app, nm[k + (k ? 0 : !down)]) ? "knows" : "doesn't know");
+	}
+}
+/* (0.1.152) what's on the screen some time after a finger went up, for the report */
+static void after(void) {
+	id_ w[24], l, su;
+	int i, k, n = windows(w), m;
+	note("%d s: after touch %d: %d windows, pictures %d, %d ms each", (int)secs(), touches, n, pics, (int)(took * 1000));
+	for (i = 0; i < n; i++) {
+		float f[4] = {0, 0, 0, 0};
+		char b[260], *p = b, *e = b + sizeof b - 50;
+		l = layer_of(w[i]), su = ask(w[i], "subviews");
+		(void)floats(l, "frame", f, 4);
+		for (m = su && meth(su, "count") ? (int)F.count(su) : 0, k = 0; k < m && k < 6 && p < e; k++) {
+			id_ v = F.at(su, k), vl = layer_of(v);
+			p = put_s(p, e, " ", 1), p = put_s(p, e + 48, cname(isa(v)), 40);
+			if (yes(vl, "isHidden", 0)) p = put_s(p, e + 49, "(-)", 3);
+		}
+		*p = 0;
+		note("  %s at %d, %d, %dx%d, height %d, %s%d%%:%s", cname(isa(w[i])), (int)f[0], (int)f[1], (int)f[2], (int)f[3], (int)num(w[i], "windowLevel", 0), yes(l, "isHidden", 0) ? "hidden, " : "", (int)(num(l, "opacity", 1) * 100), b);
 	}
 }
 static int deliver(void) { /* on the main thread; how many */
@@ -873,19 +947,31 @@ static void *t_reader(void *x) { /* the pipe, on a thread of its own */
 	return NULL;
 }
 
+static volatile int main_drew;
 static void t_timer(void *t, void *x) {
 	static int once;
 	static double hot_to, last;
 	double n = F.now(), wait;
+	static double tell_at;
+	static int told;
 	(void)t, (void)x;
+	pthread_mutex_lock(&wmx);
+	ngoing = 0; /* (no dealloc is under way here) */
+	pthread_mutex_unlock(&wmx);
 	last_main = secs();
 	if (!once++) note("%d s: SpringBoard's main thread is in its loop", (int)secs());
-	if (deliver()) hot_to = F.now() + 1.5;
+	if (deliver()) hot_to = F.now() + 1.5, tell_at = under ? 0 : hot_to + .5;
+	if (tell_at > 0 && n > tell_at) {
+		tell_at = 0;
+		if (told++ < 12) after();
+		if (told < 5 && usedway >= 0) small(pic[usedway]);
+	}
 	hot = n < hot_to;
 	/* (0.1.147) while a finger is there or was just now: as often as it can, but SpringBoard gets its part of the time too */
 	wait = hot ? took * .3 : .5 + took;
 	if (n < last + wait) return;
 	round1(1);
+	if (pics) main_drew = 1;
 	last = F.now();
 }
 static void *t_thread(void *x) {
@@ -895,7 +981,7 @@ static void *t_thread(void *x) {
 		long t;
 		nap_us(1000000);
 		t = secs();
-		if (t - last_main < 20 || never('t')) continue;
+		if (main_drew || t - last_main < 20 || never('t')) continue; /* (0.1.152: once the main thread has drawn, this one never does: two at once isn't safe) */
 		if (!said++) note("%d s: SpringBoard's main thread is busy: a thread of ours draws", (int)t);
 		if (said > 40) nap_us(4000000);
 		round1(0);
