@@ -253,7 +253,8 @@ static void note1(const char *what, const char *name, int e) {
 }
 /* never started: the modem's programs, and the ones that erase */
 static int never1(const char *path) {
-	static const char *const no[] = {"CommCenter", "bbupdater", "obliteration", "reboot", "halt", "shutdown", NULL};
+	static const char *const no[] = {"CommCenter", "bbupdater", "obliteration", "reboot", "halt", "shutdown",
+	                                 "BTServer", "crashreporterd", NULL}; /* (0.1.144) these two: they start others without the translator */
 	const char *b = base(path);
 	int i;
 	for (i = 0; no[i]; i++)

@@ -315,7 +315,7 @@ extern launch_data_t launch_msg(const launch_data_t);
 extern int proc_kmsgbuf(void *buffer, uint32_t buffersize) __attribute__((weak_import));
 #endif
 
-#define VERSION   "0.1.143"
+#define VERSION   "0.1.144"
 #define PAGE      18                          /* report lines per screen */
 #define W         40                          /* screen width */
 #define SHIM_IN   "/usr/lib/thr0wback-pid1.dylib" /* in iOS 3 */
@@ -1351,10 +1351,12 @@ static int vmx_take(pid_t pid, int flagged, char *how, size_t hsz) {
 }
 
 /* (0.1.112) a program stopped at its start, its task port t (ours to keep or give back): its task port made ours, let go */
+static void xc_adopt(mach_port_t t);
 static int vmx_settle(pid_t pid, mach_port_t t, char *how, size_t hsz) {
 	mach_port_t x = MACH_PORT_NULL;
 	kern_return_t k;
 	int ok = 0;
+	xc_adopt(t); /* (0.1.144) */
 	if (!task_get_special_port(t, TASK_KERNEL_PORT, &x) && vmx_ours(x)) {
 		int i;
 		snprintf(how, hsz, "kept");
@@ -1985,6 +1987,10 @@ static int xc_on(void) {
 	if (task_get_exception_ports(mach_task_self(), XC_MASK, xc_old.m, &xc_old.n, xc_old.p, xc_old.b, xc_old.f)) return 0;
 	return !task_set_exception_ports(mach_task_self(), XC_MASK, xc_port, EXCEPTION_DEFAULT, 0);
 }
+/* (0.1.144) iOS 1 running: a program about to start: its crashes come here first */
+static void xc_adopt(mach_port_t t) {
+	if (os1 && xc_going && xc_port && t) (void)task_set_exception_ports(t, XC_MASK, xc_port, EXCEPTION_DEFAULT, 0);
+}
 static void xc_off(void) {
 	mach_msg_type_number_t i;
 	for (i = 0; i < xc_old.n; i++) (void)task_set_exception_ports(mach_task_self(), xc_old.m[i], xc_old.p[i], xc_old.b[i], xc_old.f[i]);
@@ -2284,6 +2290,8 @@ static int repair5(char *err, size_t esz) {
 }
 
 static int risky(const char *name) {
+	if (os1 && (strcasestr(name, "btserver") || strcasestr(name, "bluetooth") || strcasestr(name, "crashreporter"))) return 1; /* (0.1.144: Bluetooth's
+	                                                       * program started another one 705 times in 3 minutes, which can't run) */
 	return strcasestr(name, "commcenter") || strcasestr(name, "obliterat") ||
 	       (os2 && (strcasestr(name, "iapd") || strcasestr(name, "reportcrash"))); /* (0.1.109: its signals hit this process) */ /* (0.1.106) iOS 2's accessory program: crashes at once, and the boot froze after */
 }
@@ -3839,6 +3847,7 @@ static int go(void) {
 		if ((nul = open("/dev/null", O_RDWR)) >= 0) dup2(nul, 0), dup2(nul, 1), dup2(nul, 2);
 		if (nul > 2) close(nul);
 		(void)chdir("/");
+		xc_port = MACH_PORT_NULL, xcn = 0, xcd[0] = 0; /* (0.1.144) the tests' port stayed in the process before the fork: 0.1.143 saw no crash */
 	}
 #else
 	tprocs = getenv("TEST_PROCS") ? fopen(getenv("TEST_PROCS"), "r") : NULL;
@@ -5761,6 +5770,86 @@ static int ios1_notes(char *b, size_t cap) {
 	}
 	return (int)n;
 }
+/* (0.1.144) how iOS 1 draws: its SpringBoard looks for the first iPhone's graphics chip (MBX), which isn't here. The
+ * names (only names) its drawing libraries give, and the ones they ask others for */
+static unsigned long le32(const unsigned char *p); /* (further down) */
+static int draw_name(const char *n) {
+	static const char *const w[] = {"MBX", "CoreSurface", "Framebuffer", "_IOMobile", "_IOService", "_IOConnect", "_gl", "_egl", "EAGL", "_GSEvent", "_GSMain", "_GSScreen", "_LKSurface",
+	                                "_LKRender", "_LKWindowServer", "Display", "Swap", NULL};
+	int i;
+	for (i = 0; w[i]; i++)
+		if (strstr(n, w[i])) return 1;
+	return 0;
+}
+static void W_names1(const char *path, int all) {
+	char q[1100];
+	unsigned char h[8192], *sy = NULL;
+	char *str = NULL;
+	uint32_t i, at = 28, nc, so = 0, sn = 0, to = 0, ts = 0;
+	unsigned n[2] = {0, 0};
+	int fd = -1, u;
+	ssize_t hn;
+	snprintf(q, sizeof q, "%s", path);
+	if ((fd = open(q, O_RDONLY)) < 0) return;
+	if ((hn = pread(fd, h, sizeof h, 0)) < 28 || le32(h) != 0xfeedfaceu) goto out;
+	for (nc = (uint32_t)le32(h + 16), i = 0; i < nc && at + 24 <= (uint32_t)hn; i++) {
+		uint32_t l = (uint32_t)le32(h + at + 4);
+		if (le32(h + at) == 2) so = (uint32_t)le32(h + at + 8), sn = (uint32_t)le32(h + at + 12), to = (uint32_t)le32(h + at + 16), ts = (uint32_t)le32(h + at + 20);
+		if (l < 8 || l > sizeof h) break;
+		at += l;
+	}
+	if (!sn || sn > 100000 || !ts || ts > (4u << 20) || !(sy = malloc(sn * 12)) || !(str = malloc(ts + 1))) goto out;
+	if (pread(fd, sy, sn * 12, (off_t)so) != (ssize_t)(sn * 12) || pread(fd, str, ts, (off_t)to) != (ssize_t)ts) goto out;
+	str[ts] = 0;
+	WF("\n-- %s --\n", strrchr(path, '/') + 1);
+	for (u = 0; u < 2; u++) {
+		WF(u ? "\nasks for:" : "gives:");
+		for (i = 0; i < sn; i++) {
+			const unsigned char *e = sy + 12 * i;
+			uint32_t x = (uint32_t)le32(e);
+			int und = (e[4] & 0x0e) == 0;
+			if ((e[4] & 0xe0) || !(e[4] & 1) || !x || x >= ts || und != u) continue;
+			if (!(all && !u) && !draw_name(str + x)) continue;
+			if (++n[u] <= 220) WF(" %.60s", str + x);
+		}
+		WF(n[u] > 220 ? " ... (%u)" : " (%u)", n[u]);
+	}
+	WF("\n");
+out:
+	free(sy), free(str);
+	close(fd);
+}
+static void W_draw1(void) {
+	static const char *const d[] = {"/System/Library/PrivateFrameworks", "/System/Library/Frameworks", NULL};
+	static const char *const in[] = {"MBX2D", "MBXConnect", "CoreSurface", "LayerKit", "GraphicsServices", "OpenGLES", "IOMobileFramebuffer", "Celestial", NULL};
+	char root[900], q[1100];
+	int i, k;
+#ifdef TEST
+	snprintf(root, sizeof root, "%s/ios1", inst_var ? inst_var : "");
+#else
+	snprintf(root, sizeof root, "/private/var/ios1");
+#endif
+	if (access(root, F_OK)) return;
+	WF("\n== iOS 1: how it draws (names only, 0.1.144) ==\n");
+	for (k = 0; d[k]; k++) {
+		DIR *dh;
+		struct dirent *e;
+		snprintf(q, sizeof q, "%s%s", root, d[k]);
+		if (!(dh = opendir(q))) continue;
+		WF("%s:", strrchr(d[k], '/') + 1);
+		while ((e = readdir(dh)))
+			if (e->d_name[0] != '.') WF(" %.*s", (int)strcspn(e->d_name, "."), e->d_name);
+		WF("\n");
+		closedir(dh);
+	}
+	for (i = 0; in[i]; i++)
+		for (k = 0; d[k]; k++) {
+			snprintf(q, sizeof q, "%s%s/%s.framework/%s", root, d[k], in[i], in[i]);
+			W_names1(q, i < 3 || i == 6);
+		}
+	snprintf(q, sizeof q, "%s/System/Library/CoreServices/SpringBoard.app/SpringBoard", root);
+	W_names1(q, 0);
+}
 static void W_ios1(void) { /* (0.1.135) */
 	static char b[24001];
 	if (ios1_notes(b, 6000) > 0) {
@@ -5775,6 +5864,7 @@ static void W_ios1(void) { /* (0.1.135) */
 		WF("\n== iOS 1 tests (its last install or test) ==\n");
 		WA(b, strlen(b));
 	}
+	W_draw1();
 }
 static void W_stuck(void) {
 	static mimg_t app[3];
