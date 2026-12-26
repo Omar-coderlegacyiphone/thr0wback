@@ -315,7 +315,7 @@ extern launch_data_t launch_msg(const launch_data_t);
 extern int proc_kmsgbuf(void *buffer, uint32_t buffersize) __attribute__((weak_import));
 #endif
 
-#define VERSION   "0.1.148"
+#define VERSION   "0.1.149"
 #define PAGE      18                          /* report lines per screen */
 #define W         40                          /* screen width */
 #define SHIM_IN   "/usr/lib/thr0wback-pid1.dylib" /* in iOS 3 */
@@ -3883,7 +3883,7 @@ static int go(void) {
 	}
 	printf("This starts %s now:\n"
 	       " - iOS 4's %d programs stop, the\n   screen goes black for a while\n"
-	       " - then %s starts: maybe only a\n   black screen or \"Connect to iTunes\"\n"
+	       " - then %s starts, in about a minute\n"
 	       " - nothing on iOS 4 is changed\n"
 	       " - if %s's home screen keeps\n   crashing, it goes back to iOS 4\n   by itself (or the phone restarts\n   by itself: that's OK too)\n"
 	       "Back to iOS 4: hold Power + Home\nfor 10 s. Then Send report (in\nThr0wback: Extras, Tools).\n"
@@ -4856,7 +4856,7 @@ static const char *result(int inside) {
 	if (!inside) return os3f ? "can't look inside iOS 3's folder" : "can't look inside #5 (see 1.)";
 	if (pr.missing[0]) return "NOT READY: iOS 3 file missing";
 	if (!pr.record || pr.risky_left || !pr.helper) return "READY for: ios3_boot prep";
-	if (os1) return "READY: ios3_boot go1 (iOS 1, a try)";
+	if (os1) return "READY: ios3_boot go1 (iOS 1)";
 	return os2 ? "READY: ios3_boot go2 (iOS 2)" : "READY: ios3_boot go";
 }
 
@@ -11044,7 +11044,7 @@ static int install_cmd(void) {
 			printf("4. testing iOS 1 on this phone...\n");
 			return ios1_say();
 		}
-		printf("INSTALLED: iOS 2 is in its folder,\nchecked. Starting it comes in a later\nThr0wback.\n");
+		printf("INSTALLED: iOS 2 is in its folder,\nchecked. Pick iOS 2, then slide.\n");
 		return 0;
 	}
 	printf("4. getting it ready...\n");
@@ -11143,7 +11143,7 @@ int main(int argc, char **argv) {
 		       "       ios3_boot make (makes iOS 3's space, #5: ios3_disk make, asks first)\n"
 		       "       ios3_boot status (one line each: installed, room, work, free)\n"
 		       "       ios3_boot install2, erase2, status2, prep2, go2 (the same for iOS 2.2.1, in a folder)\n"
-		       "       ios3_boot install1, erase1, status1, go1 (iOS 1.0, in a folder; go1: a try)\n");
+		       "       ios3_boot install1, erase1, status1, go1 (the same for iOS 1.0, in a folder)\n");
 		return 1;
 	}
 #ifndef TEST

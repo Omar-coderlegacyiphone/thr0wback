@@ -468,7 +468,7 @@ html,body{height:100%;margin:0;padding:0;background:#1c1d1f;overflow:hidden;-web
 
   var busy=null, where=null, lines=[], url=null, dots=null, ndots=0, sawStart=false;
   var off=0, hidden=0, tools=false; /* 1.13: lines dragged out of view below, lines not shown above; the Tools rows */
-  var GO_TIPS1="A first try of iOS 1. You'll probably see only a black screen.\nWait 4 minutes: the iPhone restarts into iOS 4 by itself. Still black after 5? Hold Power + Home for 10 seconds.\nThen open Thr0wback: Extras, Tools, Send report."; /* 2.67 */
+  var GO_TIPS1="iOS 1 (beta): first three dots, then its lock screen, after about a minute. It has no home screen yet.\nBack to iOS 4: hold Power + Home for 10 seconds. Then open Thr0wback: Extras, Tools, Send report."; /* 2.77 */
   var GO_TIPS="The screen goes black, then iOS 3 starts. In iOS 3, don't use Erase or Reset, and don't connect it to iTunes.\nBack to iOS 4: hold Power + Home for 10 seconds. Then open Thr0wback: Extras, Tools, Send report.";
   function working(id,s){
     if(dots)clearInterval(dots);
@@ -623,7 +623,7 @@ html,body{height:100%;margin:0;padding:0;background:#1c1d1f;overflow:hidden;-web
     say("in_title",(ins==="yes"&&picked?"":"Install ")+OS[osv].name);
     if(ins==="yes"&&osv==="1"){ /* 2.61: in: test it again, or delete it */
       lines=[]; say("in_log",""); inBar(null); say("in_step","");
-      say("in_text","iOS 1.0 is in its folder."+T1+"\n\nTo try to start it: tap the button left of Extras, pick iOS 1, then slide.");
+      say("in_text","iOS 1.0 is in its folder."+T1+"\n\nTo start it: tap the button left of Extras, pick iOS 1, then slide.");
       inBtn("Test"); inState={}; inShow(true); show("in_del",true); return;
     }
     if(ins==="yes"&&picked&&!osv&&place3==="space"){ /* 2.75: iOS 3 on #5: it can go in a folder */
