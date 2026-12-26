@@ -19,7 +19,7 @@ L="$T/ld -arch armv6 -ios_version_min 3.0 -syslibroot $SDK"
 $L -dylib -install_name /usr/lib/thr0wback-pid1.dylib -o $O/pid1.dylib $O/pid1shim.o $O/dylib6.o -lSystem 2>&1 | grep -v 'is deprecated' || true
 $L -dylib -install_name /usr/lib/thr0wback-sb.dylib -o $O/sb.dylib $O/sbhelper.o $O/dylib6.o -lSystem -lobjc -framework IOKit -framework CoreFoundation 2>&1 | grep -v 'is deprecated' || true
 $L -execute -e start -o $O/pidtest $O/crt6.o $O/pidtest.o -lSystem 2>&1 | grep -v 'is deprecated' || true
-# (0.1.141) iOS 1.0's: the helper and the test only (its libobjc is too old for the SpringBoard helper)
+# (0.1.141) iOS 1.0's: the helper and the test; (0.1.146) sb1.c, a drawing helper of its own (its libobjc is too old for sbhelper.c)
 O1=.theos/obj/ios1
 mkdir -p $O1
 $T/clang -target armv6-apple-ios3.0 -c ios2glue/sys1.s -o $O1/sys1.o
@@ -27,12 +27,15 @@ $T/clang $CF -DIOS1=1 -c pid1shim.c -o $O1/pid1shim.o
 $T/clang $CF -DIOS1=1 -c pidtest.c -o $O1/pidtest.o
 $L -dylib -install_name /usr/lib/thr0wback-pid1.dylib -o $O1/pid1.dylib $O1/pid1shim.o $O1/sys1.o $O/dylib6.o -lSystem 2>&1 | grep -v 'is deprecated' || true
 $L -execute -e start -o $O1/pidtest $O/crt6.o $O1/pidtest.o -lSystem 2>&1 | grep -v 'is deprecated' || true
-for f in pid1.dylib pidtest; do $T/ldid -S $O1/$f; done
+$T/clang -target armv6-apple-ios3.0 -c ios2glue/hook1.s -o $O1/hook1.o
+$T/clang $CF -DIOS1=1 -Wall -Wextra -c sb1.c -o $O1/sb1.o
+$L -dylib -install_name /usr/lib/thr0wback-sb.dylib -o $O1/sb.dylib $O1/sb1.o $O1/hook1.o $O1/sys1.o $O/dylib6.o -lSystem 2>&1 | grep -v 'is deprecated' || true
+for f in pid1.dylib pidtest sb.dylib; do $T/ldid -S $O1/$f; done
 for f in pid1.dylib sb.dylib pidtest; do $T/ldid -S $O/$f; done
 ls -l $O/pid1.dylib $O/sb.dylib $O/pidtest
 # (0.1.95) no r9 anywhere in them (it's iOS 2's thread pointer)
 # (0.1.130: a small number between the code, 0000xxxx, reads as "andeq": that's data, not code)
-for f in pid1.dylib sb.dylib pidtest ../ios1/pid1.dylib ../ios1/pidtest; do
+for f in pid1.dylib sb.dylib pidtest ../ios1/pid1.dylib ../ios1/pidtest ../ios1/sb.dylib; do
 	n=$($T/otool -tv $O/$f | tail -n +2 | grep -vE '^[0-9a-f]+[[:space:]]+0000[0-9a-f]{4}[[:space:]]+andeq' | grep -E '[[:space:],{]r9\b|\bsb\b' | grep -cvE 'mov[[:space:]]+r[0-9]+, r9$' || true) # (only reading it, pidtest r9: fine)
 	[ "$n" = 0 ] || { echo "$f uses r9 ($n times)"; exit 1; }
 done

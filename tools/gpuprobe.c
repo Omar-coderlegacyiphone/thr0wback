@@ -59,7 +59,7 @@
 #include <mach-o/nlist.h>
 #include <mach-o/dyld.h>
 
-#define VERSION   "0.1.38"
+#define VERSION   "0.1.146"
 #define MAX_LINES 240 /* (0.1.72: 140 before; the 32x8 picture and the memories too) */
 #define WORDS     96
 
@@ -1287,6 +1287,177 @@ static int gputest(void *objc) {
 	return 0;
 }
 
+/* ---------- 0.1.146: "gpuprobe show <file> <seconds>": iOS 1's picture on the real screen ----------
+ * iOS 1 can't reach this phone's screen. Its helper (sb1.c) writes its picture in a file (16 words: a sign, a count that is
+ * odd while it's being written, width, height, bytes a row, the colors' order; then the dots), and this iOS 4 program,
+ * outside iOS 1's folder, makes it twice as big and shows it, with iOS 4's own way (IOMobileFramebuffer). Until there is a
+ * picture: a dark gray screen with three dots, one after the other lit: so one can see that the screen part works. It
+ * keeps the screen's light on too: nothing in iOS 1 can */
+#include <fcntl.h>
+#include <signal.h>
+#ifndef SHOW_TEST
+static volatile int show_end;
+static void show_stop(int s) { (void)s, show_end = 1; }
+static long show_light(void *io, long to) { /* the light's level now (-1: can't tell); to > 0: made that */
+	static cfref (*prop)(uint32_t, cfref, cfref, uint32_t), (*matching)(const char *), (*str)(cfref, const char *, uint32_t), (*value)(cfref, cfref),
+	    (*mknum)(cfref, long, const void *);
+	static uint32_t (*service)(mach_port_t, cfref);
+	static kern_return_t (*release)(uint32_t), (*set)(uint32_t, cfref);
+	static unsigned char (*num)(cfref, long, void *);
+	static void *(*mdict)(cfref, long, const void *, const void *);
+	static void (*put)(void *, cfref, cfref), (*rel)(cfref);
+	static const void *kcb, *vcb;
+	static int looked;
+	cfref p, b, v, k1, k2, k3;
+	uint32_t e;
+	int32_t now = -1;
+	if (!looked++) {
+		void *cf = dlopen("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation", RTLD_NOW);
+		if (!cf || !io) return -1;
+		*(void **)&prop = dlsym(io, "IORegistryEntryCreateCFProperty"), *(void **)&matching = dlsym(io, "IOServiceMatching");
+		*(void **)&service = dlsym(io, "IOServiceGetMatchingService"), *(void **)&release = dlsym(io, "IOObjectRelease");
+		*(void **)&set = dlsym(io, "IORegistryEntrySetCFProperties"), *(void **)&str = dlsym(cf, "CFStringCreateWithCString");
+		*(void **)&value = dlsym(cf, "CFDictionaryGetValue"), *(void **)&mknum = dlsym(cf, "CFNumberCreate"), *(void **)&num = dlsym(cf, "CFNumberGetValue");
+		*(void **)&mdict = dlsym(cf, "CFDictionaryCreateMutable"), *(void **)&put = dlsym(cf, "CFDictionarySetValue"), *(void **)&rel = dlsym(cf, "CFRelease");
+		kcb = dlsym(cf, "kCFTypeDictionaryKeyCallBacks"), vcb = dlsym(cf, "kCFTypeDictionaryValueCallBacks");
+	}
+	if (!prop || !matching || !service || !release || !set || !str || !value || !mknum || !num || !mdict || !put || !rel || !kcb || !vcb) return -1;
+	if (!(e = service(0, matching("AppleARMBacklight")))) return -1;
+	k1 = str(NULL, "IODisplayParameters", 0x08000100), k2 = str(NULL, "brightness", 0x08000100), k3 = str(NULL, "value", 0x08000100);
+	if (k1 && k2 && k3 && (p = prop(e, k1, NULL, 0))) {
+		if ((b = value(p, k2)) && (v = value(b, k3))) (void)num(v, 3, &now);
+		rel(p);
+	}
+	if (to > 0) {
+		static const char *const ks[3] = {"brightness", "backlight-level", "FadePeriod"};
+		int32_t vs[3];
+		void *d = mdict(NULL, 0, kcb, vcb);
+		int j;
+		vs[0] = (int32_t)to, vs[1] = 255, vs[2] = 0;
+		for (j = 0; j < 3 && d; j++) {
+			cfref k = str(NULL, ks[j], 0x08000100), n = mknum(NULL, 3, &vs[j]);
+			if (k && n) put(d, k, n);
+			if (k) rel(k);
+			if (n) rel(n);
+		}
+		if (d) out("show: the light: %ld, made %ld: %x", (long)now, to, (unsigned)set(e, d)), rel(d);
+	}
+	if (k1) rel(k1);
+	if (k2) rel(k2);
+	if (k3) rel(k3);
+	(void)release(e);
+	return now;
+}
+#endif
+/* the picture p (w x h, bpr bytes a row, info: its colors' order) into the screen's memory at (sw x sh), twice as big (in the
+ * middle if it isn't half of it) */
+static void show_big(uint32_t *at, unsigned sw, unsigned sh, unsigned sr, const uint32_t *p, unsigned w, unsigned h, unsigned bpr, uint32_t info) {
+	unsigned x, y, ox = sw > 2 * w ? (sw - 2 * w) / 2 : 0, oy = sh > 2 * h ? (sh - 2 * h) / 2 : 0;
+	for (y = 0; y < h && 2 * y + 1 + oy < sh; y++) {
+		const uint32_t *q = (const uint32_t *)((const char *)p + (size_t)y * bpr);
+		uint32_t *a = (uint32_t *)((char *)at + (size_t)(2 * y + oy) * sr) + ox, *b = (uint32_t *)((char *)at + (size_t)(2 * y + 1 + oy) * sr) + ox;
+		for (x = 0; x < w && 2 * x + 1 + ox < sw; x++) {
+			uint32_t v = q[x];
+			if (info & 0x2000) v |= 0xff000000u; /* blue, green, red */
+			else if ((info & 0x1f) == 1) v = 0xff000000u | (v & 0xff) << 16 | (v & 0xff00) | (v >> 16 & 0xff); /* red, green, blue, see-through */
+			else v = 0xff000000u | (v >> 24) | (v >> 8 & 0xff00) | (v << 8 & 0xff0000); /* see-through, red, green, blue */
+			a[2 * x] = a[2 * x + 1] = b[2 * x] = b[2 * x + 1] = v;
+		}
+	}
+}
+static void show_dots(uint32_t *at, unsigned sw, unsigned sh, unsigned sr, int lit) {
+	unsigned x, y;
+	int i;
+	for (y = 0; y < sh; y++)
+		for (x = 0; x < sw; x++) ((uint32_t *)((char *)at + (size_t)y * sr))[x] = 0xff202020u;
+	for (i = 0; i < 3; i++)
+		for (y = sh / 2 - 12; y < sh / 2 + 12; y++)
+			for (x = 0; x < 24; x++) ((uint32_t *)((char *)at + (size_t)y * sr))[sw / 2 - 72 + (unsigned)i * 60 + x] = i == lit ? 0xffffffffu : 0xff606060u;
+}
+/* the file's newest whole picture: 1 (and *seq), 0: nothing new, or being written */
+static int show_read(int fd, uint32_t *hd, uint32_t *p, size_t cap, uint32_t *seq) {
+	uint32_t h2[16];
+	size_t n;
+	if (pread(fd, hd, 64, 0) != 64 || hd[0] != 0x53314254u || (hd[1] & 1) || !hd[1] || hd[1] == *seq) return 0;
+	if (hd[2] < 16 || hd[2] > 640 || hd[3] < 16 || hd[3] > 960 || hd[4] < hd[2] * 4 || hd[4] > 4096 || (n = (size_t)hd[4] * hd[3]) > cap) return 0;
+	if (pread(fd, p, n, 64) != (ssize_t)n || pread(fd, h2, 64, 0) != 64 || h2[1] != hd[1]) return 0;
+	*seq = hd[1];
+	return 1;
+}
+#ifndef SHOW_TEST
+static int show(const char *file, int secs, void *io) {
+	void *fw = dlopen("/System/Library/PrivateFrameworks/IOMobileFramebuffer.framework/IOMobileFramebuffer", RTLD_NOW),
+	     *sfl = dlopen("/System/Library/PrivateFrameworks/IOSurface.framework/IOSurface", RTLD_NOW);
+	int (*main_display)(void **), (*default_surface)(void *, int, cfref *), (*begin)(void *, int *), (*layer)(void *, int, cfref, rect_t, rect_t, int),
+	    (*end)(void *), (*lock)(cfref, uint32_t, uint32_t *), (*unlock)(cfref, uint32_t, uint32_t *);
+	size_t (*width)(cfref), (*height)(cfref), (*row)(cfref);
+	void *(*base)(cfref);
+	static uint32_t p[640 * 960], hd[16];
+	uint32_t seq = 0, seed = 0, *at;
+	unsigned w, h, br;
+	void *fb = NULL;
+	cfref s = NULL;
+	rect_t all;
+	struct timeval a, n;
+	int fd = -1, r, tok, i, pics = 0, sw = 0, bad = 0, first = 0, dot = -1, round = 60;
+	long lv, want;
+	out("show: gpuprobe %s: iOS 1's picture on the screen, for %d s", VERSION, secs);
+	if (!fw || !sfl) return out("show: can't load IOMobileFramebuffer or IOSurface"), 1;
+#define D(v, l, n) (*(void **)&v = dlsym(l, n))
+	D(main_display, fw, "IOMobileFramebufferGetMainDisplay"), D(default_surface, fw, "IOMobileFramebufferGetLayerDefaultSurface");
+	D(begin, fw, "IOMobileFramebufferSwapBegin"), D(layer, fw, "IOMobileFramebufferSwapSetLayer"), D(end, fw, "IOMobileFramebufferSwapEnd");
+	D(lock, sfl, "IOSurfaceLock"), D(unlock, sfl, "IOSurfaceUnlock"), D(base, sfl, "IOSurfaceGetBaseAddress");
+	D(width, sfl, "IOSurfaceGetWidth"), D(height, sfl, "IOSurfaceGetHeight"), D(row, sfl, "IOSurfaceGetBytesPerRow");
+#undef D
+	if (!main_display || !default_surface || !begin || !layer || !end || !lock || !unlock || !base || !width || !height || !row)
+		return out("show: its functions aren't there"), 1;
+	if ((r = main_display(&fb)) || !fb) return out("show: the screen: error %x", (unsigned)r), 1;
+	if ((r = default_surface(fb, 0, &s)) || !s) return out("show: the screen's memory: error %x", (unsigned)r), 1;
+	w = (unsigned)width(s), h = (unsigned)height(s), br = (unsigned)row(s);
+	if (w < 320 || h < 480 || w > 4096 || h > 4096 || br < w * 4) return out("show: a strange screen: %ux%u, %u a row", w, h, br), 1;
+	all.x = all.y = 0, all.w = (float)w, all.h = (float)h;
+	lv = show_light(io, 0), want = lv > 100 ? lv : 260;
+	out("show: the screen: %ux%u, %u bytes a row; its light: %ld", w, h, br, lv);
+	signal(SIGTERM, show_stop);
+	gettimeofday(&a, NULL);
+	for (i = 0; !show_end; i++) {
+		long ms;
+		int nw = 0, d;
+		gettimeofday(&n, NULL);
+		ms = (n.tv_sec - a.tv_sec) * 1000L + 1000 + (long)div_u((uint32_t)(1000000 + n.tv_usec - a.tv_usec), 1000) - 2000;
+		if (ms > secs * 1000L) break;
+		if (!(i & 3)) {
+			if (fd < 0) fd = open(file, O_RDONLY);
+			if (fd >= 0) nw = show_read(fd, hd, p, sizeof p, &seq);
+			d = (int)div_u((uint32_t)ms, 500), d -= 3 * (int)div_u((uint32_t)d, 3);
+			if (nw || (!pics && d != dot)) {
+				if ((r = lock(s, 0, &seed)) && !bad++) out("show: lock: error %x", (unsigned)r);
+				if ((at = (uint32_t *)base(s))) {
+					if (nw) {
+						show_big(at, w, h, br, p, hd[2], hd[3], hd[4], hd[5]);
+						if (!pics++) first = (int)div_u((uint32_t)ms, 1000), out("show: iOS 1's first picture is on the screen, after %d s (%ux%u, kind %x)", first, hd[2], hd[3], hd[5]);
+					} else show_dots(at, w, h, br, d), dot = d;
+				} else if (bad++ < 3) out("show: the screen's memory isn't here");
+				if (!r) (void)unlock(s, 0, &seed);
+			}
+		}
+		if ((r = begin(fb, &tok)) || (r = layer(fb, 0, s, all, all, 0)) || (r = end(fb))) {
+			if (r != (int)0xe00002d8u && bad++ < 5) out("show: swap %d: error %x", i, (unsigned)r);
+		} else if (!sw++) out("show: the first swap went");
+		if (++round == 120) { /* (every 2 s) */
+			static int sets;
+			round = 0;
+			lv = show_light(io, 0);
+			if (lv >= 0 && lv < (want >> 1) && sets < 20) sets++, (void)show_light(io, want);
+		}
+		if (i == 600 || i == 6000) out("show: after %ld s: %d swaps, %d pictures, light %ld", (long)div_u((uint32_t)ms, 1000), sw, pics, lv);
+		usleep(15000);
+	}
+	out("show: done: %d swaps, %d pictures, %d errors", sw, pics, bad);
+	return 0;
+}
+#endif
+
 int main(int argc, char **argv) {
 	pthread_mutexattr_t ma;
 	void *objc, *io, *fdn;
@@ -1301,6 +1472,11 @@ int main(int argc, char **argv) {
 	pthread_mutex_init(&mx, &ma);
 	if (dladdr((const void *)main, &di)) self_hdr = (const struct mach_header *)di.dli_fbase;
 	io = dlopen("/System/Library/Frameworks/IOKit.framework/IOKit", RTLD_NOW);
+	if (argc > 3 && !strcmp(argv[1], "show")) { /* (0.1.146) */
+		int t = atoi(argv[3]);
+		alarm((unsigned)(t > 0 && t < 3600 ? t : 180) + 10);
+		return show(argv[2], t > 0 && t < 3600 ? t : 180, io);
+	}
 	if (swap_mode) { /* (0.1.33) ios3_boot go: the screen and its swap only, for the helper */
 		out("gpuprobe %s swap: iOS 4's own swap, held back (iOS 4's screen doesn't change)", VERSION);
 		get_class = io ? (kern_return_t(*)(mach_port_t, char *))dlsym(io, "IOObjectGetClass") : NULL;

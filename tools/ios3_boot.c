@@ -315,7 +315,7 @@ extern launch_data_t launch_msg(const launch_data_t);
 extern int proc_kmsgbuf(void *buffer, uint32_t buffersize) __attribute__((weak_import));
 #endif
 
-#define VERSION   "0.1.145"
+#define VERSION   "0.1.146"
 #define PAGE      18                          /* report lines per screen */
 #define W         40                          /* screen width */
 #define SHIM_IN   "/usr/lib/thr0wback-pid1.dylib" /* in iOS 3 */
@@ -326,6 +326,8 @@ extern int proc_kmsgbuf(void *buffer, uint32_t buffersize) __attribute__((weak_i
 #define SCR_MARK  "/private/var/log/thr0wback-screen.txt" /* in iOS 3: the helper's mark while it draws the screen (0.1.32) */
 #define SCR_SWAP  "/private/var/log/thr0wback-swap.txt"   /* in iOS 3: iOS 4's swap, recorded at go (0.1.33) */
 #define SCR_FRONT "/private/var/log/thr0wback-front.txt"  /* in iOS 3: who draws, SpringBoard says (0.1.58) */
+#define SB1_NOTES "/private/var/log/thr0wback-sb1.txt" /* in iOS 1: its drawing helper's notes (sb1.c, 0.1.146) */
+#define SB1_PIC   "/private/var/log/thr0wback-pic.raw" /* in iOS 1: its picture; gpuprobe show puts it on the screen */
 #define SCR_APP   "/private/var/log/thr0wback-app.txt"    /* in iOS 3: the app that's in front says so (0.1.61) */
 #define OFF_DIR   "/Thr0wback/off"
 #define PREP_FILE "/Thr0wback/prep.txt"
@@ -345,6 +347,8 @@ static int vmx_ok; /* (0.1.101) the memory translator runs */
 static int bind_now; /* (0.1.98) iOS 2: DYLD_BIND_AT_LAUNCH=1 (everything bound before main, as iOS 2's own prebound programs) */
 static int os_ok(void);
 static const char *ios1go = "/private/var/root/thr0wback-ios1-go.txt"; /* (0.1.141) iOS 1's last start: its crashes */
+static pid_t show_pid; /* (0.1.146) gpuprobe show: iOS 1's picture on the screen */
+static const char *showlog = "/private/var/root/thr0wback-show.txt"; /* (0.1.146) what gpuprobe show said */
 static time_t t0;
 static const char *last_os = "/private/var/root/thr0wback-last-os.txt"; /* which iOS go started last: the report's */
 static const char *os_name = "iOS 3", *os_full = "iOS 3.1.3", *os_part = "#5", *os_room = "1 GB", *os_cmd = "";
@@ -2324,6 +2328,8 @@ static const char *probe_res(int st, const char *out, char *res, size_t rsz) {
 	return res;
 }
 
+static void T1(const char *fmt, ...);
+static void ios1_t1(void);
 static void sb2_check(void) {
 	static char out[16384], file[6000];
 	char p[1100], res[80], sh[200], lg[700], last[400] = "";
@@ -2334,12 +2340,12 @@ static void sb2_check(void) {
 	int st, ok, fd;
 	const char *l;
 	if (in3(p, sizeof p, SB_IN) || access(p, F_OK)) return;
-	f += (size_t)snprintf(file + f, sizeof file - f, "iOS 2's SpringBoard helper, %s, at go2\n", VERSION);
+	f += (size_t)snprintf(file + f, sizeof file - f, "%s's SpringBoard helper, %s, at go%s\n", os_name, VERSION, os_cmd);
 	st = probe_exec(argv[0], argv, env1, out, sizeof out);
 	ok = st >= 0 && WIFEXITED(st) && WEXITSTATUS(st) < 120 && !strstr(out, "dyld:");
 	probe_tail(out, sh, sizeof sh, 2, 80);
 	probe_tail(out, lg, sizeof lg, 6, 500);
-	printf("SpringBoard helper in iOS 2: %s%s%s\n", probe_res(st, out, res, sizeof res), ok || !sh[0] ? "" : ": ", ok ? "" : sh);
+	printf("SpringBoard helper in %s: %s%s%s\n", os_name, probe_res(st, out, res, sizeof res), ok || !sh[0] ? "" : ": ", ok ? "" : sh);
 	f += (size_t)snprintf(file + f, sizeof file - f, "1 loaded the usual way: %s%s%s\n", res, lg[0] ? ": " : "", lg);
 	st = probe_exec(argv[0], argv, env2, out, sizeof out);
 	for (l = out; (l = strstr(l, "thr0wback-sb")); l++) { /* its last binding the loader noted */
@@ -2364,7 +2370,8 @@ static void sb2_check(void) {
 		snprintf(sb_res, sizeof sb_res, "ok");
 	f += (size_t)snprintf(file + f, sizeof file - f, "result: %s\n", ok ? "in (SpringBoard gets it)" : "left out (SpringBoard starts without it)");
 	if (f >= sizeof file) f = sizeof file - 1;
-	if ((fd = open(ios2test, O_WRONLY | O_CREAT | O_TRUNC, 0644)) >= 0) (void)write_all(fd, file, f), fsync(fd), close(fd);
+	if (os1) T1("%s", file), ios1_t1(); /* (0.1.146) */
+	else if ((fd = open(ios2test, O_WRONLY | O_CREAT | O_TRUNC, 0644)) >= 0) (void)write_all(fd, file, f), fsync(fd), close(fd);
 }
 
 /* ---------- the prep ---------- */
@@ -3046,6 +3053,11 @@ static void restart(void) {
 	save_kmsg();
 	fsync_in3(OUT3);
 	fsync_in3("/private/var/log/syslog");
+	if (os1) {
+		int sf = open(showlog, O_RDONLY);
+		if (show_pid > 1) (void)kill(show_pid, SIGTERM), usleep(300000);
+		if (sf >= 0) (void)fsync(sf), close(sf);
+	}
 	if (os2) L("iOS 2 memory translator: %lu answered, %lu passed on, %lu unknown\n", vmx_done[0], vmx_done[1], vmx_done[2]);
 	if (os1) L("iOS 1: code in plain memory (0.1.145): let run %lu, writable again %lu, couldn't %lu, both at once %s\n", nx_runs, nx_writes, nx_no,
 	           nx_both < 0 ? "not tried" : nx_both ? "yes" : "no");
@@ -3766,6 +3778,14 @@ static void out_start(const char *when) {
 		return;
 	}
 	(void)fchmod(fd, 0666); /* the programs that run as mobile write to it too */
+	if (os1) { /* (0.1.146) the drawing helper's notes and picture: this start's */
+		static const char *const f1[] = {SB1_NOTES, SB1_PIC};
+		char q[1100];
+		int i;
+		for (i = 0; i < 2; i++)
+			if (!in3(q, sizeof q, f1[i])) (void)unlink(q);
+		(void)unlink(showlog);
+	}
 	n = snprintf(line, sizeof line, "ios3_boot %s go, started %s\n", VERSION, when);
 	(void)write_all(fd, line, (size_t)n);
 	close(fd);
@@ -3794,6 +3814,30 @@ static void out_start(const char *when) {
 	}
 }
 
+static const char *gpuprobe_bin;
+/* (0.1.146) iOS 1's picture on the real screen: "gpuprobe show", an iOS 4 program outside iOS 1's folder, till the end */
+static void show_start(void) {
+	char pic[1100];
+	if (in3(pic, sizeof pic, SB1_PIC)) return;
+	if (access(gpuprobe_bin, X_OK)) {
+		L("iOS 1's screen: gpuprobe isn't there\n");
+		return;
+	}
+#ifndef TEST
+	if ((show_pid = fork()) < 0) L("iOS 1's screen: fork: %s\n", strerror(errno));
+	if (show_pid) return;
+	{
+		const char *a[] = {gpuprobe_bin, "show", pic, "200", NULL};
+		int fd = open(showlog, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+		if (fd >= 0) dup2(fd, 1), dup2(fd, 2);
+		if (fd > 2) close(fd);
+		execv(a[0], (char *const *)a);
+		_exit(127);
+	}
+#else
+	L("(test: gpuprobe show %s)\n", strstr(pic, "/private"));
+#endif
+}
 static void ios1_step(const char *what, int start);
 static int ios1_shim(void);
 static int ios1_stuck(const char *what);
@@ -3998,6 +4042,7 @@ static int go(void) {
 	wd_launchd(l3);
 	if (os2) L("iOS 2 launchd translator: %s\n", vmx_note()); /* (0.1.102) */
 	if (os1) ios1_step("iOS 1 runs (its boot log says the rest)", 1);
+	if (os1) show_start(), L("iOS 1's screen: started (pid %d)\n", (int)show_pid);
 	watch(l3, base, nb < 0 ? 0 : nb);
 	return 0;
 not_started:
@@ -5953,6 +5998,29 @@ static void W_draw1(void) {
 }
 static void W_ios1(void) { /* (0.1.135) */
 	static char b[24001];
+	char q[1100];
+	int fd;
+#ifdef TEST
+	snprintf(q, sizeof q, "%s/ios1%s", inst_var ? inst_var : "", SB1_NOTES);
+#else
+	snprintf(q, sizeof q, "/private/var/ios1%s", SB1_NOTES);
+#endif
+	if (read_file(showlog, b, sizeof b) >= 0 && b[0]) { /* (0.1.146) */
+		WF("\n== iOS 1's screen: what iOS 4's side did, last start (0.1.146) ==\n");
+		WA(b, strlen(b));
+	}
+	if ((fd = open(q, O_RDONLY)) >= 0) { /* (the first part: how it started; then the end) */
+		ssize_t n = read(fd, b, 13000);
+		off_t end = lseek(fd, 0, SEEK_END);
+		WF("\n== iOS 1's screen: what its drawing helper saw, last start (0.1.146) ==\n");
+		if (n > 0) b[n] = 0, WA(b, (size_t)n);
+		if (n > 0 && end > n) {
+			off_t at = end - n > 5000 ? end - 5000 : (off_t)n;
+			if (at > n) WF("\n(... %ld bytes left out ...)\n", (long)(at - n));
+			if ((n = pread(fd, b, 5000, at)) > 0) b[n] = 0, WA(b, (size_t)n);
+		}
+		close(fd);
+	}
 	if (ios1_notes(b, 6000) > 0) {
 		WF("\n== iOS 1: what our helper saw there, last (0.1.143) ==\n");
 		WA(b, strlen(b));
@@ -9696,7 +9764,7 @@ static void os1_setup(void) { /* (0.1.135) iOS 2's way (a folder), its own place
 #else
 	shim_src = "/usr/libexec/thr0wback/ios1/pid1.dylib";
 	test_src = "/usr/libexec/thr0wback/ios1/pidtest";
-	sb_src = "/usr/libexec/thr0wback/ios1/sb.dylib"; /* (there is none yet: its Objective-C is the old kind) */
+	sb_src = "/usr/libexec/thr0wback/ios1/sb.dylib"; /* (0.1.146: sb1.c) */
 #endif
 	os_min_files = 1000; /* (the smallest one: English only) */
 }

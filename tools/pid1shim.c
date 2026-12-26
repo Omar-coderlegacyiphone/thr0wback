@@ -332,6 +332,9 @@ static int has_var(char *const envp[], const char *name) { /* name: with its = *
 static int gets_helper(const char *path) {
 	const char *b = base(path);
 	if (!strcmp(b, "CommCenter")) return 0; /* never the modem */
+#ifdef IOS1
+	return !strcmp(b, "SpringBoard"); /* (0.1.146) its drawing helper (sb1.c), nothing else's */
+#endif
 	if (!strcmp(b, "SpringBoard") || !strcmp(b, "mediaserverd")) return 1;
 #ifndef IOS2
 	/* (0.1.131) configd: Wi-Fi. Not again in this start if it stopped in its first 40 s with the helper in it */
