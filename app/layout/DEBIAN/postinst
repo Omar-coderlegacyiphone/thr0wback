@@ -1,7 +1,15 @@
 #!/bin/sh
-# The app's helper runs ios3_boot as root (only go, web, map and prep) and the old tool's info, disk and log, so the app needs no su.
+# The app's helper runs ios3_boot as root (only the commands the app has buttons for) and the old tool's info, disk and log, so the app needs no su.
 chown 0:0 /Applications/Thr0wback.app/thr0wback-run 2>/dev/null || true
 chmod 4755 /Applications/Thr0wback.app/thr0wback-run 2>/dev/null || true
-# Respring so the new app icon shows up without a manual reboot.
-killall -9 SpringBoard >/dev/null 2>&1 || true
+# In Cydia: its "Restart SpringBoard" button (CYDIA is "<number of its pipe> <version>"), nothing restarts by itself.
+old="$2"
+set -- $CYDIA
+case "$1" in
+'' | *[!0-9]*)
+	# Not in Cydia (iFile, dpkg), so there is no button: only the first install restarts it, or the icon doesn't show up.
+	[ -n "$old" ] || killall -9 SpringBoard >/dev/null 2>&1 || true
+	;;
+*) (eval "echo finish:restart >&$1") 2>/dev/null || true ;;
+esac
 exit 0
