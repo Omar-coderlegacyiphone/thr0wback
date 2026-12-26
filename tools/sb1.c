@@ -12,6 +12,9 @@
  *     slept most of the 3 minutes between its tries to reach it;
  *   - a timer on the main thread draws. If the main thread is stuck for long, a thread of ours draws.
  * Two ways to draw: the layers' own renderInContext:, and our own walk over the layers. The one that shows more is used.
+ * (0.1.147) Touch: iOS 4's side reads the finger and sends it here (TOUCH, a pipe). On the main thread the view under it is
+ * found (hitTest:forEvent:) and gets mouseDown:, mouseDragged:, mouseUp:, as iOS 1's own window server would do. They carry
+ * an event; ours is a made-up one, and the questions about it (GSEventGetLocationInWindow ...) are answered here.
  * Every function is looked up by name here, so nothing missing in iOS 1 can stop it from loading.
  */
 #include <stdarg.h>
@@ -32,6 +35,7 @@
 #define PIC   DIR1 "thr0wback-pic.raw" /* the picture: ios3_boot makes it too */
 #define MARK  DIR1 "thr0wback-screen.txt"
 #define NOTES_MAX 30000
+#define TOUCH DIR1 "thr0wback-touch.fifo" /* (0.1.147) the finger and the buttons, from iOS 4's side (gpuprobe show) */
 #define PW 320
 #define PH 480
 
@@ -136,7 +140,7 @@ static void mark_load(void) {
 	if (n < 0) n = 0;
 	for (i = mkn = 0; i < n; i++) {
 		char c = mk[i];
-		if (c >= 'a' && c <= 'z') note("SpringBoard stopped while the helper did \"%s\" last time: not again", c == 'h' ? "watch windows" : c == 'r' ? "layers' own drawing" : c == 'w' ? "our own drawing" : c == 'n' ? "names" : c == 't' ? "a drawing thread" : "?"), c = (char)(c - 32);
+		if (c >= 'a' && c <= 'z') note("SpringBoard stopped while the helper did \"%s\" last time: not again", c == 'h' ? "watch windows" : c == 'r' ? "layers' own drawing" : c == 'w' ? "our own drawing" : c == 'n' ? "names" : c == 't' ? "a drawing thread" : c == 'm' ? "touch" : c == 'b' ? "a button" : c == 'p' ? "a moving picture" : "?"), c = (char)(c - 32);
 		if (c >= 'A' && c <= 'Z') mk[mkn++] = c;
 		else if (c == '+') mk[mkn++] = c;
 	}
@@ -150,6 +154,10 @@ static void done(void) { if (mkn && mk[mkn - 1] >= 'a') mkn--, mark_save(); }
 static int streq(const char *a, const char *b) {
 	while (*a && *a == *b) a++, b++;
 	return *a == *b;
+}
+static int is_var(const char *e, const char *name) {
+	while (*name) if (*e++ != *name++) return 0;
+	return 1;
 }
 static int has(const char *s, const char *w) {
 	const char *a, *b;
@@ -259,6 +267,8 @@ static struct {
 	id_ *modes;
 	double (*now)(void);
 	int (*mkthread)(pthread_t *, void *, void *(*)(void *), void *);
+	id_ (*data)(void *, const void *, long);
+	unsigned long long (*stamp)(void);
 } F;
 static id_ C_window, C_layer;
 
@@ -406,8 +416,8 @@ static void names_of(const char *cls, const char *const *want) {
 }
 static void names_all(void) {
 	static const char *const lw[] = {"ender", "isplay", "raw", "ontents", "ransform", "ublayers", "ontext", "idden", "pacity", "ackground", NULL};
-	static const char *const vw[] = {"ayer", "raw", "isplay", "ender", "indow", NULL};
-	static const char *const sw[] = {"indow", "ock", "ctivat", "isplay", "ouse", "ouch", "menuButton", NULL};
+	static const char *const vw[] = {"ouse", "itTest", "vent", "ayer", "raw", "isplay", "ender", "indow", NULL};
+	static const char *const sw[] = {"vent", "utton", "indow", "ock", "ctivat", "isplay", "ouse", "ouch", "menuButton", NULL};
 	if (never('n')) return;
 	doing('n');
 	names_of("LKContext", NULL), names_of("LKLayer", lw), names_of("UIWindow", NULL), names_of("UIView", vw);
@@ -419,6 +429,7 @@ static void names_all(void) {
 static uint32_t pic[2][PW * PH], shown[PW * PH];
 static id_ ctx[2];
 static uint32_t info;
+static int hot; /* a finger was there just now: things move */
 static int by_thread; /* the thread of ours draws, not the main one */
 static int walked, tree, w_img, w_draw, w_col, pics, usedway = -1;
 
@@ -517,7 +528,7 @@ static int draw(int w) {
 	int i;
 	if (never(w ? 'w' : 'r')) return -1;
 	if (!w && !F.imeth(C_layer, S("renderInContext:"))) return -1;
-	if (pics < 40 || by_thread) doing(by_thread ? 't' : w ? 'w' : 'r');
+	if (pics < 3 || by_thread) doing(by_thread ? 't' : w ? 'w' : 'r');
 	F.save(g);
 	F.fillrgb(g, 0, 0, 0, 1);
 	F.fill(g, all);
@@ -525,6 +536,13 @@ static int draw(int w) {
 	F.scale(g, 1, -1);
 	walked = w_img = w_draw = w_col = 0;
 	for (i = 0; i < nroot; i++) {
+		if (hot && !by_thread && !never('p') && meth(root[i], "presentationLayer")) { /* (0.1.147) the moving copy, while things move */
+			static int n;
+			id_ m;
+			if (n < 3) doing('p');
+			if ((m = ask(root[i], "presentationLayer"))) root[i] = m;
+			if (n < 3) n++, done();
+		}
 		if (w) walk(g, root[i], 1, 0);
 		else {
 			float f[4] = {0, 0, 0, 0};
@@ -535,7 +553,7 @@ static int draw(int w) {
 		}
 	}
 	F.restore(g);
-	if (pics < 40 || by_thread) done();
+	if (pics < 3 || by_thread) done();
 	return lit(pic[w]);
 }
 
@@ -593,17 +611,16 @@ static void small(const uint32_t *p) { /* the picture, very small, in the notes:
 
 /* ---------- one round ---------- */
 static volatile long last_main;
-static int rounds, how, slow;
+static int rounds, how, hots;
+static double took, hot_s;
 static void round1(int main_) {
 	static int said_none, more;
-	static long next;
 	id_ pool = NULL, pc;
 	int n0 = -1, n1 = -1, use, first, ways2;
 	long t = secs();
 	double a, b;
 	if (pthread_mutex_trylock(&dmx)) return;
 	rounds++, by_thread = !main_;
-	if (t < next) goto out;
 	if ((pc = F.cls("NSAutoreleasePool"))) pool = F.send(F.send(pc, S("alloc")), S("init"));
 	roots();
 	if (!nroot) {
@@ -611,7 +628,7 @@ static void round1(int main_) {
 		goto end;
 	}
 	first = !pics || pics == 5 || pics == 20 || pics == 100;
-	ways2 = usedway < 0 || !(pics % 10); /* (now and then both are tried: the one that shows more) */
+	ways2 = usedway < 0 || pics < 4 || (!hot && !(pics % 25)); /* (now and then both are tried: the one that shows more) */
 	a = F.now();
 	if (first) note("%d s: picture %d, on %s: windows %d, contexts %d, layers to draw %d", (int)t, pics + 1, main_ ? "the main thread" : "a thread of ours", nwins, nctxs, nroot);
 	if (ways2 || usedway == 0) n0 = draw(0);
@@ -625,14 +642,15 @@ static void round1(int main_) {
 	if (use == 1 && n1 < 0) use = 0;
 	if ((use ? n1 : n0) < 0) {
 		if (!how++) note("no way to draw is left");
-		next = t + 5;
 		goto end;
 	}
 	if (ways2) usedway = use;
 	pics++;
 	if (first || (ways2 && more++ < 6))
 		note("  the layers' own way: %d dots lit; ours: %d (layers %d, pictures %d, views %d, colors %d); used: %s; %d ms", n0, n1, walked, w_img, w_draw, w_col, use ? "ours" : "theirs", (int)((b - a) * 1000));
-	if (b - a > .7) slow++, next = t + 2; /* (SpringBoard needs its main thread too) */
+	took = b - a;
+	if (hot && hots++ < 400) hot_s += took;
+	if (hots == 30 || hots == 300) note("%d s: while things move: %d ms a picture (%d)", (int)t, (int)(hot_s * 1000 / hots), hots), hots++;
 	{ /* (a black one only after a real one: until then the screen shows iOS 4's side's three dots) */
 		static int real_, dark;
 		if ((use ? n1 : n0) >= 150) real_ = 1;
@@ -645,7 +663,6 @@ static void round1(int main_) {
 	if (first) small(pic[use]);
 end:
 	if (pool) (void)F.send(pool, S("release"));
-out:
 	pthread_mutex_unlock(&dmx);
 }
 static unsigned t_sleep(unsigned n) { /* (liblockdown's) */
@@ -654,12 +671,222 @@ static unsigned t_sleep(unsigned n) { /* (liblockdown's) */
 	nap_us(c < 2000 ? 2000 : 100000);
 	return 0;
 }
+/* ---------- touch (0.1.147) ---------- */
+typedef struct { float x, y; } pt_;
+typedef struct { uint32_t sign; int kind; float x, y; uint32_t ms; } rec_; /* kind: 1 down, 2 moved, 3 up; 11 a button down, 13 up (x: which) */
+#define T_SIGN 0x48435554u
+static rec_ q[64];
+static int qn, touches, keys;
+static pthread_mutex_t qmx = PTHREAD_MUTEX_INITIALIZER;
+static id_ fake;     /* our event */
+static pt_ at_, down_; /* the finger now, in the window under it; where it went down */
+static float moved_x, moved_y;
+static id_ under, under_win;
+static float win_x, win_y;
+
+#define NGS 9
+typedef struct { const char *name; void *ours, *real; } gs_;
+static gs_ gs[NGS];
+static pt_ t_loc(id_ e) { return e == fake ? at_ : ((pt_ (*)(id_))gs[0].real)(e); }
+static pt_ t_in(id_ e) { return e == fake ? at_ : ((pt_ (*)(id_))gs[1].real)(e); }
+static pt_ t_out(id_ e) { return e == fake ? at_ : ((pt_ (*)(id_))gs[2].real)(e); }
+static int t_clicks(id_ e) { return e == fake ? 1 : ((int (*)(id_))gs[3].real)(e); }
+static int t_chord(id_ e) { return e == fake ? 0 : ((int (*)(id_))gs[4].real)(e); }
+static unsigned long long t_when(id_ e) { return e == fake ? F.stamp() : ((unsigned long long (*)(id_))gs[5].real)(e); }
+static float t_dx(id_ e) { return e == fake ? moved_x : ((float (*)(id_))gs[6].real)(e); }
+static float t_dy(id_ e) { return e == fake ? moved_y : ((float (*)(id_))gs[7].real)(e); }
+static int t_kind(id_ e) { return e == fake ? 3001 : ((int (*)(id_))gs[8].real)(e); }
+static gs_ gs[NGS] = {
+    {"_GSEventGetLocationInWindow", (void *)t_loc, NULL}, {"_GSEventGetInnerMostPathPosition", (void *)t_in, NULL}, {"_GSEventGetOuterMostPathPosition", (void *)t_out, NULL},
+    {"_GSEventGetClickCount", (void *)t_clicks, NULL}, {"_GSEventIsChordingHandEvent", (void *)t_chord, NULL}, {"_GSEventGetTimestamp", (void *)t_when, NULL},
+    {"_GSEventGetDeltaX", (void *)t_dx, NULL}, {"_GSEventGetDeltaY", (void *)t_dy, NULL}, {"_GSEventGetType", (void *)t_kind, NULL},
+};
+/* what library i asks others for that starts with w, in the notes */
+static void wants(uint32_t i, const char *w) {
+	const struct mach_header *h = _dyld_get_image_header(i);
+	const struct nlist *s;
+	const char *str;
+	char b[640], *p = b, *e = b + sizeof b - 60;
+	uint32_t k;
+	tab_t t;
+	if (!tab_of(h, _dyld_get_image_vmaddr_slide(i), &t)) return;
+	s = (const void *)(t.base + t.st->symoff), str = (const void *)(t.base + t.st->stroff);
+	for (k = 0; k < t.st->nsyms && p < e; k++, s++) {
+		uint32_t x = (uint32_t)s->n_un.n_strx;
+		if ((s->n_type & N_STAB) || (s->n_type & N_TYPE) == N_SECT || x >= t.st->strsize || !is_var(str + x, w)) continue;
+		p = put_s(p, e, " ", 1), p = put_s(p, e + 58, str + x + 1, 56);
+	}
+	*p = 0;
+	if (p > b) note("asks for: %s:%s", _dyld_get_image_name(i), b);
+}
+/* the questions about an event come here, in every library there now (called again when there are more) */
+static void gs_point(void) {
+	static uint32_t did;
+	uint32_t i, n = _dyld_image_count();
+	int k, c = 0, d = 0;
+	if (n == did) return;
+	for (k = 0; k < NGS; k++)
+		if (!gs[k].real) gs[k].real = find("GraphicsServices", gs[k].name);
+	for (i = did; i < n; i++) {
+		if (has(_dyld_get_image_name(i), "GraphicsServices")) continue;
+		for (k = 0; k < NGS; k++)
+			if (gs[k].real && (k != 5 || F.stamp)) c += point(i, gs[k].name, gs[k].ours, NULL);
+		if (d < 4 && (has(_dyld_get_image_name(i), "UIKit.framework") || has(_dyld_get_image_name(i), "SpringBoard") || has(_dyld_get_image_name(i), "TelephonyUI"))) d++, wants(i, "_GSEvent");
+	}
+	note("touch: libraries %d to %d: %d questions about an event come here", (int)did, (int)n, c);
+	for (k = 0; k < NGS && !did; k++)
+		if (!gs[k].real) note("touch: iOS 1 has no %s", gs[k].name + 1);
+	did = n;
+}
+static void tell(id_ v, const char *what) { /* v, or the first view around it that knows the word */
+	int i;
+	for (i = 0; v && i < 30; i++, v = ask(v, "superview"))
+		if (meth(v, what)) {
+			(void)F.send(v, S(what), fake);
+			return;
+		}
+}
+static id_ hit_own(id_ l, float x, float y, int deep) { /* the deepest view there, by the layers' places */
+	float b[4], p[4] = {0, 0, 0, 0}, a[4] = {.5f, .5f, 0, 0};
+	id_ su, de, h;
+	int n;
+	if (!l || deep > 40 || yes(l, "isHidden", 0) || floats(l, "bounds", b, 4) != 4) return NULL;
+	if (!floats(l, "position", p, 4)) p[0] = b[2] / 2, p[1] = b[3] / 2;
+	(void)floats(l, "anchorPoint", a, 4);
+	x -= p[0] - a[0] * b[2] - b[0], y -= p[1] - a[1] * b[3] - b[1];
+	if (x < b[0] || y < b[1] || x >= b[0] + b[2] || y >= b[1] + b[3]) return NULL;
+	su = ask(l, "sublayers");
+	for (n = su ? (int)F.count(su) : 0; n-- > 0;)
+		if ((h = hit_own(F.at(su, n), x, y, deep + 1))) return h;
+	de = ask(l, "delegate");
+	return de && meth(de, "mouseDown:") ? de : NULL;
+}
+static void find_under(float x, float y) {
+	id_ w[24], l, h;
+	float lv[24], f[4];
+	int i, j, n, k = 0;
+	under = under_win = NULL;
+	pthread_mutex_lock(&wmx);
+	for (n = nwins, i = 0; i < n; i++) w[i] = wins[i];
+	pthread_mutex_unlock(&wmx);
+	for (i = 0; i < n; i++) { /* the highest first; of the same height, the newest */
+		id_ o = w[i];
+		float v = num(o, "windowLevel", 0);
+		for (j = k; j > 0 && lv[j - 1] <= v; j--) w[j] = w[j - 1], lv[j] = lv[j - 1];
+		w[j] = o, lv[j] = v, k++;
+	}
+	for (i = 0; i < n; i++) {
+		method_ *m = meth(w[i], "hitTest:forEvent:");
+		if (!(l = layer_of(w[i])) || yes(l, "isHidden", 0) || num(l, "opacity", 1) < .01f || floats(l, "frame", f, 4) != 4) continue;
+		if (x < f[0] || y < f[1] || x >= f[0] + f[2] || y >= f[1] + f[3]) continue;
+		at_.x = x - f[0], at_.y = y - f[1];
+		h = NULL;
+		if (m && m->types && m->types[0] == '@') h = ((id_ (*)(id_, const char *, pt_, id_))F.send)(w[i], S("hitTest:forEvent:"), at_, fake);
+		if (!h || h == w[i]) {
+			id_ h2 = hit_own(l, x, y, 0);
+			if (h2) h = h2;
+		}
+		if (!h || (h == w[i] && i + 1 < n)) continue; /* (an empty one on top) */
+		under = h, under_win = w[i], win_x = f[0], win_y = f[1];
+		return;
+	}
+}
+static void button(int which, int down) { /* the Home button; the power button (only a short press: never iOS 1's own power off) */
+	static uint32_t t_down;
+	id_ ac = F.cls("UIApplication"), app = ac ? F.send(ac, S("sharedApplication")) : NULL;
+	static const char *const nm[4] = {"menuButtonDown:", "menuButtonUp:", "lockButtonDown:", "lockButtonUp:"};
+	int k = which == 0x40 ? 0 : which == 0x30 ? 2 : -1;
+	if (k < 0 || !app || never('b')) return;
+	if (k == 2) {
+		uint32_t now = (uint32_t)(long)((F.now() - 1e8 * (double)(long)(F.now() / 1e8)) * 10);
+		if (down) { t_down = now; return; }
+		if (now - t_down > 7) return;
+		if (keys++ < 10) doing('b');
+		if (meth(app, nm[2])) (void)F.send(app, S(nm[2]), fake);
+		if (meth(app, nm[3])) (void)F.send(app, S(nm[3]), fake);
+	} else {
+		if (keys++ < 10) doing('b');
+		if (meth(app, nm[down ? 0 : 1])) (void)F.send(app, S(nm[down ? 0 : 1]), fake);
+	}
+	if (keys <= 10) {
+		done();
+		note("%d s: %s button %s: SpringBoard %s it", (int)secs(), k ? "the power" : "the Home", k ? "pressed" : down ? "down" : "up", meth(app, nm[k + (k ? 0 : !down)]) ? "knows" : "doesn't know");
+	}
+}
+static int deliver(void) { /* on the main thread; how many */
+	rec_ v[64];
+	int i, n;
+	pthread_mutex_lock(&qmx);
+	for (n = qn, i = 0; i < n; i++) v[i] = q[i];
+	qn = 0;
+	pthread_mutex_unlock(&qmx);
+	if (!n || !fake) return 0;
+	gs_point();
+	for (i = 0; i < n; i++) {
+		float x = v[i].x * PW, y = v[i].y * PH;
+		int first = touches < 12;
+		if (v[i].kind > 10) { button((int)v[i].x, v[i].kind == 11); continue; }
+		if (never('m')) continue;
+		if (v[i].kind == 1) {
+			touches++;
+			if (first) doing('m');
+			find_under(x, y);
+			moved_x = moved_y = 0, down_ = at_;
+			if (under) (void)F.send(under, S("retain"));
+			if (touches <= 40) {
+				id_ u = under, u2 = u ? ask(u, "superview") : NULL, u3 = u2 ? ask(u2, "superview") : NULL;
+				note("%d s: touch %d at %d, %d: %s in %s in %s, window %s", (int)secs(), touches, (int)x, (int)y, u ? cname(isa(u)) : "nothing", u2 ? cname(isa(u2)) : "-", u3 ? cname(isa(u3)) : "-", under_win ? cname(isa(under_win)) : "-");
+			}
+			if (under) tell(under, "mouseDown:");
+		} else if (under) {
+			if (first) doing('m');
+			moved_x = x - win_x - at_.x, moved_y = y - win_y - at_.y;
+			at_.x = x - win_x, at_.y = y - win_y;
+			if (v[i].kind == 2) tell(under, "mouseDragged:");
+			else {
+				id_ u = under;
+				under = NULL;
+				tell(u, "mouseUp:");
+				if (touches <= 40) note("  up at %d, %d (moved %d, %d)", (int)x, (int)y, (int)(at_.x - down_.x), (int)(at_.y - down_.y));
+				(void)F.send(u, S("release"));
+			}
+		}
+		if (first) done();
+	}
+	return n;
+}
+static void *t_reader(void *x) { /* the pipe, on a thread of its own */
+	int fd = k_open(TOUCH, O_RDONLY), n, got = 0;
+	rec_ v;
+	(void)x;
+	if (fd < 0) { note("touch: can't open its pipe (%d)", fd); return NULL; }
+	note("touch: iOS 4's side is there");
+	while ((n = k_read(fd, &v, sizeof v)) == (int)sizeof v) {
+		if (v.sign != T_SIGN || v.kind < 1 || v.kind > 13) continue;
+		if (!got++) note("%d s: touch: the first one came (kind %d)", (int)secs(), v.kind);
+		pthread_mutex_lock(&qmx);
+		if (v.kind == 2 && qn && q[qn - 1].kind == 2) q[qn - 1] = v; /* (only the newest place) */
+		else if (qn < 64) q[qn++] = v;
+		pthread_mutex_unlock(&qmx);
+	}
+	note("touch: the pipe ended (%d)", n);
+	return NULL;
+}
+
 static void t_timer(void *t, void *x) {
 	static int once;
+	static double hot_to, last;
+	double n = F.now(), wait;
 	(void)t, (void)x;
 	last_main = secs();
 	if (!once++) note("%d s: SpringBoard's main thread is in its loop", (int)secs());
+	if (deliver()) hot_to = F.now() + 1.5;
+	hot = n < hot_to;
+	/* (0.1.147) while a finger is there or was just now: as often as it can, but SpringBoard gets its part of the time too */
+	wait = hot ? took * .3 : .5 + took;
+	if (n < last + wait) return;
 	round1(1);
+	last = F.now();
 }
 static void *t_thread(void *x) {
 	int said = 0;
@@ -692,7 +919,7 @@ static int load_all(void) {
 	N(alpha, cg, "_CGContextSetAlpha"), N(image, cg, "_CGContextDrawImage"), N(imgtype, cg, "_CGImageGetTypeID"), N(coltype, cg, "_CGColorGetTypeID");
 	N(type, cf, "_CFGetTypeID"), N(count, cf, "_CFArrayGetCount"), N(at, cf, "_CFArrayGetValueAtIndex"), N(timer, cf, "_CFRunLoopTimerCreate");
 	N(loop, cf, "_CFRunLoopGetCurrent"), N(add, cf, "_CFRunLoopAddTimer"), N(modes, cf, "_kCFRunLoopCommonModes"), N(now, cf, "_CFAbsoluteTimeGetCurrent");
-	N(mkthread, "libSystem", "_pthread_create");
+	N(mkthread, "libSystem", "_pthread_create"), N(data, cf, "_CFDataCreate"), N(stamp, "GraphicsServices", "_GSCurrentEventTimestamp");
 #define M(f) if (!F.f) miss = #f
 	M(cls); M(sel); M(send); M(stret); M(imeth); M(bitmap); M(rgb); M(save); M(restore); M(translate); M(scale); M(concat); M(fillrgb); M(fill); M(clip);
 	M(fillcg); M(alpha); M(image); M(imgtype); M(coltype); M(type); M(count); M(at); M(now);
@@ -728,10 +955,17 @@ static void begin(const char *from) {
 	if (!ok) return;
 	last_main = secs() + 25; /* (it has its own start to do first) */
 	if (F.timer && F.loop && F.add && F.modes) {
-		id_ t = F.timer(NULL, F.now() + 3, .3, 0, 0, t_timer, NULL);
+		id_ t = F.timer(NULL, F.now() + 3, .025, 0, 0, t_timer, NULL);
 		if (t) F.add(F.loop(), t, *F.modes);
 		note("the drawing timer: %s", t ? "set" : "can't");
 	} else note("the drawing timer: no way to make one");
+	if (F.data && F.mkthread && !never('m')) { /* (0.1.147) */
+		static const char zero[512];
+		fake = F.data(NULL, zero, sizeof zero);
+		gs_point();
+		k = fake ? F.mkthread(&th, NULL, t_reader, NULL) : -1;
+		note("touch: %s", k ? "can't" : "ready");
+	}
 	if (F.mkthread) k = F.mkthread(&th, NULL, t_thread, NULL), note("the second way (a thread): %s", k ? "can't" : "ready");
 }
 static void *real_main, *real_server;
@@ -742,10 +976,6 @@ static int t_main(int argc, char **argv, id_ a, id_ b) {
 static id_ t_server(id_ a, id_ b, id_ c, id_ d) {
 	begin("LKPurpleServerStart");
 	return ((id_ (*)(id_, id_, id_, id_))real_server)(a, b, c, d);
-}
-static int is_var(const char *e, const char *name) {
-	while (*name) if (*e++ != *name++) return 0;
-	return 1;
 }
 __attribute__((constructor)) static void start(int argc, char **argv, char **envp) {
 	const char *me, *q;

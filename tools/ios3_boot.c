@@ -315,7 +315,7 @@ extern launch_data_t launch_msg(const launch_data_t);
 extern int proc_kmsgbuf(void *buffer, uint32_t buffersize) __attribute__((weak_import));
 #endif
 
-#define VERSION   "0.1.146"
+#define VERSION   "0.1.147"
 #define PAGE      18                          /* report lines per screen */
 #define W         40                          /* screen width */
 #define SHIM_IN   "/usr/lib/thr0wback-pid1.dylib" /* in iOS 3 */
@@ -328,6 +328,7 @@ extern int proc_kmsgbuf(void *buffer, uint32_t buffersize) __attribute__((weak_i
 #define SCR_FRONT "/private/var/log/thr0wback-front.txt"  /* in iOS 3: who draws, SpringBoard says (0.1.58) */
 #define SB1_NOTES "/private/var/log/thr0wback-sb1.txt" /* in iOS 1: its drawing helper's notes (sb1.c, 0.1.146) */
 #define SB1_PIC   "/private/var/log/thr0wback-pic.raw" /* in iOS 1: its picture; gpuprobe show puts it on the screen */
+#define SB1_TOUCH "/private/var/log/thr0wback-touch.fifo" /* to iOS 1: the finger and the buttons (a pipe, 0.1.147) */
 #define SCR_APP   "/private/var/log/thr0wback-app.txt"    /* in iOS 3: the app that's in front says so (0.1.61) */
 #define OFF_DIR   "/Thr0wback/off"
 #define PREP_FILE "/Thr0wback/prep.txt"
@@ -3741,10 +3742,7 @@ static void watch(pid_t l3, proc_t_ *prev, int np) {
 			if (!os1 && !gt && ((sb_pid && has_pid(cur, nc, sb_pid) && el - sb_t >= 40) || el >= 150))
 				gt = 1, gpu_test(el, sb_pid && has_pid(cur, nc, sb_pid) ? el - sb_t : -1);
 		}
-		if (os1 && el >= 180) { /* (0.1.141) a try: back to iOS 4 by itself */
-			L("%5ld end: iOS 1's 3 minutes are over\n", el);
-			break;
-		}
+		/* (0.1.147: iOS 1 no longer ends after 3 minutes) */
 		/* a SpringBoard that keeps crashing won't get better, and about 5.5 minutes without one the
 		 * watchdog restarts the phone (0.1.11), which leaves #5 not closed properly: stop first, cleanly */
 		if (!sb_ok && (sb_n >= 8 || el >= 240)) {
@@ -3784,6 +3782,10 @@ static void out_start(const char *when) {
 		int i;
 		for (i = 0; i < 2; i++)
 			if (!in3(q, sizeof q, f1[i])) (void)unlink(q);
+		if (!in3(q, sizeof q, SB1_TOUCH)) { /* (0.1.147) */
+			(void)unlink(q);
+			if (mkfifo(q, 0666)) L("iOS 1's touch: can't make its pipe (%s)\n", strerror(errno));
+		}
 		(void)unlink(showlog);
 	}
 	n = snprintf(line, sizeof line, "ios3_boot %s go, started %s\n", VERSION, when);
@@ -3817,8 +3819,8 @@ static void out_start(const char *when) {
 static const char *gpuprobe_bin;
 /* (0.1.146) iOS 1's picture on the real screen: "gpuprobe show", an iOS 4 program outside iOS 1's folder, till the end */
 static void show_start(void) {
-	char pic[1100];
-	if (in3(pic, sizeof pic, SB1_PIC)) return;
+	char pic[1100], tou[1100];
+	if (in3(pic, sizeof pic, SB1_PIC) || in3(tou, sizeof tou, SB1_TOUCH)) return;
 	if (access(gpuprobe_bin, X_OK)) {
 		L("iOS 1's screen: gpuprobe isn't there\n");
 		return;
@@ -3827,7 +3829,7 @@ static void show_start(void) {
 	if ((show_pid = fork()) < 0) L("iOS 1's screen: fork: %s\n", strerror(errno));
 	if (show_pid) return;
 	{
-		const char *a[] = {gpuprobe_bin, "show", pic, "200", NULL};
+		const char *a[] = {gpuprobe_bin, "show", pic, "0", tou, NULL};
 		int fd = open(showlog, O_WRONLY | O_CREAT | O_TRUNC, 0644);
 		if (fd >= 0) dup2(fd, 1), dup2(fd, 2);
 		if (fd > 2) close(fd);
@@ -3884,7 +3886,7 @@ static int go(void) {
 	       "Back to iOS 4: hold Power + Home\nfor 10 s. Then Send report (in\nThr0wback: Extras, Tools).\n"
 	       "In %s: don't use Erase or Reset,\nand don't connect it to iTunes.\n",
 	       os_name, n, os_name, os_name, os_name);
-	if (os1) printf("iOS 1: a first try, 3 minutes, then the\nphone restarts into iOS 4 by itself.\n");
+	if (os1) printf("iOS 1: first three dots, then its lock\nscreen, after about a minute.\n");
 	if (!ask_yes()) {
 		dev_down();
 		unmount5();
@@ -11041,7 +11043,7 @@ int main(int argc, char **argv) {
 		       "       ios3_boot make (makes iOS 3's space, #5: ios3_disk make, asks first)\n"
 		       "       ios3_boot status (one line each: installed, room, work, free)\n"
 		       "       ios3_boot install2, erase2, status2, prep2, go2 (the same for iOS 2.2.1, in a folder)\n"
-		       "       ios3_boot install1, erase1, status1, go1 (iOS 1.0, in a folder; go1: a try, 3 minutes)\n");
+		       "       ios3_boot install1, erase1, status1, go1 (iOS 1.0, in a folder; go1: a try)\n");
 		return 1;
 	}
 #ifndef TEST

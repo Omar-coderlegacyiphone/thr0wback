@@ -59,7 +59,7 @@
 #include <mach-o/nlist.h>
 #include <mach-o/dyld.h>
 
-#define VERSION   "0.1.146"
+#define VERSION   "0.1.147"
 #define MAX_LINES 240 /* (0.1.72: 140 before; the 32x8 picture and the memories too) */
 #define WORDS     96
 
@@ -1351,9 +1351,10 @@ static long show_light(void *io, long to) { /* the light's level now (-1: can't 
 #endif
 /* the picture p (w x h, bpr bytes a row, info: its colors' order) into the screen's memory at (sw x sh), twice as big (in the
  * middle if it isn't half of it) */
-static void show_big(uint32_t *at, unsigned sw, unsigned sh, unsigned sr, const uint32_t *p, unsigned w, unsigned h, unsigned bpr, uint32_t info) {
+static void show_big(uint32_t *at, unsigned sw, unsigned sh, unsigned sr, const uint32_t *p, unsigned w, unsigned h, unsigned bpr, uint32_t info,
+                     unsigned y0, unsigned y1) { /* (rows y0 to y1, not y1 itself) */
 	unsigned x, y, ox = sw > 2 * w ? (sw - 2 * w) / 2 : 0, oy = sh > 2 * h ? (sh - 2 * h) / 2 : 0;
-	for (y = 0; y < h && 2 * y + 1 + oy < sh; y++) {
+	for (y = y0; y < y1 && y < h && 2 * y + 1 + oy < sh; y++) {
 		const uint32_t *q = (const uint32_t *)((const char *)p + (size_t)y * bpr);
 		uint32_t *a = (uint32_t *)((char *)at + (size_t)(2 * y + oy) * sr) + ox, *b = (uint32_t *)((char *)at + (size_t)(2 * y + 1 + oy) * sr) + ox;
 		for (x = 0; x < w && 2 * x + 1 + ox < sw; x++) {
@@ -1384,24 +1385,165 @@ static int show_read(int fd, uint32_t *hd, uint32_t *p, size_t cap, uint32_t *se
 	*seq = hd[1];
 	return 1;
 }
+/* what's new in it since the last one (kept): only those rows are made big (0.1.147) */
+static int show_rows(const uint32_t *p, uint32_t *was, unsigned w, unsigned h, unsigned bpr, unsigned *y0, unsigned *y1) {
+	unsigned a = 0, b = h;
+	const char *q = (const char *)p;
+	char *o = (char *)was;
+	while (a < h && !memcmp(q + (size_t)a * bpr, o + (size_t)a * bpr, w * 4)) a++;
+	if (a == h) return 0;
+	while (b > a + 1 && !memcmp(q + (size_t)(b - 1) * bpr, o + (size_t)(b - 1) * bpr, w * 4)) b--;
+	memcpy(o + (size_t)a * bpr, q + (size_t)a * bpr, (size_t)(b - a) * bpr);
+	*y0 = a, *y1 = b;
+	return 1;
+}
 #ifndef SHOW_TEST
-static int show(const char *file, int secs, void *io) {
+/* ---------- 0.1.147: the finger and the buttons ----------
+ * iOS 1 can't read this phone's touch screen. This side can, iOS 4's own way: IOKit's HID event system, the one iOS 4's
+ * SpringBoard uses (it's stopped now). Each finger event goes to iOS 1's helper through a pipe (a file made with mkfifo in
+ * iOS 1's folder): sign, kind (1 down, 2 moved, 3 up; 11 a button down, 13 up), x and y from 0 to 1 (a button: which), ms.
+ * If no finger event came in 30 s, the touch screen's own library (MultitouchSupport) is asked too. */
+typedef struct { uint32_t sign; int kind; float x, y; uint32_t ms; } trec_t;
+static struct {
+	int fd, down, n, sent, lost, src, raws, keys; /* src: who gave the first one (1: HID, 2: the library) */
+	float x, y;
+	pthread_mutex_t mx;
+	int (*type)(void *), (*num)(void *, int);
+	uint64_t (*fl)(void *, int);
+	void *(*kids)(void *);
+	long (*count)(void *);
+	void *(*at)(void *, long);
+} tc = {.fd = -1, .mx = PTHREAD_MUTEX_INITIALIZER};
+static void touch_send(int kind, float x, float y) {
+	trec_t r;
+	r.sign = 0x48435554u, r.kind = kind, r.x = x, r.y = y, r.ms = us_now();
+	if (tc.fd < 0) return;
+	if (write(tc.fd, &r, sizeof r) == (ssize_t)sizeof r) tc.sent++;
+	else tc.lost++;
+}
+static void touch_now(int src, int on, float x, float y) { /* one finger's place: down, moved or up */
+	pthread_mutex_lock(&tc.mx);
+	if (!tc.src) tc.src = src, out("touch: the first finger event, from %s", src == 1 ? "iOS 4's HID events" : "the touch screen's library");
+	if (tc.src == src) {
+		tc.n++;
+		if (on && !(x >= -0.2f && x <= 1.2f && y >= -0.2f && y <= 1.2f)) on = tc.down, x = tc.x, y = tc.y;
+		if (on && !tc.down) tc.down = 1, touch_send(1, x, y);
+		else if (on && (x != tc.x || y != tc.y)) touch_send(2, x, y);
+		else if (!on && tc.down) tc.down = 0, x = tc.x, y = tc.y, touch_send(3, x, y);
+		if (on) tc.x = x, tc.y = y;
+	}
+	pthread_mutex_unlock(&tc.mx);
+}
+/* a HID number with a fraction: a float in this phone's IOKit; if it doesn't look like one, a double */
+static float hid_f(void *e, int f) {
+	union { uint64_t u; uint32_t w[2]; float f; double d; } v;
+	v.u = tc.fl(e, f);
+	if (v.w[0] && !(v.f > 1e-6f && v.f < 4096.f) && v.d > -1 && v.d < 4096) return (float)v.d;
+	return v.f;
+}
+static void hid_event(void *target, void *ref, void *service, void *e) {
+	int t;
+	(void)target, (void)ref, (void)service;
+	if (!e) return;
+	t = tc.type(e);
+	if (t == 11) { /* a finger (digitizer): the hand, with its fingers in it */
+		void *k = tc.kids ? tc.kids(e) : NULL, *f = e;
+		int on = tc.num(e, 0xb0009), i, n = k ? (int)tc.count(k) : 0;
+		float x, y;
+		for (i = 0; i < n; i++) {
+			void *c = tc.at(k, i);
+			if (c && tc.type(c) == 11 && (f == e || (!on && tc.num(c, 0xb0009)))) f = c, on = tc.num(c, 0xb0009);
+		}
+		x = hid_f(f, 0xb0000), y = hid_f(f, 0xb0001);
+		if (tc.raws++ < 12) {
+			union { float f; uint32_t w; } a, b;
+			a.f = x, b.f = y;
+			out("touch: event %d: fingers %d, down %d, mask %x, at %d/1000, %d/1000 (%x %x)", tc.raws, n, on, (unsigned)tc.num(f, 0xb0007), (int)(x * 1000), (int)(y * 1000), a.w, b.w);
+		}
+		touch_now(1, on, x, y);
+	} else if (t == 3) { /* a button */
+		int page = tc.num(e, 0x30000), use = tc.num(e, 0x30001), dn = tc.num(e, 0x30002);
+		if (tc.keys++ < 12) out("touch: button %x of %x: %s", (unsigned)use, (unsigned)page, dn ? "down" : "up");
+		if (page == 12 && (use == 0x40 || use == 0x30)) touch_send(dn ? 11 : 13, (float)use, 0);
+	}
+}
+static void *hid_thread(void *io) {
+	void *cf = dlopen("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation", RTLD_NOW), *sys;
+	void *(*make)(void *);
+	unsigned char (*open_)(void *, void (*)(void *, void *, void *, void *), void *, void *, void *), ok;
+	void (*run)(void);
+	if (!cf || !io) return NULL;
+#define D(v, l, n) (*(void **)&v = dlsym(l, n))
+	D(make, io, "IOHIDEventSystemCreate"), D(open_, io, "IOHIDEventSystemOpen"), D(run, cf, "CFRunLoopRun");
+	D(tc.type, io, "IOHIDEventGetType"), D(tc.num, io, "IOHIDEventGetIntegerValue"), D(tc.fl, io, "IOHIDEventGetFloatValue"), D(tc.kids, io, "IOHIDEventGetChildren");
+	D(tc.count, cf, "CFArrayGetCount"), D(tc.at, cf, "CFArrayGetValueAtIndex");
+	if (!make || !open_ || !run || !tc.type || !tc.num || !tc.fl || !tc.count || !tc.at) {
+		out("touch: iOS 4's HID events: a function isn't there (%d%d%d%d%d%d)", !!make, !!open_, !!run, !!tc.type, !!tc.num, !!tc.fl);
+		return NULL;
+	}
+	if (!(sys = make(NULL))) {
+		out("touch: iOS 4's HID events: can't make them");
+		return NULL;
+	}
+	ok = open_(sys, hid_event, NULL, NULL, NULL);
+	out("touch: iOS 4's HID events: %s", ok ? "open" : "NOT open");
+	for (;;) run(), usleep(200000); /* (it comes back when there's nothing to wait for on this thread: they come on their own then) */
+	return NULL;
+}
+/* the library's way: a list of fingers. The first one's words as known from others' work: its state at 16, x at 28, y at 32
+ * (from the bottom up) */
+static int mt_frame(void *dev, void *d, int n, double at, int frame) {
+	const uint8_t *b = (const uint8_t *)d;
+	static int said;
+	float x = 0, y = 0;
+	int st = 0;
+	(void)dev, (void)at, (void)frame;
+	if (n > 0 && b) {
+		memcpy(&st, b + 16, 4), memcpy(&x, b + 28, 4), memcpy(&y, b + 32, 4);
+		if (said++ < 6) {
+			uint32_t w[14];
+			memcpy(w, b, sizeof w);
+			out("touch: library: fingers %d: %x %x %x %x %x %x %x %x %x %x %x %x %x %x", n, w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7], w[8], w[9], w[10], w[11], w[12], w[13]);
+		}
+	}
+	touch_now(2, n > 0 && st >= 3 && st <= 5, x, 1 - y);
+	return 0;
+}
+static void *mt_thread(void *x) {
+	void *l = dlopen("/System/Library/PrivateFrameworks/MultitouchSupport.framework/MultitouchSupport", RTLD_NOW),
+	     *cf = dlopen("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation", RTLD_NOW), *dev;
+	void *(*make)(void);
+	void (*reg)(void *, int (*)(void *, void *, int, double, int)), (*start)(void *, int), (*run)(void);
+	(void)x;
+	if (!l || !cf) return out("touch: the touch screen's library isn't there"), NULL;
+	D(make, l, "MTDeviceCreateDefault"), D(reg, l, "MTRegisterContactFrameCallback"), D(start, l, "MTDeviceStart"), D(run, cf, "CFRunLoopRun");
+#undef D
+	if (!make || !reg || !start || !run) return out("touch: the touch screen's library: a function isn't there"), NULL;
+	if (!(dev = make())) return out("touch: the touch screen's library: no touch screen"), NULL;
+	reg(dev, mt_frame), start(dev, 0);
+	out("touch: the touch screen's library: started");
+	for (;;) run(), usleep(200000);
+	return NULL;
+}
+static int show(const char *file, int secs, void *io, const char *pipe_) {
 	void *fw = dlopen("/System/Library/PrivateFrameworks/IOMobileFramebuffer.framework/IOMobileFramebuffer", RTLD_NOW),
 	     *sfl = dlopen("/System/Library/PrivateFrameworks/IOSurface.framework/IOSurface", RTLD_NOW);
 	int (*main_display)(void **), (*default_surface)(void *, int, cfref *), (*begin)(void *, int *), (*layer)(void *, int, cfref, rect_t, rect_t, int),
 	    (*end)(void *), (*lock)(cfref, uint32_t, uint32_t *), (*unlock)(cfref, uint32_t, uint32_t *);
 	size_t (*width)(cfref), (*height)(cfref), (*row)(cfref);
 	void *(*base)(cfref);
-	static uint32_t p[640 * 960], hd[16];
+	static uint32_t p[640 * 960], was[640 * 960], hd[16];
+	unsigned y0, y1, wd = 0;
 	uint32_t seq = 0, seed = 0, *at;
 	unsigned w, h, br;
 	void *fb = NULL;
 	cfref s = NULL;
 	rect_t all;
 	struct timeval a, n;
-	int fd = -1, r, tok, i, pics = 0, sw = 0, bad = 0, first = 0, dot = -1, round = 60;
+	int fd = -1, r, tok, i, pics = 0, sw = 0, bad = 0, first = 0, dot = -1, round = 60, mt = 0;
+	pthread_t th;
 	long lv, want;
-	out("show: gpuprobe %s: iOS 1's picture on the screen, for %d s", VERSION, secs);
+	out("show: gpuprobe %s: iOS 1's picture on the screen, for %d s (0: till the end)", VERSION, secs);
 	if (!fw || !sfl) return out("show: can't load IOMobileFramebuffer or IOSurface"), 1;
 #define D(v, l, n) (*(void **)&v = dlsym(l, n))
 	D(main_display, fw, "IOMobileFramebufferGetMainDisplay"), D(default_surface, fw, "IOMobileFramebufferGetLayerDefaultSurface");
@@ -1418,23 +1560,31 @@ static int show(const char *file, int secs, void *io) {
 	all.x = all.y = 0, all.w = (float)w, all.h = (float)h;
 	lv = show_light(io, 0), want = lv > 100 ? lv : 260;
 	out("show: the screen: %ux%u, %u bytes a row; its light: %ld", w, h, br, lv);
-	signal(SIGTERM, show_stop);
+	signal(SIGTERM, show_stop), signal(SIGPIPE, SIG_IGN);
+	if (pipe_) { /* (0.1.147) */
+		tc.fd = open(pipe_, O_RDWR | O_NONBLOCK); /* (read and write: it stays open whoever is there) */
+		out("touch: the pipe to iOS 1: %s", tc.fd >= 0 ? "open" : "can't open it");
+		if (tc.fd >= 0 && pthread_create(&th, NULL, hid_thread, io)) out("touch: no thread");
+	}
 	gettimeofday(&a, NULL);
 	for (i = 0; !show_end; i++) {
 		long ms;
 		int nw = 0, d;
 		gettimeofday(&n, NULL);
 		ms = (n.tv_sec - a.tv_sec) * 1000L + 1000 + (long)div_u((uint32_t)(1000000 + n.tv_usec - a.tv_usec), 1000) - 2000;
-		if (ms > secs * 1000L) break;
-		if (!(i & 3)) {
+		if (secs && ms > secs * 1000L) break;
+		if (!mt && !tc.src && ms > 30000) mt = 1, (void)pthread_create(&th, NULL, mt_thread, NULL);
+		{
 			if (fd < 0) fd = open(file, O_RDONLY);
 			if (fd >= 0) nw = show_read(fd, hd, p, sizeof p, &seq);
 			d = (int)div_u((uint32_t)ms, 500), d -= 3 * (int)div_u((uint32_t)d, 3);
+			if (nw && pics && hd[2] == wd) nw = show_rows(p, was, hd[2], hd[3], hd[4], &y0, &y1);
+			else if (nw) wd = hd[2], y0 = 0, y1 = hd[3], memcpy(was, p, (size_t)hd[4] * hd[3]), dot = 9; /* (the first: all of it, on black) */
 			if (nw || (!pics && d != dot)) {
 				if ((r = lock(s, 0, &seed)) && !bad++) out("show: lock: error %x", (unsigned)r);
 				if ((at = (uint32_t *)base(s))) {
 					if (nw) {
-						show_big(at, w, h, br, p, hd[2], hd[3], hd[4], hd[5]);
+						show_big(at, w, h, br, p, hd[2], hd[3], hd[4], hd[5], y0, y1);
 						if (!pics++) first = (int)div_u((uint32_t)ms, 1000), out("show: iOS 1's first picture is on the screen, after %d s (%ux%u, kind %x)", first, hd[2], hd[3], hd[5]);
 					} else show_dots(at, w, h, br, d), dot = d;
 				} else if (bad++ < 3) out("show: the screen's memory isn't here");
@@ -1450,10 +1600,10 @@ static int show(const char *file, int secs, void *io) {
 			lv = show_light(io, 0);
 			if (lv >= 0 && lv < (want >> 1) && sets < 20) sets++, (void)show_light(io, want);
 		}
-		if (i == 600 || i == 6000) out("show: after %ld s: %d swaps, %d pictures, light %ld", (long)div_u((uint32_t)ms, 1000), sw, pics, lv);
+		if (i == 600 || i == 6000 || i == 20000) out("show: after %ld s: %d swaps, %d pictures, light %ld; touch: %d events, %d sent, %d lost", (long)div_u((uint32_t)ms, 1000), sw, pics, lv, tc.n, tc.sent, tc.lost);
 		usleep(15000);
 	}
-	out("show: done: %d swaps, %d pictures, %d errors", sw, pics, bad);
+	out("show: done: %d swaps, %d pictures, %d errors; touch: %d events, %d sent, %d lost", sw, pics, bad, tc.n, tc.sent, tc.lost);
 	return 0;
 }
 #endif
@@ -1474,8 +1624,9 @@ int main(int argc, char **argv) {
 	io = dlopen("/System/Library/Frameworks/IOKit.framework/IOKit", RTLD_NOW);
 	if (argc > 3 && !strcmp(argv[1], "show")) { /* (0.1.146) */
 		int t = atoi(argv[3]);
-		alarm((unsigned)(t > 0 && t < 3600 ? t : 180) + 10);
-		return show(argv[2], t > 0 && t < 3600 ? t : 180, io);
+		if (t < 0 || t > 3600) t = 0;
+		alarm(t ? (unsigned)t + 10 : 0); /* (0.1.147: 0: till the phone restarts) */
+		return show(argv[2], t, io, argc > 4 ? argv[4] : NULL);
 	}
 	if (swap_mode) { /* (0.1.33) ios3_boot go: the screen and its swap only, for the helper */
 		out("gpuprobe %s swap: iOS 4's own swap, held back (iOS 4's screen doesn't change)", VERSION);

@@ -748,7 +748,7 @@ html,body{height:100%;margin:0;padding:0;background:#1c1d1f;overflow:hidden;-web
     if(busy)return;
     pick("Slide to start",[{t:"iOS 3",s:have3===false?"not in yet: Extras, New operating system":"slide to start it",chk:!slideOs},
       {t:"iOS 2",s:have2?"slide to start it (a first try)":"not in yet: Extras, New operating system",chk:slideOs==="2",off:!have2},
-      {t:"iOS 1",s:have1?"a try: 3 minutes, maybe only black":"not in yet: Extras, New operating system",chk:slideOs==="1",off:!have1}],function(k){
+      {t:"iOS 1",s:have1?"a try: its lock screen, slow":"not in yet: Extras, New operating system",chk:slideOs==="1",off:!have1}],function(k){
       if((k===1&&!have2)||(k===2&&!have1))return;
       slideOs=["","2","1"][k]; osBtn();
       try{ window.localStorage.setItem("t0_slide_os",slideOs); }catch(err){}
