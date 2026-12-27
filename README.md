@@ -5,7 +5,7 @@
 Apple never made these for the iPhone 4. Thr0wback starts them anyway: pick one, then slide to start. To go back
 to iOS 4, hold Power and Home for 10 seconds.
 
-Made by Omar. Free, and still a beta. This page is about version **2.82**
+Made by Omar. Free, and still a beta. This page is about version **2.83**
 ([what's new](https://omar-coderlegacyiphone.github.io/Cydia-repo/thr0wback.html)).
 
 ## What you need
@@ -34,7 +34,7 @@ replaces the old one, with its settings and apps.
 | | Versions | Seen on a phone |
 |---|---|---|
 | iOS 3 | 3.0, 3.0.1, 3.1, 3.1.2, 3.1.3 | 3.1.3: home screen and apps. 3.1.2: starts, up to the activation screen |
-| iOS 2 | 2.0, 2.0.1, 2.0.2, 2.1, 2.2, 2.2.1 | 2.2.1: home screen |
+| iOS 2 | 2.0, 2.0.1, 2.0.2, 2.1, 2.2, 2.2.1 | 2.2.1: home screen. 2.1: stopped before it started, 2.83 has a fix that is not tried yet |
 | iOS 1 | 1.0, 1.0.1, 1.0.2, 1.1.1, 1.1.2, 1.1.3, 1.1.4 | 1.0: lock screen |
 
 The others can be installed, but nobody has started them on a phone yet. They may not work.

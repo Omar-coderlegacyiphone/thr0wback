@@ -315,7 +315,7 @@ extern launch_data_t launch_msg(const launch_data_t);
 extern int proc_kmsgbuf(void *buffer, uint32_t buffersize) __attribute__((weak_import));
 #endif
 
-#define VERSION   "0.1.154"
+#define VERSION   "0.1.155"
 #define PAGE      18                          /* report lines per screen */
 #define W         40                          /* screen width */
 #define SHIM_IN   "/usr/lib/thr0wback-pid1.dylib" /* in iOS 3 */
@@ -1567,6 +1567,12 @@ static int shim_test(void) {
 	if (in3(p, sizeof p, SHIM_IN) || access(p, F_OK) || in3(p, sizeof p, TEST_IN) || access(p, F_OK)) {
 		snprintf(shim_out, sizeof shim_out, "exit 121: can't start the test");
 		return 0;
+	}
+	if (getenv("TEST_CHIP")) { /* a loader like 2.1's: only its programs with this phone's chip */
+		unsigned char h[12] = {0};
+		int fd = open(p, O_RDONLY);
+		if (fd >= 0) (void)!read(fd, h, 12), close(fd);
+		if (h[8] != 9) return snprintf(shim_out, sizeof shim_out, "dyld: main executable not a known format"), shim_verdict(5);
 	}
 	if (getenv("TEST_SHIM_OUT") && !(bind_now && getenv("TEST_BIND_OK")) && !(getenv("TEST_DYLD_OK") && dyld_now && strstr(dyld_now, getenv("TEST_DYLD_OK")))) { /* TEST_DYLD_OK: passes with that loader */ /* made-up output; TEST_SHIM_ST: the wait status (a signal number = killed by it); TEST_BIND_OK: passes when bound at start */
 		snprintf(shim_out, sizeof shim_out, "%s", getenv("TEST_SHIM_OUT"));
@@ -3866,6 +3872,23 @@ static int ios1_disks(char *err, size_t esz);
 static int ios1_fix(char *err, size_t esz);
 static int ios1_ready(int helper);
 static void ios1_dirs(void);
+static int ios2_chip(int first); /* (0.1.155) */
+static int chip_no(const char *out);
+static char chip2[240];
+/* (0.1.155) a start that stopped before it began, for the report (which was only about the last one that began) */
+static const char *nostart = "/private/var/root/thr0wback-notstarted.txt";
+static int probed2; /* iOS 2's tests ran in this one */
+static void nostart_note(const char *err) {
+	static char f[26000], t[24001];
+	char when[40];
+	int fd, n;
+	stamp(when, sizeof when, time(NULL));
+	if (!probed2 || read_file(ios2test, t, sizeof t) < 0) t[0] = 0;
+	n = snprintf(f, sizeof f, "%s, ios3_boot %s, %s: %s\n%s%s%s", os_full, VERSION, when, err, chip2, chip2[0] ? "\n" : "", t);
+	if (n < 0) return;
+	if (n >= (int)sizeof f) n = sizeof f - 1;
+	if ((fd = open(nostart, O_WRONLY | O_CREAT | O_TRUNC, 0644)) >= 0) (void)write_all(fd, f, (size_t)n), fsync(fd), close(fd);
+}
 static int go(void) {
 	static proc_t_ base[1024];
 	char err[1200] = "", when[32], names[600] = "";
@@ -3929,6 +3952,7 @@ static int go(void) {
 	if (helper_put(err, sizeof err) || dev_up(err, sizeof err)) goto not_started; /* the helper: this package's */
 	if (os1) ios1_step("its loader, chip and signatures", 1);
 	if (os1 && ios1_fix(err, sizeof err)) goto not_started;
+	if (os2 && !os1) (void)ios2_chip(0); /* (0.1.155) */
 	if (os2) sb_hide(1); /* (0.1.96) the SpringBoard helper is checked on its own, after */
 	if (os2) { /* (0.1.101) iOS 2's own loader again (0.1.99's newer ones don't keep r9), its memory requests translated */
 		char k[1100];
@@ -3949,6 +3973,7 @@ static int go(void) {
 		if (os1) ios1_step("the helper's own test", 1);
 		n = os1 ? ios1_shim() : shim_test();
 		if (os1) ios1_step("the helper's own test", 0);
+		if (!n && os2 && !os1 && !chip2[0] && chip_no(shim_out) && ios2_chip(1)) n = shim_test(); /* (0.1.155) */
 	}
 	if (os2) printf("Translator: %s\n", vmx_note()); /* (0.1.102) */
 	if (os2) sb_hide(0);
@@ -3961,7 +3986,7 @@ static int go(void) {
 	}
 	if (!n) {
 		snprintf(err, sizeof err, "helper test: %s", shim_out);
-		if (os2) ios2_probe(ld, nld); /* (0.1.94) why (0.1.100: with the newer loaders, then iOS 2's back) */
+		if (os2) ios2_probe(ld, nld), probed2 = 1; /* (0.1.94) why (0.1.100: with the newer loaders, then iOS 2's back) */
 		goto not_started;
 	}
 	if (os2) {
@@ -3972,6 +3997,7 @@ static int go(void) {
 		goto not_started;
 	}
 	sb_keep();
+	(void)unlink(nostart);
 	{ /* (0.1.93) which iOS this start is: the report reads its logs */
 		int fd = open(last_os, O_WRONLY | O_CREAT | O_TRUNC, 0644);
 		if (fd >= 0) (void)write_all(fd, os1 ? "1\n" : os2 ? "2\n" : "3\n", 2), fsync(fd), close(fd);
@@ -4073,6 +4099,7 @@ not_started:
 	if (os1) ios1_step("not started (it says why above)", 0);
 	dev_down();
 	unmount5();
+	nostart_note(err);
 	printf("NOT STARTED: %s\nNothing was changed.\n", err);
 	return 1;
 }
@@ -8501,6 +8528,10 @@ static void web_text(const char *head, int inside) {
 	WF("now: %s, iOS 4 started: %s\n", now, boot);
 	WA(sum, sum_len);
 	WA(rep, rep_len);
+	{ /* (0.1.155) */
+		static char t[26000];
+		if (read_file(nostart, t, sizeof t) > 0) WF("\n== the last try, it didn't start ==\n"), WA(t, strlen(t)), WA("\n", 1);
+	}
 	W_gpu(inside); /* the newest problem first (0.1.29) */
 	if (inside) { /* the most important first */
 		WF("\n========== SpringBoard ==========\n");
@@ -8608,7 +8639,8 @@ static size_t b64(const unsigned char *in, size_t n, char *out) {
 /* the report's sections, in the order they go in (the summary, before them all, first); a title: a line's start */
 static const struct {
 	const char *pre, *name; /* name: for the list of what's left out (NULL: a title line only) */
-} all1_sec[] = {{"== iOS 1's screen", "iOS 1's screen"}, /* (0.1.152: these were stuck to the section before them, so left out with it) */
+} all1_sec[] = {{"== the last try", "the last try"}, /* (0.1.155) */
+                {"== iOS 1's screen", "iOS 1's screen"}, /* (0.1.152: these were stuck to the section before them, so left out with it) */
                 {"== iOS 1: what our helper saw", "iOS 1's helper"},
                 {"== iOS 1 tests", "iOS 1 tests"},
                 {"== apps that got stuck", "stuck apps"},
@@ -10962,6 +10994,12 @@ static uint32_t mo_trim(const unsigned char *b, const mo_t *m) {
 	if (o <= m->link_off || !z || m->link_fsz <= o - m->link_off) return 0;
 	return o - m->link_off;
 }
+static void file_times(const char *p, const struct stat *st) { /* (0.1.155) the old file's dates (iOS 2's loader can look at them) */
+	struct timeval t[2];
+	memset(t, 0, sizeof t);
+	t[0].tv_sec = st->st_atime, t[1].tv_sec = st->st_mtime;
+	(void)utimes(p, t);
+}
 static int mo_cpu(const char *path, uint32_t sub, const char **why) {
 	static unsigned char h[32768];
 	struct stat st;
@@ -10978,7 +11016,7 @@ static int mo_cpu(const char *path, uint32_t sub, const char **why) {
 	r = 0;
 	if (st.st_size < 4096 || st.st_size > (off_t)(64 << 20) || (hn = pread(fd, h, sizeof h, 0)) < 4096 || le32(h) != 0xfeedfaceu || le32(h + 4) != 12) goto out;
 	if (le32(h + 12) != 2 && le32(h + 12) != 6 && le32(h + 12) != 8) goto out;
-	if (mo_read(h, (size_t)hn, &m)) cut = mo_trim(h, &m);
+	if (os1 && mo_read(h, (size_t)hn, &m)) cut = mo_trim(h, &m); /* (iOS 2's have Apple's own signatures: no longer ends) */
 	if (le32(h + 8) == sub && !cut) goto out;
 	r = -1, n = (size_t)st.st_size;
 	*why = "no memory";
@@ -10988,7 +11026,7 @@ static int mo_cpu(const char *path, uint32_t sub, const char **why) {
 	*why = "its header is odd";
 	if (!mo_read(b, n, &m)) goto out;
 	le32p(b + 8, sub);
-	if ((cut = mo_trim(b, &m))) le32p(b + m.link_at + 36, cut), le32p(b + m.link_at + 28, (cut + 4095) & ~4095u);
+	if (os1 && (cut = mo_trim(b, &m))) le32p(b + m.link_at + 36, cut), le32p(b + m.link_at + 28, (cut + 4095) & ~4095u);
 	*why = "its signature can't be made again";
 	if (m.sig && !mo_resum(b, n, 28 + (size_t)le32(b + 20))) goto out;
 	*why = "can't write it";
@@ -10996,7 +11034,7 @@ static int mo_cpu(const char *path, uint32_t sub, const char **why) {
 	close(fd);
 	unlink(tmp);
 	if ((fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL, 0600)) < 0) goto out;
-	if (write_all(fd, b, n) || fchown(fd, st.st_uid, st.st_gid) || fchmod(fd, st.st_mode & 07777) || close(fd) || (fd = -1, rename(tmp, path))) {
+	if (write_all(fd, b, n) || fchown(fd, st.st_uid, st.st_gid) || fchmod(fd, st.st_mode & 07777) || close(fd) || (fd = -1, file_times(tmp, &st), rename(tmp, path))) {
 		(void)unlink(tmp);
 		goto out;
 	}
@@ -11334,6 +11372,29 @@ static void ios1_chip(int put) {
 	cpu_all(inst_folder, 0, 0);
 	T1("signatures given to the kernel: %u, couldn't: %u%s%s\n", cpu1.kept, cpu1.kbad, cpu1.kbad ? ", the first: " : "", cpu1.kbad ? strerror(cpu1.kerr) : "");
 	seg_say();
+}
+/* (0.1.155) iOS 2.1's loader doesn't know the iPhone 4's chip either ("main executable not a known format", its own
+ * launchctl too; 2.2.1's does): the same as iOS 1. So when a test says that, iOS 2's programs and libraries get this
+ * phone's chip written in them, in its folder only, each one's own list of sums made right again. It's remembered in the
+ * folder: the helpers and new apps come in with the old one, so it's done at each start (what's right is only looked at) */
+#define CHIP2 "/Thr0wback/chip"
+static int chip_no(const char *out) {
+	return strstr(out, "not a known format") || strstr(out, "wrong architecture") || strstr(out, "cpu-subtype") || strstr(out, "no suitable image");
+}
+static int ios2_chip(int first) {
+	int sub = 0, fd;
+	size_t sl = sizeof sub;
+	char k[1100];
+	struct stat st;
+	if (in3(k, sizeof k, CHIP2) || (!first && stat(k, &st))) return 0;
+	if (sysctlbyname("hw.cpusubtype", &sub, &sl, NULL, 0) || sub < 6 || sub > 12) sub = 9;
+	memset(&cpu1, 0, sizeof cpu1);
+	if (first) printf("%s doesn't know this phone's chip:\nwriting it in its programs (a minute\nor two)...\n", os_full);
+	cpu_all(inst_folder, 0, (uint32_t)sub);
+	snprintf(chip2, sizeof chip2, "chip %d written now: %u, couldn't: %u%s%s", sub, cpu1.done, cpu1.bad, cpu1.bad ? ", the first: " : "", cpu1.first);
+	if (first || cpu1.bad) printf("  %s\n", chip2);
+	if (first && (fd = open(k, O_WRONLY | O_CREAT | O_TRUNC, 0644)) >= 0) (void)write_all(fd, chip2, strlen(chip2)), fsync(fd), close(fd);
+	return 1;
 }
 /* ---------- (0.1.141) starting iOS 1 ---------- */
 /* the folders of iOS 1's storage: on a real one they are on another disk */
@@ -11804,6 +11865,8 @@ int main(int argc, char **argv) {
 			snprintf(lo, sizeof lo, "%s/last-os.txt", argv[1]), last_os = lo;
 			static char it[1024];
 			snprintf(it, sizeof it, "%s/ios2-test.txt", argv[1]), ios2test = it;
+			static char nn[1024];
+			snprintf(nn, sizeof nn, "%s/notstarted.txt", argv[1]), nostart = nn;
 			static char i1[1024], d2[1024];
 			snprintf(i1, sizeof i1, "%s/ios1-test.txt", argv[1]), ios1test = i1;
 			snprintf(d2, sizeof d2, "%s/ios2/usr/lib/dyld", argv[1]), ios1dyld2 = d2;
