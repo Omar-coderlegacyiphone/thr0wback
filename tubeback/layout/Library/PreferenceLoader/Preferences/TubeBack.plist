@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>entry</key><dict><key>cell</key><string>PSLinkCell</string><key>label</key><string>TubeBack</string></dict>
+<key>title</key><string>TubeBack</string>
+<key>items</key><array>
+<dict><key>cell</key><string>PSGroupCell</string><key>label</key><string>Server</string><key>footerText</key><string>Leave it like this if you don't have your own server. Close YouTube and open it again after a change.</string></dict>
+<dict><key>cell</key><string>PSEditTextCell</string><key>defaults</key><string>com.thr0wback.tubeback</string><key>key</key><string>server</string><key>default</key><string>http://tuberepair.uptimetrackers.com</string><key>label</key><string></string></dict>
+</array></dict></plist>

@@ -1,0 +1,10 @@
+Package: com.thr0wback.tubeback
+Name: TubeBack
+Version: 1.0
+Architecture: iphoneos-arm
+Section: Fix Broken Apps
+Priority: optional
+Maintainer: Omar
+Author: Omar
+Depends: mobilesubstrate, firmware (>= 4.0), firmware (<< 5.0)
+Description: For iOS 4's own YouTube app: it asks a TubeRepair server for videos, because Google turned the old one off. Beta, not tested on every iPhone. The free server is made by kevinf100. Your Google password is never sent to it. You can type another server in Settings, TubeBack.
