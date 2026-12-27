@@ -315,7 +315,7 @@ extern launch_data_t launch_msg(const launch_data_t);
 extern int proc_kmsgbuf(void *buffer, uint32_t buffersize) __attribute__((weak_import));
 #endif
 
-#define VERSION   "0.1.155"
+#define VERSION   "0.1.156"
 #define PAGE      18                          /* report lines per screen */
 #define W         40                          /* screen width */
 #define SHIM_IN   "/usr/lib/thr0wback-pid1.dylib" /* in iOS 3 */
@@ -1522,6 +1522,7 @@ static const char *vmx_note(void) {
 #ifdef TEST
 static int step2_ok(void) {
 	s2_files = 16192, s2_bytes = 507510784;
+	if (getenv("TEST_BAD_P5")) return 0;
 	if (getenv("TEST_NO_STEP2") && access(step2_file, F_OK)) { /* (0.1.78: until install's made-up step 2 writes it) */
 		snprintf(s2_why, sizeof s2_why, "no step 2 record");
 		return 0;
@@ -9383,8 +9384,8 @@ static const char *inst_work = "/private/var/tmp/ios3prep", *inst_folder = "/pri
 static const char *inst_host = IPSW_HOST, *inst_port = "80";
 static unsigned long long inst_size;
 /* (0.1.154) every iPhone version from 1.0 to 3.1.3: Apple's own files, their system disks and the published keys to them
- * (theapplewiki.com). iOS 1's for the first iPhone, iOS 2's for the 3G, iOS 3's for the 3GS. One of each family at a time,
- * in its family's folder. install-<version> gets one; install, install2 and install1 the ones tested first (3.1.3, 2.2.1, 1.0) */
+ * (theapplewiki.com). iOS 1's for the first iPhone, iOS 2's for the 3G, iOS 3's for the 3GS. One of each family is in use,
+ * in its family's folder; the others wait next to it (0.1.156). install-<version> gets one; install, install2 and install1 the ones tested first (3.1.3, 2.2.1, 1.0) */
 typedef struct {
 	int fam;
 	const char *v, *path;
@@ -9828,6 +9829,68 @@ static void ver_mine(int fam) {
 	if (!v || v->fam != fam) v = ver_first(fam);
 	ver_use(ver_now = ver_fam[fam] = v);
 }
+/* (0.1.156) each version keeps its own folder: the one in use is the family's (/private/var/ios2), the others are next to
+ * it (/private/var/ios2-2.2.1), whole, with their settings and apps. Changing to one is two renames on the same storage.
+ * Its record goes along inside it (KEEP_REC), so a change that is cut off (the battery) is put right the next time */
+#define KEEP_REC "/.thr0wback-record"
+static int os2_record(void);
+static int keep_path(char *out, size_t sz, const ver_t *v, const char *in) {
+	return snprintf(out, sz, "%s-%s%s", inst_folder, v->v, in) >= (int)sz ? -1 : 0;
+}
+static int keep_has(const ver_t *v) {
+	char a[1100], b[1100];
+	struct stat st;
+	return !keep_path(a, sizeof a, v, "/sbin/launchd") && !keep_path(b, sizeof b, v, "/System/Library/CoreServices/SpringBoard.app/SpringBoard") &&
+	       !stat(a, &st) && !stat(b, &st);
+}
+static void keep_heal(void) {
+	char r[1100];
+	struct stat st;
+	if (snprintf(r, sizeof r, "%s" KEEP_REC, inst_folder) >= (int)sizeof r || lstat(r, &st) || !S_ISREG(st.st_mode)) return;
+	if (inst_lock_get(0)) (void)rename(r, step2_file); /* (not while an install or a change runs) */
+}
+/* the one in use gets out of the way, whole. 0: done; -1: nothing changed */
+static int keep_put(const ver_t *v) {
+	char to[1100], r[1100], b[1200];
+	struct stat st;
+	int fd, n, ok;
+	if (keep_path(to, sizeof to, v, "") || snprintf(r, sizeof r, "%s" KEEP_REC, inst_folder) >= (int)sizeof r) return -1;
+	if (!dev_gone()) return printf("the devices are still in its folder.\nRestart the iPhone, then try again.\n"), -1;
+	if (!lstat(to, &st)) return printf("there's already a folder for iOS %s:\n%s\n", v->v, to), -1;
+	if ((n = snprintf(b, sizeof b, "iOS %s in %s\n", v->v, inst_folder)) >= (int)sizeof b) return -1;
+	(void)unlink(r);
+	if ((fd = open(r, O_WRONLY | O_CREAT | O_EXCL, 0644)) < 0) return printf("can't write in its folder: %s\n", strerror(errno)), -1;
+	ok = !write_all(fd, b, (size_t)n) && !fsync(fd);
+	if (close(fd) || !ok || rename(inst_folder, to)) {
+		printf("can't keep its folder: %s\n", strerror(errno));
+		(void)unlink(r);
+		return -1;
+	}
+	(void)unlink(step2_file);
+	return 0;
+}
+/* a kept one comes back (nothing is in the family's folder). 0: done; -1: it's still where it was */
+static int keep_get(const ver_t *v) {
+	char from[1100], r[1100];
+	struct stat st;
+	if (keep_path(from, sizeof from, v, "") || snprintf(r, sizeof r, "%s" KEEP_REC, inst_folder) >= (int)sizeof r) return -1;
+	if (!lstat(inst_folder, &st)) return printf("%s is in the way\n", inst_folder), -1;
+	if (rename(from, inst_folder)) return printf("can't use its folder: %s\n", strerror(errno)), -1;
+	if (rename(r, step2_file)) {
+		ver_use(v);
+		if (os2_record()) return (void)rename(inst_folder, from), -1;
+	}
+	ver_mine(v->fam);
+	return 0;
+}
+static int space3; /* iOS 3.1.3 is on #5 too, a spare (its record; not looked at again) */
+static void keep_say(void) { /* status: the versions that wait in their own folders */
+	int i, n = 0;
+	printf("kept:");
+	for (i = 0; vers[i].fam; i++)
+		if (vers[i].fam == ver_now->fam && !(s2_ok && &vers[i] == ver_now && (os2 || os3f)) && (keep_has(&vers[i]) || (space3 && os3f && &vers[i] == ver_first(3)))) printf(" %s", vers[i].v), n++;
+	printf("%s\n", n ? "" : " none");
+}
 /* the version a stopped install was getting (NULL: none stopped; before 0.1.154 only the first ones could be) */
 static const ver_t *ver_work(void) {
 	char p[1100], b[40];
@@ -9871,7 +9934,10 @@ static void os3_folder(int on) {
 static void os3_setup(void) {
 	char p[1100];
 	struct stat st;
+	os3_folder(0);
+	space3 = !stat(step2_file, &st) && disk5_there(); /* (0.1.156) */
 	os3_folder(1);
+	keep_heal();
 	if (!stat(step2_file, &st) && !in3(p, sizeof p, "/sbin/launchd") && !stat(p, &st)) { /* (counting its files takes seconds: os_ok, later) */
 		s2_ok = 1;
 		ver_mine(3);
@@ -9924,6 +9990,7 @@ static void os2_setup(void) {
 #endif
 	s2_dev = "/dev/rdisk0s6";
 	os_name = "iOS 2", os_part = "its folder", os_room = "a folder", os_cmd = "2";
+	keep_heal(); /* (0.1.156) */
 	ver_mine(2); /* (0.1.154) */
 }
 
@@ -9955,6 +10022,7 @@ static void os1_setup(void) { /* (0.1.135) iOS 2's way (a folder), its own place
 	test_src = "/usr/libexec/thr0wback/ios1/pidtest";
 	sb_src = "/usr/libexec/thr0wback/ios1/sb.dylib"; /* (0.1.146: sb1.c) */
 #endif
+	keep_heal();
 	ver_mine(1);
 }
 
@@ -9974,6 +10042,7 @@ static int status_cmd(void) {
 	printf("installed: %s\n", s2_ok && (!w || w != ver_now) ? "yes" : "no"); /* (an install stopped half way: no) */
 	printf("version: %s\n", s2_ok ? ver_now->v : "none");
 	printf("getting: %s\n", w ? w->v : "none");
+	keep_say(); /* (0.1.156) */
 	if (!os2) printf("place: %s\n", !s2_ok ? "none" : os3f ? "folder" : "space"); /* (0.1.148) */
 	printf("room: %s\n", disk5_there() ? "yes" : "no");
 	printf("work: %s\n", inst_has(".started") ? "yes" : "no");
@@ -10012,7 +10081,7 @@ static int erase_cmd(void) {
 			printf("%s isn't on this phone: nothing to\ndelete.\n", os_name);
 			return 0;
 		}
-		printf("It erases %s's folder: %s and\neverything in it. %s and iOS 4\naren't changed.\n", os_name, os_name, os3f ? "iOS 2" : "iOS 3");
+		printf("It erases %s's folder: it and\neverything in it. The other versions and\niOS 4 aren't changed.\n", os_full);
 		if (!ask_yes()) {
 			printf("Nothing done.\n");
 			return 1;
@@ -11628,6 +11697,8 @@ static int ios1_test(void) {
 		ios1_chip(1);
 		for (i = 0; i < 2 && got < 2; i++) {
 			int a, b;
+			static char k2[1100]; /* (0.1.156) 2.2.1's knows this phone's chip, 2.1's doesn't: 2.2.1's, if it waits in its own folder */
+			if (i && snprintf(k2, sizeof k2, "%.*s-2.2.1/usr/lib/dyld", (int)(strlen(ios1dyld2) - strlen("/usr/lib/dyld")), ios1dyld2) < (int)sizeof k2 && !stat(k2, &st)) ios1dyld2 = k2;
 			if (i && stat(ios1dyld2, &st)) {
 				T1("iOS 2's loader: not on this phone\n");
 				break;
@@ -11687,11 +11758,34 @@ static int install_cmd(void) {
 	s2_ok = os_ok();
 	{ /* (0.1.154) which version: the one asked for, else a stopped install's, else the one that's in */
 		const ver_t *w = ver_work(), *v = ver_want ? ver_want : w ? w : ver_now;
-		if (!os2 && !os3f && s2_ok && v != ver_now) os3_folder(1), s2_ok = 0, printf("(iOS 3.1.3 on #5 stays, a spare)\n");
+		if (!os2 && !os3f && s2_ok && (v != ver_now || keep_has(v))) os3_folder(1), s2_ok = 0, printf("(iOS 3.1.3 on #5 stays, a spare)\n");
 		if (w && w != v) {
 			printf("(the stopped install of iOS %s is\ndeleted: %s now)\n", w->v, v->v);
 			rm_rf(inst_work);
 			if (!s2_ok) rm_rf(inst_folder);
+			w = NULL;
+		}
+		if (!w && (!s2_ok || v != ver_now) && keep_has(v)) { /* (0.1.156) it's here, in its own folder: only a change */
+			const ver_t *was = s2_ok ? ver_now : NULL;
+			if (!s2_ok) rm_rf(inst_folder); /* (an unpack that never finished: no record) */
+			if (was && keep_put(was)) return printf("FAILED: iOS %s can't be put away.\niOS %s is still the one in use.\n", was->v, was->v), 1;
+			if (keep_get(v)) {
+				if (was) (void)keep_get(was);
+				return printf("FAILED: iOS %s can't be used.\n", v->v), 1;
+			}
+			if (os1) (void)unlink(ios1go), (void)unlink(ios1test);
+			printf("CHANGED: iOS %s is the one in use,\nwith its settings and apps.\n", v->v);
+			if (was) printf("(iOS %s stays, in its own folder)\n", was->v);
+			return 0;
+		}
+		if (os3f && s2_ok && space3 && v == ver_first(3) && v != ver_now) { /* (0.1.156) back to the one on #5 */
+			const ver_t *was = ver_now;
+			if (keep_put(was)) return printf("FAILED: iOS %s can't be put away.\nIt's still the one in use.\n", was->v), 1;
+			os3_folder(0);
+			if (os_ok()) return printf("CHANGED: iOS %s is the one in use,\nin its own space (#5).\n(iOS %s stays, in its own folder)\n", v->v, was->v), 0;
+			os3_folder(1);
+			if (keep_get(was)) return printf("FAILED: iOS %s can't be put back.\n", was->v), 1;
+			s2_ok = 1;
 		}
 		if ((swap = s2_ok && v != ver_now)) s2_ok = 0;
 		snprintf(old, sizeof old, "%s", ver_now->v);
@@ -11720,7 +11814,7 @@ static int install_cmd(void) {
 	printf("It will:\n");
 	if (!s2_ok && !inst_has(".extracted")) printf(" 1. download %s from Apple\n    (%llu MB)\n", os_full, inst_size >> 20);
 	if (!s2_ok && !inst_has(".unpacked")) printf(" 2. decrypt and unpack it\n");
-	if (swap) printf("    (iOS %s, its settings and apps are\n    deleted then: one %s at a time)\n", old, os_name);
+	if (swap) printf("    (iOS %s stays, in its own folder)\n", old);
 	if (!s2_ok) printf(os2 || os3f ? " 3. check every file (it stays in a\n    folder)\n" : " 3. put it on %s and check every file\n", os_part);
 	if (!os2) printf(" 4. get it ready (as Get iOS 3 ready)\n");
 	printf("It needs about %llu MB free (%llu MB now).\niOS 4 isn't changed.\n", need, fr = var_free_mb());
@@ -11775,7 +11869,11 @@ static int install_cmd(void) {
 		{
 			const char *argv1[] = {t_unpack, NULL}, *argv2[] = {t_unpack, dec, img, inst_folder, NULL}; /* (iOS 2: its own places) */
 			const char *const *argv = os2 ? argv2 : argv1;
-			if (swap || !s2_ok) (void)unlink(step2_file); /* (0.1.154: from here the old version isn't in any more) */
+			if (swap && keep_put(ver_now)) { /* (0.1.156: 0.1.154 deleted it) */
+				printf("FAILED: iOS %s can't be put away.\nIt's still the one in use.\n", old);
+				return 1;
+			}
+			if (!s2_ok) (void)unlink(step2_file); /* (from here the old version isn't the one in use any more) */
 			if (os1) (void)unlink(ios1go), (void)unlink(ios1test); /* (where another version stopped) */
 			if (!inst_has(".img")) rm_rf(inst_folder); /* (a folder from a stopped unpack: made again) */
 			printf("   unpacking...\n");
@@ -11921,7 +12019,7 @@ int main(int argc, char **argv) {
 		       "       ios3_boot status (one line each: installed, room, work, free)\n"
 		       "       ios3_boot install2, erase2, status2, prep2, go2 (the same for iOS 2.2.1, in a folder)\n"
 		       "       ios3_boot install1, erase1, status1, go1 (the same for iOS 1.0, in a folder)\n"
-		       "       ios3_boot install-<version> (any iPhone version from 1.0 to 3.1.3, one iOS 1, 2 and 3 at a time)\n");
+		       "       ios3_boot install-<version> (any iPhone version from 1.0 to 3.1.3, each in its own folder)\n");
 		return 1;
 	}
 #ifndef TEST

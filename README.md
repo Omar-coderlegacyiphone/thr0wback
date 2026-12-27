@@ -5,7 +5,7 @@
 Apple never made these for the iPhone 4. Thr0wback starts them anyway: pick one, then slide to start. To go back
 to iOS 4, hold Power and Home for 10 seconds.
 
-Made by Omar. Free, and still a beta. This page is about version **2.83**
+Made by Omar. Free, and still a beta. This page is about version **2.84**
 ([what's new](https://omar-coderlegacyiphone.github.io/Cydia-repo/thr0wback.html)).
 
 ## What you need
@@ -28,8 +28,9 @@ In the old iOS, don't use Erase or Reset, and don't connect it to iTunes.
 
 ## Versions
 
-You can pick any iPhone version from 1.0 to 3.1.3. There's one iOS 1, one iOS 2 and one iOS 3 at a time: a new one
-replaces the old one, with its settings and apps.
+You can pick any iPhone version from 1.0 to 3.1.3. Each one keeps its own folder, with its settings and apps.
+One iOS 1, one iOS 2 and one iOS 3 are in use at a time. To change, pick another one in Extras, New operating system. If
+it's on the phone already, there's no download. This is new in 2.84 and not tested on a phone yet.
 
 | | Versions | Seen on a phone |
 |---|---|---|

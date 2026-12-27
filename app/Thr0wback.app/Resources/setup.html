@@ -586,7 +586,7 @@ html,body{height:100%;margin:0;padding:0;background:#1c1d1f;overflow:hidden;-web
   var recheck=false; /* deleted: the Install screen comes when Extras closes */
   tap($("r_del"),function(){
     if(busy)return;
-    ask("Delete iOS 3?",place3==="folder"?"iOS 3 and its folder are erased, so the space is free again. iOS 4 isn't changed.":"iOS 3 and everything in it are erased. Its space stays. iOS 4 isn't changed.",function(){
+    ask("Delete iOS "+OS[""].v+"?","It's erased, with its settings and apps. "+(place3==="space"?"Its space stays. ":"")+"The other versions and iOS 4 aren't changed.",function(){
       if(start("erase","x"))working("x_status","Deleting iOS 3");
     });
   });
@@ -601,6 +601,8 @@ html,body{height:100%;margin:0;padding:0;background:#1c1d1f;overflow:hidden;-web
   var OS={"":{name:"iOS 3",room:"1 GB",v:"3.1.3"},"2":{name:"iOS 2",room:"2 GB",v:"2.2.1"},"1":{name:"iOS 1",room:"",v:"1.0"}}; /* 2.61: "1" iOS 1.0; v: the one that's in */
   var ver="", IN_RESTART="", IN_TEXT=""; /* the version picked ("": none, the one that's in or the first one) */
   var T1="\n\nA beta: only its lock screen works."; /* 2.61 */
+  var KEPT={"":"","2":"","1":""}; /* 2.84: the versions that wait in their own folders */
+  function kept(v,n){ return (" "+KEPT[v]+" ").indexOf(" "+n+" ")>=0; }
   function vInfo(v,n){ var l=VERS[v], i; for(i=0;i<l.length;i++)if(l[i][0]===n)return l[i]; return l[v==="1"?0:l.length-1]; }
   function newV(v,n){ return vInfo(v,n)[2]?"":"\n\nNew: not started on a phone yet."; }
   function on2(v,n){ osv=v; ver=n||""; var o=OS[v], i=vInfo(v,ver||o.v), one=v==="1";
@@ -632,12 +634,18 @@ html,body{height:100%;margin:0;padding:0;background:#1c1d1f;overflow:hidden;-web
     if(getting==="none")getting="";
     if(!ver&&getting&&ins!=="yes")on2(osv,getting); /* (a stopped install goes on) */
     dlSet(stVal("delay"));
+    if(ins!=="yes"&&!picked&&!getting&&!ver&&KEPT[osv]){ var ks=KEPT[osv].split(" "); on2(osv,ks[ks.length-1]); } /* 2.84: one is still here */
+    if(ver&&kept(osv,ver)&&(ins!=="yes"||(picked&&(ver!==old||stVal("place")==="space")))){ /* 2.84: only a change */
+      lines=[]; say("in_log",""); inBar(null); say("in_step",""); say("in_title","iOS "+ver);
+      say("in_text","iOS "+ver+" is on this iPhone already, with its settings and apps. No download.\n\nUse it: the slide starts it from now on."+(ins==="yes"&&ver!==old?" iOS "+old+" stays too.":""));
+      inBtn("Use iOS "+ver); inState={room:true,use:true}; inShow(true); return;
+    }
     if(ins==="yes"&&picked&&ver&&ver!==old){ /* 2.82: another version of it is in */
       lines=[]; say("in_log",""); inBar(null); say("in_step",""); say("in_title","Install iOS "+ver);
       var sp=!osv&&place3==="space";
       say("in_text",sp?"iOS 3.1.3 stays in its own space, a spare. iOS "+ver+" goes in a folder, and the slide starts it.\n\n"+vInfo(osv,ver)[1]+" MB. It needs 1.5 GB free. Wi-Fi and charger."+(vInfo(osv,ver)[2]?"":" New: it may not work.")
-        :"iOS "+old+" is in now. There's one "+OS[osv].name+" at a time, so iOS "+ver+" replaces it.\n\n"+vInfo(osv,ver)[1]+" MB. Needs "+(osv==="1"?"900 MB":"1.5 GB")+" free. Wi-Fi and charger."+(vInfo(osv,ver)[2]?"":" New: it may not work."));
-      inBtn(getting===ver?"Continue":sp?"Install":"Replace"); inState={room:true,swap:sp?"":old}; inShow(true); return;
+        :"iOS "+old+" stays, in its own folder. iOS "+ver+" gets its own too, and the slide starts it.\n\n"+vInfo(osv,ver)[1]+" MB. Needs "+(osv==="1"?"900 MB":"1.5 GB")+" free. Wi-Fi and charger."+(vInfo(osv,ver)[2]?"":" New: it may not work."));
+      inBtn(getting===ver?"Continue":"Install"); inState={room:true}; inShow(true); return;
     }
     say("in_title",ins==="yes"&&picked?"iOS "+old:"Install iOS "+vInfo(osv,ver||old)[0]);
     if(ins==="yes"&&osv==="1"){ /* 2.61: in: test it again, or delete it */
@@ -693,8 +701,12 @@ html,body{height:100%;margin:0;padding:0;background:#1c1d1f;overflow:hidden;-web
   }
   function inDone(code){
     var i, j, why="";
-    for(i=lines.length-1;i>=0;i--)if(/^(NOT STARTED|FAILED|INSTALLED)/.test(lines[i])){ why=lines.slice(i,i+4).join(" ").replace(/\s+/g," "); break; }
+    for(i=lines.length-1;i>=0;i--)if(/^(NOT STARTED|FAILED|INSTALLED|CHANGED)/.test(lines[i])){ why=lines.slice(i,i+4).join(" ").replace(/\s+/g," "); break; }
     xOff(false);
+    if(code===0&&/^CHANGED/.test(why)){ /* 2.84 */
+      still("in_step","Done!"); say("in_text","iOS "+ver+" is the one in use now.\n\n"+(osv?"To start it: tap the button left of Extras, pick "+OS[osv].name+", then slide.":"Slide to start it."));
+      inBtn("OK"); inState={done:true}; return;
+    }
     if(code===0&&/^INSTALLED/.test(why)&&osv==="1"){ /* 2.61 */
       inBar(100); still("in_step","Test done!");
       say("in_text",why.replace(/^INSTALLED: /,"").replace(/ Test: /,"\n\nTest: ").replace(/ Send the/,"\n\nSend the"));
@@ -743,15 +755,12 @@ html,body{height:100%;margin:0;padding:0;background:#1c1d1f;overflow:hidden;-web
       });
       return;
     }
-    if(inState&&inState.swap){
-      ask("Replace iOS "+inState.swap+"?","iOS "+inState.swap+", its settings and its apps are deleted once iOS "+ver+" is downloaded. iOS 4 isn't changed.",install);
-      return;
-    }
     install();
   });
   function install(){
     if(!start(ver?"install-"+ver:"install"+osv,"in"))return;
     inBtn(null); show("in_close",false); show("in_del",false); xOff(true);
+    if(inState&&inState.use){ say("in_text","Changing to iOS "+ver+"."); inBar(null); working("in_step","Changing"); return; } /* 2.84 */
     say("in_text","Installing "+(ver?"iOS "+ver:OS[osv].name)+". Keep the app open and the charger in."+(osv?"":"\nBack to the slide when it's done."));
     inBar(0); working("in_step","Starting");
   }
@@ -764,11 +773,11 @@ html,body{height:100%;margin:0;padding:0;background:#1c1d1f;overflow:hidden;-web
   tap($("in_close"),function(){ if(!busy)inClose(); });
   tap($("in_del"),function(){
     if(busy)return;
-    var n=OS[osv].name;
-    ask("Delete "+n+"?",n+" is erased. "+(osv?"Its folder goes too, so the space is free again. iOS 3":place3==="folder"?"Its folder goes too, so the space is free again. iOS 2":"Its space stays. iOS 2")+" and iOS 4 aren't changed.",function(){
+    var n="iOS "+OS[osv].v;
+    ask("Delete "+n+"?",n+" is erased, with its settings and apps. "+(!osv&&place3==="space"?"Its space stays. ":"")+"The other versions and iOS 4 aren't changed.",function(){
       if(!start("erase"+osv,"in"))return;
       inBtn(null); show("in_del",false); show("in_close",false); xOff(true);
-      say("in_text","Deleting "+OS[osv].name+"."); inBar(null); working("in_step","Deleting");
+      say("in_text","Deleting iOS "+OS[osv].v+"."); inBar(null); working("in_step","Deleting");
     });
   });
   function delDone(code){
@@ -788,8 +797,8 @@ html,body{height:100%;margin:0;padding:0;background:#1c1d1f;overflow:hidden;-web
     dim(true); popIn("pk");
   }
   tap($("pk_no"),function(){ pkCb=null; fadeOut("pk"); dim(false); });
-  function isIn(h,v){ return h===null?"":h?"iOS "+OS[v].v+" is installed":"tap to pick a version"; } /* 2.76, 2.82 */
-  function verSet(v){ var x=stVal("version"); OS[v].v=x&&x!=="none"&&vInfo(v,x)[0]===x?x:v==="1"?"1.0":v?"2.2.1":"3.1.3"; } /* 2.82 */
+  function isIn(h,v){ return h===null?"":h?"iOS "+OS[v].v+" is in use":KEPT[v]?"iOS "+KEPT[v].replace(/ /g,", ")+" on this iPhone":"tap to pick a version"; } /* 2.76, 2.82 */
+  function verSet(v){ var x=stVal("version"), q=stVal("kept"); KEPT[v]=q&&q!=="none"?q:""; OS[v].v=x&&x!=="none"&&vInfo(v,x)[0]===x?x:v==="1"?"1.0":v?"2.2.1":"3.1.3"; } /* 2.82 */
   tap($("r_new"),function(){
     if(busy)return;
     pick("New operating system",[{t:"iOS 3",s:isIn(have3,"")},{t:"iOS 2",s:isIn(have2,"2")},{t:"iOS 1",s:isIn(have1,"1")}],function(k){
@@ -798,7 +807,7 @@ html,body{height:100%;margin:0;padding:0;background:#1c1d1f;overflow:hidden;-web
   });
   function pickVer(v){ /* 2.82: which version of it */
     var l=VERS[v], it=[], i, h=v===""?have3:v==="2"?have2:have1;
-    for(i=0;i<l.length;i++)it.push({t:"iOS "+l[i][0],s:h&&OS[v].v===l[i][0]?"installed":l[i][1]+" MB",chk:h&&OS[v].v===l[i][0]});
+    for(i=0;i<l.length;i++)it.push({t:"iOS "+l[i][0],s:h&&OS[v].v===l[i][0]?"in use":kept(v,l[i][0])?"on this iPhone":l[i][1]+" MB",chk:h&&OS[v].v===l[i][0]});
     pick("Which "+OS[v].name+"?",it,function(k){
       closeX();
       setTimeout(function(){ if(busy)return; picked=true; on2(v,l[k][0]); checkStatus(); },NAV+60);
