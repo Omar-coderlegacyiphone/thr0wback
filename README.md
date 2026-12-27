@@ -1,53 +1,73 @@
 # Thr0wback
 
-**Run iOS 3.1.3 on an iPhone 4, on top of the iOS 4.1 it already has.**
+**Run iOS 3, iOS 2 and iOS 1 on an iPhone 4, on top of the iOS 4.1 it already has.**
 
-Apple never made iOS 3 for the iPhone 4. Thr0wback starts it anyway: slide to start, and iOS 3's home screen
-comes up. To go back to iOS 4, hold Power and Home for 10 seconds.
+Apple never made these for the iPhone 4. Thr0wback starts them anyway: pick one, then slide to start. To go back
+to iOS 4, hold Power and Home for 10 seconds.
 
-Made by Omar. Free, and still a beta.
+Made by Omar. Free, and still a beta. This page is about version **2.82**
+([what's new](https://omar-coderlegacyiphone.github.io/Cydia-repo/thr0wback.html)).
 
 ## What you need
 
 - An iPhone 4 GSM (iPhone3,1), jailbroken, on **iOS 4.1**. Other phones and versions aren't supported.
-- Wi-Fi and a charger. Installing takes about 30 to 60 minutes.
+- Wi-Fi and a charger. Installing iOS 3 or 2 takes about 30 to 60 minutes.
+- Free space: 1.5 GB for iOS 3 or iOS 2, up to 900 MB for iOS 1.
 - A backup. This is a beta, and it hasn't been tested on many phones.
 
 ## Install
 
 1. In Cydia, add this source: `http://omar-coderlegacyiphone.github.io/Cydia-repo/`
 2. Install **Thr0wback Beta**.
-3. Open it and follow the steps. It downloads iOS 3 from Apple on the phone.
-4. Slide to start iOS 3.
+3. Open it and follow the steps. It downloads iOS 3.1.3 from Apple on the phone and puts it in a folder.
+4. Slide to start it.
 
-In iOS 3, don't use Erase or Reset, and don't connect it to iTunes.
+For another version: Extras, New operating system. Then pick it with the button next to Extras, and slide.
+
+In the old iOS, don't use Erase or Reset, and don't connect it to iTunes.
+
+## Versions
+
+You can pick any iPhone version from 1.0 to 3.1.3. There's one iOS 1, one iOS 2 and one iOS 3 at a time: a new one
+replaces the old one, with its settings and apps.
+
+| | Versions | Seen on a phone |
+|---|---|---|
+| iOS 3 | 3.0, 3.0.1, 3.1, 3.1.2, 3.1.3 | 3.1.3: home screen and apps. 3.1.2: starts, up to the activation screen |
+| iOS 2 | 2.0, 2.0.1, 2.0.2, 2.1, 2.2, 2.2.1 | 2.2.1: home screen |
+| iOS 1 | 1.0, 1.0.1, 1.0.2, 1.1.1, 1.1.2, 1.1.3, 1.1.4 | 1.0: lock screen |
+
+The others can be installed, but nobody has started them on a phone yet. They may not work.
 
 ## What works
 
-| | iOS 3.1.3 | iOS 2.2.1 (only a test) |
-|---|---|---|
-| Home screen, touch | Yes | Yes |
-| Apps | Safari, Settings, Calculator, Notes, Clock, Photos | Not yet |
-| Sound | Yes | Not tested |
-| Power button turns the screen dark | Yes | Not tested |
-| Wi-Fi | Yes, connect in iOS 4 first (iOS 3's network list is empty) | No |
-| Phone calls, mobile data | Off on purpose | Off on purpose |
+| | iOS 3.1.3 | iOS 2.2.1 (a test) | iOS 1.0 (a test) |
+|---|---|---|---|
+| Screen | Home screen | Home screen | Lock screen only |
+| Touch | Yes | Yes | The slider moves, but it can get stuck |
+| Apps | Safari, Settings, Calculator, Notes, Clock, Photos | Not yet | Not yet |
+| Sound | Yes | Not tested | Not tested |
+| Power button turns the screen dark | Yes | Not tested | New in 2.81, not tested |
+| Wi-Fi | Yes, connect in iOS 4 first (iOS 3's network list is empty) | No | No |
+| Phone calls, mobile data | Off on purpose | Off on purpose | Off on purpose |
 
 Also good to know:
 
 - The screen still flashes a little in iOS 3 apps.
 - The main chip draws the screen, not the graphics chip, so it's slower than iOS 4.
-- The phone doesn't really sleep in iOS 3, so it uses more battery.
+- The phone doesn't really sleep in the old iOS, so it uses more battery.
+- Import IPA (Extras) puts apps in iOS 3 or iOS 2. It's new and not tested on a phone yet.
 
 ## How it works
 
-It isn't a normal dual boot. iOS 4's kernel keeps running, and iOS 3's own programs run on top of it in a
-separate folder (a chroot). iOS 3 and iOS 4's kernel don't always speak the same language, so a helper sits
-between them:
+It isn't a normal dual boot. iOS 4's kernel keeps running, and the old iOS's own programs run on top of it in a
+separate folder (a chroot). They don't always speak the same language, so a helper sits between them. In iOS 3:
 
 - It draws iOS 3's screen on the iPhone 4's display.
 - When iOS 3 asks for a part from the iPhone 3GS, it gives it the iPhone 4's.
 - It tells iOS 3 that it's on an iPhone 3GS.
+
+iOS 2 and iOS 1 have helpers of their own, and so do iOS 3.0 and 3.0.1 (they read an older file format).
 
 The startup files, the kernel and the baseband aren't changed.
 
@@ -58,14 +78,17 @@ The startup files, the kernel and the baseband aren't changed.
   - `sbhelper.c`: the helper (screen, converter, sound, Wi-Fi)
   - `pid1shim.c`: lets iOS 3's launchd run next to iOS 4's
   - `ios3_disk.c`, `ios2_disk.c`, `decrypt_rootfs.c`, `unpack_ios3.c`: the install steps
-  - `ios2glue/`: builds the helper for iOS 2
+  - `sb1.c`: iOS 1's helper (screen, touch, buttons)
+  - `gpuprobe.c`: shows iOS 1's picture on the screen, and tests the screen
+  - `ios2glue/`: builds the helpers for iOS 2, iOS 1 and iOS 3.0
 - `app/`: the Thr0wback app
 - `hfs_resize/`, `serve_file/`: small extra tools
 
 ## Build
 
-You need [Theos](https://theos.dev). In `tools/`, run `make`, then `sh ios2glue/build.sh` for iOS 2's helper.
-In `app/`, run `make package`.
+You need [Theos](https://theos.dev). In `tools/`, run `make`, then `sh ios2glue/build.sh` for the helpers of
+iOS 2, iOS 1 and iOS 3.0.
+In `app/`, run `make`. The list for a new version is in `CLAUDE.md`.
 
 ## Something broke?
 
