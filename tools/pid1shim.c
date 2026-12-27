@@ -230,7 +230,11 @@ static const char *base(const char *path) {
 	return b ? b + 1 : path ? path : "?";
 }
 
-#ifdef IOS1
+#if defined(IOS2) && !defined(IOS1) && !defined(LINUX_TEST) /* (0.1.157) iOS 2's too: when it's asked to restart the phone */
+#define t0_sys(n, a, b, c, d, e) syscall(n, a, b, c, d, e)
+#define NOTE2 1
+#endif
+#if defined(IOS1) || defined(NOTE2)
 /* (0.1.141) a line in OUT_FILE from launchd or a copy of it. (0.1.143) all by the kernel's own calls (it's used before
  * libSystem is ready), and on the disk at once: the phone can restart right after */
 static void note1(const char *what, const char *name, int e) {
@@ -251,6 +255,8 @@ static void note1(const char *what, const char *name, int e) {
 	(void)t0_sys(95, (void *)(long)fd, 0, 0, 0, 0);
 	(void)t0_sys(6, (void *)(long)fd, 0, 0, 0, 0);
 }
+#endif
+#ifdef IOS1
 /* never started: the modem's programs, and the ones that erase */
 static int never1(const char *path) {
 	static const char *const no[] = {"CommCenter", "bbupdater", "obliteration", "reboot", "halt", "shutdown",
@@ -314,6 +320,9 @@ static int out_to_file(const char *path) {
 		p = put_num(p, (unsigned long)r_getpid());
 		memcpy(p, "] ==\n", 5), p += 5;
 		(void)write(fd, line, (size_t)(p - line));
+#ifdef NOTE2
+		if (t0 && time(NULL) - t0 < 120) (void)t0_sys(95, (void *)(long)fd, 0, 0, 0, 0); /* (0.1.157) on the disk: iOS 2.1's start restarted the phone */
+#endif
 	}
 	close(fd);
 	return used;
@@ -684,6 +693,26 @@ int posix_spawnp(pid_t *pid, const char *file, const posix_spawn_file_actions_t 
 	return t_posix_spawnp(pid, file, fa, at, argv, envp);
 }
 int execve(const char *path, char *const argv[], char *const envp[]) { return t_execve(path, argv, envp); }
+#ifdef NOTE2
+/* (0.1.157) iOS 2's launchd too (2.1's start restarted the phone, 2.2.1's doesn't): when it crashes it writes everything to
+ * the disk, waits 3 s and restarts the phone; and when it stops itself, the signal goes to its own number, 1: here that's
+ * iOS 4's launchd. Neither gets out of here in the first 90 s. After that a restart is the user's (power off) */
+int reboot(int how) {
+	static int asked;
+	if (t0 && time(NULL) - t0 >= 90) return (int)syscall(SYS_reboot, how);
+	note1("asked to restart the phone (not done)", NULL, how);
+	if (!asked && !in_copy()) asked = 1, __builtin_trap(); /* (ios3_boot sees who asked) */
+	_exit(99);
+}
+int kill(pid_t p, int sig) {
+	if (p == 1) note1("a signal to itself", NULL, sig), p = me;
+	if (p == -1) {
+		note1("a signal to every program (not sent)", NULL, sig);
+		return 0;
+	}
+	return (int)syscall(SYS_kill, p, sig, 1);
+}
+#endif
 #ifdef IOS1
 /* (0.1.142) iOS 1's launchd thinks it's process 1, and process 1 restarts the phone when it can't go on, and signals every
  * program there is when it stops. Here that would be iOS 4's phone and iOS 4's programs: never. The first time it stops right

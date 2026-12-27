@@ -315,7 +315,7 @@ extern launch_data_t launch_msg(const launch_data_t);
 extern int proc_kmsgbuf(void *buffer, uint32_t buffersize) __attribute__((weak_import));
 #endif
 
-#define VERSION   "0.1.156"
+#define VERSION   "0.1.157"
 #define PAGE      18                          /* report lines per screen */
 #define W         40                          /* screen width */
 #define SHIM_IN   "/usr/lib/thr0wback-pid1.dylib" /* in iOS 3 */
@@ -360,6 +360,8 @@ static int vmx_ok; /* (0.1.101) the memory translator runs */
 static int bind_now; /* (0.1.98) iOS 2: DYLD_BIND_AT_LAUNCH=1 (everything bound before main, as iOS 2's own prebound programs) */
 static int os_ok(void);
 static const char *ios1go = "/private/var/root/thr0wback-ios1-go.txt"; /* (0.1.141) iOS 1's last start: its crashes */
+static const char *ios2go = "/private/var/root/thr0wback-ios2-go.txt"; /* (0.1.157) iOS 2's last start: its crashes */
+static int catch2; /* (0.1.157) iOS 2 before 2.2.1: its crashes come here first, as iOS 1's (2.2.1 works without) */
 static pid_t show_pid; /* (0.1.146) gpuprobe show: iOS 1's picture on the screen */
 static const char *showlog = "/private/var/root/thr0wback-show.txt"; /* (0.1.146) what gpuprobe show said */
 static time_t t0;
@@ -1941,7 +1943,7 @@ static const char *xc_file(const char *name) {
 	return f;
 }
 static void xc_save(const char *head) {
-	int fd = open(ios1go, O_WRONLY | O_CREAT | O_APPEND, 0644);
+	int fd = open(os1 ? ios1go : ios2go, O_WRONLY | O_CREAT | O_APPEND, 0644);
 	if (fd < 0) return;
 	(void)write_all(fd, head, strlen(head));
 	(void)write_all(fd, xcd, strlen(xcd));
@@ -2033,7 +2035,7 @@ static void xc_look(int ms) {
 		int fixed = 0, pid = 0;
 		if (m.h.msgh_id == 2401 && (m.h.msgh_bits & MACH_MSGH_BITS_COMPLEX) && m.b.msgh_descriptor_count == 2 && (xc_going || seen++ < 2)) {
 			char nm[40], hd[120];
-			task_t rt = os1 ? vmx_real(m.t.name, &pid) : MACH_PORT_NULL;
+			task_t rt = os1 || catch2 ? vmx_real(m.t.name, &pid) : MACH_PORT_NULL;
 			if (!rt) rt = m.t.name;
 			if (os1 && m.cnt > 1 && pid > 1 && nx_fix(rt, pid, m.th.name, (int)m.exc, (int)m.code[0], (uint32_t)m.code[1])) {
 				fixed = 1;
@@ -2114,7 +2116,7 @@ static int xc_on(void) {
 }
 /* (0.1.144) iOS 1 running: a program about to start: its crashes come here first */
 static void xc_adopt(mach_port_t t) {
-	if (os1 && xc_going && xc_port && t) (void)task_set_exception_ports(t, XC_MASK, xc_port, EXCEPTION_DEFAULT, 0);
+	if ((os1 || catch2) && xc_going && xc_port && t) (void)task_set_exception_ports(t, XC_MASK, xc_port, EXCEPTION_DEFAULT, 0);
 }
 static void xc_off(void) {
 	mach_msg_type_number_t i;
@@ -2993,11 +2995,11 @@ static void remount_ro(void) {
 /* iOS 3's launchd: in a chroot on #5, with no bootstrap port (as process 1 has none) and the helper. Its
  * own output goes to OUT3 too; THR0WBACK_T0 tells the helper when this start began */
 static pid_t start_ios3(void) {
-	int i, nul, out, top, xc = os1 && xc_on(); /* (0.1.141: iOS 1's programs' crashes come here first) */
+	int i, nul, out, top, xc = (os1 || catch2) && xc_on(); /* (0.1.141: iOS 1's programs' crashes come here first) */
 	pid_t c = fork();
 	sigset_t s;
 	if (c && xc) xc_off();
-	if (c && os1) {
+	if (c && (os1 || (catch2 && xc))) {
 		pthread_t th;
 		xc_going = 1;
 		if (!pthread_create(&th, NULL, xc_run, NULL)) pthread_detach(th), xc_thr = 1; /* (0.1.145) */
@@ -3867,6 +3869,7 @@ static void show_start(void) {
 #endif
 }
 static void ios1_step(const char *what, int start);
+static int ver_isfirst(void);
 static int ios1_shim(void);
 static int ios1_stuck(const char *what);
 static int ios1_disks(char *err, size_t esz);
@@ -4060,6 +4063,14 @@ static int go(void) {
 	tprocs = getenv("TEST_PROCS") ? fopen(getenv("TEST_PROCS"), "r") : NULL;
 #endif
 	if (os1) ios1_step("iOS 4's programs stop", 1);
+	if (os2 && !os1) { /* (0.1.157) */
+		char b[120], w[40];
+		int fd = open(ios2go, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+		stamp(w, sizeof w, time(NULL));
+		snprintf(b, sizeof b, "%s's start, %s, %s\n", os_full, VERSION, w);
+		if (fd >= 0) (void)write_all(fd, b, strlen(b)), fsync(fd), close(fd);
+		catch2 = !ver_isfirst();
+	}
 	if ((i = stop_ios4()) == -1) { /* iOS 4 is still all there: just leave */
 		L("not started\n");
 		dev_down();
@@ -8533,6 +8544,10 @@ static void web_text(const char *head, int inside) {
 		static char t[26000];
 		if (read_file(nostart, t, sizeof t) > 0) WF("\n== the last try, it didn't start ==\n"), WA(t, strlen(t)), WA("\n", 1);
 	}
+	if (os2 && !os1) { /* (0.1.157) */
+		static char t[26000];
+		if (read_file(ios2go, t, sizeof t) > 0) WF("\n== iOS 2's crashes, last start (go2) ==\n"), WA(t, strlen(t)), WA("\n", 1);
+	}
 	W_gpu(inside); /* the newest problem first (0.1.29) */
 	if (inside) { /* the most important first */
 		WF("\n========== SpringBoard ==========\n");
@@ -8641,6 +8656,7 @@ static size_t b64(const unsigned char *in, size_t n, char *out) {
 static const struct {
 	const char *pre, *name; /* name: for the list of what's left out (NULL: a title line only) */
 } all1_sec[] = {{"== the last try", "the last try"}, /* (0.1.155) */
+                {"== iOS 2's crashes", "iOS 2's crashes"}, /* (0.1.157) */
                 {"== iOS 1's screen", "iOS 1's screen"}, /* (0.1.152: these were stuck to the section before them, so left out with it) */
                 {"== iOS 1: what our helper saw", "iOS 1's helper"},
                 {"== iOS 1 tests", "iOS 1 tests"},
@@ -8721,12 +8737,20 @@ static void all1_build(const char *t, size_t len) {
 		cut0 = lo;
 	}
 	{ /* then each section, if it still fits; (0.1.105) for iOS 2, the helper's notes first */
-		int ord[64], no = 0, j;
-		if (os2)
+		/* (0.1.157) and what its programs printed; iOS 1's parts last when the last start wasn't iOS 1 */
+		static const char *const f1[] = {"helper's notes", NULL}, *const f2[] = {"the last try", "iOS 2's crashes", "helper's notes", "what the programs printed", "boot log", NULL};
+		const char *const *f = os1 ? f1 : f2;
+		int ord[64], no = 0, j, r, w;
+		for (j = 0; os2 && f[j]; j++)
 			for (k = 0; all1_sec[k].pre && no < 64; k++)
-				if (all1_sec[k].name && !strcmp(all1_sec[k].name, "helper's notes")) ord[no++] = k;
-		for (k = 0; all1_sec[k].pre && no < 64; k++)
-			if (!os2 || !all1_sec[k].name || strcmp(all1_sec[k].name, "helper's notes")) ord[no++] = k;
+				if (all1_sec[k].name && !strcmp(all1_sec[k].name, f[j])) ord[no++] = k;
+		for (r = 0; r < 2; r++)
+			for (k = 0; all1_sec[k].pre && no < 64; k++) {
+				w = !os1 && (strstr(all1_sec[k].pre, "iOS 1") != NULL);
+				for (j = 0; j < no && ord[j] != k; j++)
+					;
+				if (j == no && w == r) ord[no++] = k;
+			}
 		for (j = 0; j < no; j++)
 		for (i = 1, k = ord[j]; i < n; i++)
 			if (sec[i] == k) {
@@ -9794,6 +9818,7 @@ static const ver_t *ver_find(const char *v, size_t n) {
 	return NULL;
 }
 static const ver_t *ver_first(int fam) { return ver_find(fam == 1 ? "1.0" : fam == 2 ? "2.2.1" : "3.1.3", fam == 1 ? 3 : 5); }
+static int ver_isfirst(void) { return ver_now == ver_first(ver_now->fam); }
 static void ver_use(const ver_t *v) {
 	static char full[24];
 	static const char *s3, *t3, *b3;
@@ -11965,6 +11990,8 @@ int main(int argc, char **argv) {
 			snprintf(it, sizeof it, "%s/ios2-test.txt", argv[1]), ios2test = it;
 			static char nn[1024];
 			snprintf(nn, sizeof nn, "%s/notstarted.txt", argv[1]), nostart = nn;
+			static char g2[1024];
+			snprintf(g2, sizeof g2, "%s/ios2-go.txt", argv[1]), ios2go = g2;
 			static char i1[1024], d2[1024];
 			snprintf(i1, sizeof i1, "%s/ios1-test.txt", argv[1]), ios1test = i1;
 			snprintf(d2, sizeof d2, "%s/ios2/usr/lib/dyld", argv[1]), ios1dyld2 = d2;
