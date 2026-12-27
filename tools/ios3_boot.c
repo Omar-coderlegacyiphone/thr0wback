@@ -315,7 +315,7 @@ extern launch_data_t launch_msg(const launch_data_t);
 extern int proc_kmsgbuf(void *buffer, uint32_t buffersize) __attribute__((weak_import));
 #endif
 
-#define VERSION   "0.1.152"
+#define VERSION   "0.1.153"
 #define PAGE      18                          /* report lines per screen */
 #define W         40                          /* screen width */
 #define SHIM_IN   "/usr/lib/thr0wback-pid1.dylib" /* in iOS 3 */
@@ -327,6 +327,7 @@ extern int proc_kmsgbuf(void *buffer, uint32_t buffersize) __attribute__((weak_i
 #define SCR_SWAP  "/private/var/log/thr0wback-swap.txt"   /* in iOS 3: iOS 4's swap, recorded at go (0.1.33) */
 #define SCR_FRONT "/private/var/log/thr0wback-front.txt"  /* in iOS 3: who draws, SpringBoard says (0.1.58) */
 #define SB1_NOTES "/private/var/log/thr0wback-sb1.txt" /* in iOS 1: its drawing helper's notes (sb1.c, 0.1.146) */
+#define SB1_STUCK "/private/var/log/thr0wback-stuck.txt" /* in iOS 1: made by its helper when SpringBoard stands still (0.1.153) */
 #define SB1_PIC   "/private/var/log/thr0wback-pic.raw" /* in iOS 1: its picture; gpuprobe show puts it on the screen */
 #define SB1_TOUCH "/private/var/log/thr0wback-touch.fifo" /* to iOS 1: the finger and the buttons (a pipe, 0.1.147) */
 #define SCR_APP   "/private/var/log/thr0wback-app.txt"    /* in iOS 3: the app that's in front says so (0.1.61) */
@@ -3715,6 +3716,7 @@ static void watch(pid_t l3, proc_t_ *prev, int np) {
 	static proc_t_ cur[1024];
 	int nc, i, st = 0, sb_n = 0, sb_pid = 0, sb_ok = 0, gt = 0;
 	long el, klast = 0, sb_t = 0, w1 = 0;
+	int stk = 0; /* (0.1.153) how often SpringBoard stood still */
 	for (;;) {
 		pid_t w = wait_ios3(l3, &st);
 		wd_round();
@@ -3751,6 +3753,10 @@ static void watch(pid_t l3, proc_t_ *prev, int np) {
 							xc_waits(who[k], cur[j].pid), got = 1;
 							break;
 						}
+			}
+			if (os1 && stk < 3 && sb_pid && has_pid(cur, nc, sb_pid)) { /* (0.1.153) it stands still: where */
+				char q[1100];
+				if (!in3(q, sizeof q, SB1_STUCK) && !unlink(q)) stk++, L("%5ld SpringBoard stands still: where, in the report\n", el), xc_waits("SpringBoard", sb_pid);
 			}
 			if (!os1 && !gt && ((sb_pid && has_pid(cur, nc, sb_pid) && el - sb_t >= 40) || el >= 150))
 				gt = 1, gpu_test(el, sb_pid && has_pid(cur, nc, sb_pid) ? el - sb_t : -1);
@@ -3790,10 +3796,10 @@ static void out_start(const char *when) {
 	}
 	(void)fchmod(fd, 0666); /* the programs that run as mobile write to it too */
 	if (os1) { /* (0.1.146) the drawing helper's notes and picture: this start's */
-		static const char *const f1[] = {SB1_NOTES, SB1_PIC};
+		static const char *const f1[] = {SB1_NOTES, SB1_PIC, SB1_STUCK};
 		char q[1100];
 		int i;
-		for (i = 0; i < 2; i++)
+		for (i = 0; i < 3; i++)
 			if (!in3(q, sizeof q, f1[i])) (void)unlink(q);
 		if (!in3(q, sizeof q, SB1_TOUCH)) { /* (0.1.147) */
 			(void)unlink(q);

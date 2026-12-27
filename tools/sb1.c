@@ -19,6 +19,10 @@
  * goodbye (dealloc calls setContentView: and the like), then was used after it was gone; and iOS 1's UIApplication doesn't
  * know sharedApplication (the buttons asked it). Now: a window that goes stays out, each one's class is checked before it's
  * used, and the app is found another way. The drawing thread only works till the main thread has drawn.
+ * (0.1.153) The screen off and on again (the power button, or by itself): SpringBoard asks its window server to make the
+ * screen black (LKPurpleServerSetScreenBlanked) and waits for an answer; that server has no screen, so SpringBoard stood
+ * still for good. iOS 3 did the same (0.1.130). Now the question comes here: iOS 4's side makes the screen black and lit
+ * again. The light, and the phone's sleep, are iOS 4's side's too: SpringBoard's own changes of them aren't passed on.
  * Every function is looked up by name here, so nothing missing in iOS 1 can stop it from loading.
  */
 #include <stdarg.h>
@@ -39,6 +43,7 @@
 #define PIC   DIR1 "thr0wback-pic.raw" /* the picture: ios3_boot makes it too */
 #define MARK  DIR1 "thr0wback-screen.txt"
 #define NOTES_MAX 30000
+#define STUCK DIR1 "thr0wback-stuck.txt" /* (0.1.153) here: the main thread stands still: ios3_boot writes down where */
 #define TOUCH DIR1 "thr0wback-touch.fifo" /* (0.1.147) the finger and the buttons, from iOS 4's side (gpuprobe show) */
 #define PW 320
 #define PH 480
@@ -593,9 +598,11 @@ static int draw(int w) {
 #ifndef HOST_TEST
 static int k_seek(int fd, long at) { return (int)lseek(fd, (off_t)at, SEEK_SET) < 0 ? -1 : 0; }
 #endif
+static uint32_t hd[16]; /* the file's start; hd[7]: the screen is dark (0.1.153) */
+static int pic_fd = -1;
 static int publish(const uint32_t *p) { /* 1: changed and written */
-	static uint32_t hd[16];
-	static int fd = -1, any;
+	static int any;
+	int fd = pic_fd;
 	int y0 = 0, y1 = PH - 1;
 	size_t row = PW * 4, n;
 	const char *b;
@@ -609,6 +616,7 @@ static int publish(const uint32_t *p) { /* 1: changed and written */
 		if (!said++) note("the picture's file: can't open it (%d)", fd);
 		return 0;
 	}
+	pic_fd = fd;
 	hd[0] = 0x53314254, hd[2] = PW, hd[3] = PH, hd[4] = PW * 4, hd[5] = info;
 	hd[1]++; /* (odd: being written) */
 	if (k_seek(fd, 0) || k_write(fd, hd, sizeof hd) != (int)sizeof hd) return 0;
@@ -622,6 +630,40 @@ static int publish(const uint32_t *p) { /* 1: changed and written */
 	hd[1]++, hd[6] = (uint32_t)++any;
 	if (k_seek(fd, 0) || k_write(fd, hd, sizeof hd) != (int)sizeof hd) return 0;
 	return 1;
+}
+/* (0.1.153) the screen off or on */
+static volatile int dark, blanks; /* blanks: how often SpringBoard said it itself */
+static void tell_dark(void) { /* to iOS 4's side, when it changed (on the main thread, as publish) */
+	uint32_t d = dark ? 1 : 0;
+	if (pic_fd < 0 || hd[7] == d) return;
+	hd[7] = d, hd[1] += 2;
+	if (k_seek(pic_fd, 0) || k_write(pic_fd, hd, sizeof hd) != (int)sizeof hd) hd[7] = !d; /* (again at the next turn) */
+}
+static int t_blank(int on) { /* LKPurpleServerSetScreenBlanked, SpringBoard's */
+	on = (on & 0xff) != 0;
+	if (blanks++ < 20) note("%d s: SpringBoard wants the screen %s: iOS 4's side does it", (int)secs(), on ? "off" : "on");
+	dark = on;
+	return 0;
+}
+static int (*io_class)(uint32_t, char *), (*real_props)(uint32_t, id_), (*real_prop)(uint32_t, id_, id_);
+static int ours(uint32_t e) { /* the screen's light and the phone's sleep: iOS 4's side has them */
+	static int said;
+	char c[128];
+	int is;
+	c[0] = 0;
+	if (!io_class || io_class(e, c)) return 0;
+	c[127] = 0;
+	is = has(c, "Backlight") || streq(c, "IOPMrootDomain");
+	if (said++ < 8) note("%d s: SpringBoard sets something in %s: %s", (int)secs(), c, is ? "not passed on" : "passed on");
+	return is;
+}
+static int t_props(uint32_t e, id_ d) { return ours(e) ? 0 : real_props(e, d); }
+static int t_prop(uint32_t e, id_ k, id_ v) { return ours(e) ? 0 : real_prop(e, k, v); }
+static int t_sleepnow(uint32_t c) {
+	static int said;
+	(void)c;
+	if (said++ < 5) note("%d s: SpringBoard says \"sleep now\": not passed on", (int)secs());
+	return (int)0xe00002c2; /* (a bad argument) */
 }
 static void small(const uint32_t *p) { /* the picture, very small, in the notes: 40 x 24 */
 	char b[41];
@@ -823,6 +865,7 @@ static void find_under(float x, float y) {
 		return;
 	}
 }
+static double off_at; /* (0.1.153) */
 static id_ the_app(void) { /* (0.1.152) iOS 1's UIApplication doesn't know sharedApplication: UIKit's own UIApp, or up from a window */
 	static id_ *g;
 	static int looked;
@@ -843,7 +886,7 @@ static void button(int which, int down) { /* the Home button; the power button (
 	static uint32_t t_down;
 	id_ app;
 	static const char *const nm[4] = {"menuButtonDown:", "menuButtonUp:", "lockButtonDown:", "lockButtonUp:"};
-	int k = which == 0x40 ? 0 : which == 0x30 ? 2 : -1;
+	int k = which == 0x40 ? 0 : which == 0x30 ? 2 : -1, was = dark, b0 = blanks;
 	if (k < 0 || never('b')) return;
 	if (!keys) doing('b');
 	app = the_app();
@@ -863,6 +906,10 @@ static void button(int which, int down) { /* the Home button; the power button (
 		if (keys++ < 10) doing('b');
 		if (meth(app, nm[down ? 0 : 1])) (void)F.send(app, S(nm[down ? 0 : 1]), fake);
 	}
+	/* (0.1.153) a button always brings a dark screen back, whatever SpringBoard says. Lit, and SpringBoard never says
+	 * anything about its screen: dark 3 s after the power button */
+	if (was) dark = 0, off_at = 0;
+	else if (k == 2 && blanks == b0) off_at = F.now() + 3;
 	if (keys <= 10) {
 		done();
 		note("%d s: %s button %s: SpringBoard %s it", (int)secs(), k ? "the power" : "the Home", k ? "pressed" : down ? "down" : "up", meth(app, nm[k + (k ? 0 : !down)]) ? "knows" : "doesn't know");
@@ -966,6 +1013,12 @@ static void t_timer(void *t, void *x) {
 		if (told++ < 12) after();
 		if (told < 5 && usedway >= 0) small(pic[usedway]);
 	}
+	if (off_at > 0 && n > off_at) {
+		off_at = 0;
+		if (!blanks) dark = 1, note("%d s: the screen off, by the helper (SpringBoard doesn't say it)", (int)secs());
+	}
+	tell_dark();
+	if (dark) { last = 0; return; } /* (nothing to draw) */
 	hot = n < hot_to;
 	/* (0.1.147) while a finger is there or was just now: as often as it can, but SpringBoard gets its part of the time too */
 	wait = hot ? took * .3 : .5 + took;
@@ -975,12 +1028,19 @@ static void t_timer(void *t, void *x) {
 	last = F.now();
 }
 static void *t_thread(void *x) {
-	int said = 0;
+	int said = 0, stuck = 0, fd;
 	(void)x;
 	for (;;) {
 		long t;
 		nap_us(1000000);
 		t = secs();
+		if (main_drew && t - last_main >= 8) { /* (0.1.153) */
+			if (stuck++) continue; /* (said once each time) */
+			note("%d s: SpringBoard's main thread stands still (%d s now)", (int)t, (int)(t - last_main));
+			if ((fd = k_open(STUCK, O_WRONLY | O_CREAT)) >= 0) k_close(fd);
+			continue;
+		}
+		if (stuck) note("%d s: SpringBoard's main thread goes on", (int)t), stuck = 0;
 		if (main_drew || t - last_main < 20 || never('t')) continue; /* (0.1.152: once the main thread has drawn, this one never does: two at once isn't safe) */
 		if (!said++) note("%d s: SpringBoard's main thread is busy: a thread of ours draws", (int)t);
 		if (said > 40) nap_us(4000000);
@@ -1035,6 +1095,20 @@ static void begin(const char *from) {
 	for (i = 0, n = _dyld_image_count(); i < n; i++)
 		if (has(_dyld_get_image_name(i), "liblockdown")) c += point(i, "_sleep", (void *)(uintptr_t)t_sleep, NULL);
 	note("libraries %d; lockdown's waits made short: %s", (int)n, c ? "yes" : "not found");
+	{ /* (0.1.153) */
+		int a = 0, b = 0, d = 0;
+		io_class = find("IOKit", "_IOObjectGetClass"), real_props = find("IOKit", "_IORegistryEntrySetCFProperties"), real_prop = find("IOKit", "_IORegistryEntrySetCFProperty");
+		for (i = 0; i < n; i++) {
+			const char *nm = _dyld_get_image_name(i);
+			if (!has(nm, "LayerKit")) a += point(i, "_LKPurpleServerSetScreenBlanked", (void *)(uintptr_t)t_blank, NULL);
+			if (has(nm, "IOKit")) continue;
+			if (io_class && real_props) b += point(i, "_IORegistryEntrySetCFProperties", (void *)(uintptr_t)t_props, NULL);
+			if (io_class && real_prop) b += point(i, "_IORegistryEntrySetCFProperty", (void *)(uintptr_t)t_prop, NULL);
+			d += point(i, "_IOPMSleepSystem", (void *)(uintptr_t)t_sleepnow, NULL);
+			if (has(nm, "SpringBoard") || has(nm, "GraphicsServices")) wants(i, "_IO"), wants(i, "_GSEventSet");
+		}
+		note("the screen off and on: %d calls come here, its light and sleep: %d, sleep now: %d", a, b, d);
+	}
 	ok = load_all();
 	if (ok) hook_all();
 	if (F.cls && F.imeth) names_all();

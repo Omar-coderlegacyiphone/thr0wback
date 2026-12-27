@@ -59,7 +59,7 @@
 #include <mach-o/nlist.h>
 #include <mach-o/dyld.h>
 
-#define VERSION   "0.1.152"
+#define VERSION   "0.1.153"
 #define MAX_LINES 240 /* (0.1.72: 140 before; the 32x8 picture and the memories too) */
 #define WORDS     96
 
@@ -1340,7 +1340,12 @@ static long show_light(void *io, long to) { /* the light's level now (-1: can't 
 			if (k) rel(k);
 			if (n) rel(n);
 		}
-		if (d) out("show: the light: %ld, made %ld: %x", (long)now, to, (unsigned)set(e, d)), rel(d);
+		static int said;
+		if (d) {
+			unsigned r = (unsigned)set(e, d);
+			if (said++ < 40) out("show: the light: %ld, made %ld: %x", (long)now, to, r);
+			rel(d);
+		}
 	}
 	if (k1) rel(k1);
 	if (k2) rel(k2);
@@ -1365,6 +1370,12 @@ static void show_big(uint32_t *at, unsigned sw, unsigned sh, unsigned sr, const 
 			a[2 * x] = a[2 * x + 1] = b[2 * x] = b[2 * x + 1] = v;
 		}
 	}
+}
+#define SHOW_DARK 20 /* (0.1.153) the light while iOS 1's screen is off */
+static void show_black(uint32_t *at, unsigned sw, unsigned sh, unsigned sr) {
+	unsigned x, y;
+	for (y = 0; y < sh; y++)
+		for (x = 0; x < sw; x++) ((uint32_t *)((char *)at + (size_t)y * sr))[x] = 0xff000000u;
 }
 static void show_dots(uint32_t *at, unsigned sw, unsigned sh, unsigned sr, int lit) {
 	unsigned x, y;
@@ -1525,6 +1536,55 @@ static void *mt_thread(void *x) {
 	for (;;) run(), usleep(200000);
 	return NULL;
 }
+/* (0.1.153) the phone must not sleep while iOS 1 runs (iOS 3's side does the same, 0.1.129): the kernel asks before it
+ * does, and this thread says no; and its "System Idle Seconds" made 30 days */
+static struct {
+	unsigned (*reg)(void *, void **, void (*)(void *, unsigned, uint32_t, void *), unsigned *), root;
+	int (*yes)(unsigned, long), (*no)(unsigned, long);
+	void *io;
+} aw;
+static void awake_cb(void *x, unsigned sv, uint32_t type, void *arg) {
+	static int said;
+	const char *w = "";
+	int r = 0;
+	(void)x, (void)sv;
+	if (type == 0xe0000270u) r = aw.no(aw.root, (long)arg), w = "the kernel asks if the phone may sleep: no";
+	else if (type == 0xe0000280u) r = aw.yes(aw.root, (long)arg), w = "the phone GOES TO SLEEP";
+	else if (type == 0xe0000300u) w = "the phone woke up";
+	else return;
+	if (said++ < 20) out("sleep: %s (%x)", w, (unsigned)r);
+}
+static void *awake_thread(void *x) {
+	void *cf = dlopen("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation", RTLD_NOW), *port = NULL, *d;
+	void *(*src)(void *), *(*loop)(void), *(*mdict)(cfref, long, const void *, const void *);
+	void (*add)(void *, void *, const void *), (*run)(void), (*put)(void *, cfref, cfref);
+	cfref (*matching)(const char *), (*str)(cfref, const char *, uint32_t), (*mknum)(cfref, long, const void *);
+	uint32_t (*service)(mach_port_t, cfref), e;
+	kern_return_t (*set)(uint32_t, cfref);
+	const void *const *common, *kcb, *vcb;
+	unsigned it = 0;
+	int32_t long_ = 2592000;
+	(void)x;
+	if (!cf || !aw.io) return NULL;
+#define D(v, l, n) (*(void **)&v = dlsym(l, n))
+	D(aw.reg, aw.io, "IORegisterForSystemPower"), D(aw.yes, aw.io, "IOAllowPowerChange"), D(aw.no, aw.io, "IOCancelPowerChange"), D(src, aw.io, "IONotificationPortGetRunLoopSource");
+	D(loop, cf, "CFRunLoopGetCurrent"), D(add, cf, "CFRunLoopAddSource"), D(run, cf, "CFRunLoopRun"), D(common, cf, "kCFRunLoopCommonModes");
+	D(matching, aw.io, "IOServiceMatching"), D(service, aw.io, "IOServiceGetMatchingService"), D(set, aw.io, "IORegistryEntrySetCFProperties");
+	D(str, cf, "CFStringCreateWithCString"), D(mknum, cf, "CFNumberCreate"), D(mdict, cf, "CFDictionaryCreateMutable"), D(put, cf, "CFDictionarySetValue");
+	D(kcb, cf, "kCFTypeDictionaryKeyCallBacks"), D(vcb, cf, "kCFTypeDictionaryValueCallBacks");
+#undef D
+	if (matching && service && set && str && mknum && mdict && put && kcb && vcb && (e = service(0, matching("IOPMrootDomain"))) && (d = mdict(NULL, 0, kcb, vcb))) {
+		cfref k = str(NULL, "System Idle Seconds", 0x08000100), n = mknum(NULL, 3, &long_);
+		if (k && n) put(d, k, n), out("sleep: when idle: after 30 days: %x", (unsigned)set(e, d));
+	}
+	if (!aw.reg || !aw.yes || !aw.no || !src || !loop || !add || !run || !common) return out("sleep: a function isn't there"), NULL;
+	aw.root = aw.reg(NULL, &port, awake_cb, &it);
+	out("sleep: %s", aw.root && port ? "this side says no when the kernel asks" : "can't listen for the kernel's question");
+	if (!aw.root || !port) return NULL;
+	add(loop(), src(port), *common);
+	run();
+	return NULL;
+}
 static int show(const char *file, int secs, void *io, const char *pipe_) {
 	void *fw = dlopen("/System/Library/PrivateFrameworks/IOMobileFramebuffer.framework/IOMobileFramebuffer", RTLD_NOW),
 	     *sfl = dlopen("/System/Library/PrivateFrameworks/IOSurface.framework/IOSurface", RTLD_NOW);
@@ -1540,7 +1600,7 @@ static int show(const char *file, int secs, void *io, const char *pipe_) {
 	cfref s = NULL;
 	rect_t all;
 	struct timeval a, n;
-	int fd = -1, r, tok, i, pics = 0, sw = 0, bad = 0, first = 0, dot = -1, round = 60, mt = 0, need = 1, idle = 0;
+	int fd = -1, r, tok, i, pics = 0, sw = 0, bad = 0, first = 0, dot = -1, round = 60, mt = 0, need = 1, idle = 0, dk = 0, darks = 0;
 	pthread_t th;
 	long lv, want;
 	out("show: gpuprobe %s: iOS 1's picture on the screen, for %d s (0: till the end)", VERSION, secs);
@@ -1566,6 +1626,8 @@ static int show(const char *file, int secs, void *io, const char *pipe_) {
 		out("touch: the pipe to iOS 1: %s", tc.fd >= 0 ? "open" : "can't open it");
 		if (tc.fd >= 0 && pthread_create(&th, NULL, hid_thread, io)) out("touch: no thread");
 	}
+	aw.io = io; /* (0.1.153) */
+	if (pthread_create(&th, NULL, awake_thread, NULL)) out("sleep: no thread");
 	gettimeofday(&a, NULL);
 	for (i = 0; !show_end; i++) {
 		long ms;
@@ -1577,10 +1639,21 @@ static int show(const char *file, int secs, void *io, const char *pipe_) {
 		{
 			if (fd < 0) fd = open(file, O_RDONLY);
 			if (fd >= 0) nw = show_read(fd, hd, p, sizeof p, &seq);
+			if (nw && (hd[7] & 1) != (uint32_t)dk) { /* (0.1.153) iOS 1's screen goes off, or on again */
+				dk = hd[7] & 1, need = 1, wd = 0; /* (on: all of the picture again) */
+				if (darks++ < 20) out("show: %ld s: the screen goes %s", (long)div_u((uint32_t)ms, 1000), dk ? "off" : "on");
+				if (dk) {
+					r = lock(s, 0, &seed);
+					if ((at = (uint32_t *)base(s))) show_black(at, w, h, br);
+					if (!r) (void)unlock(s, 0, &seed);
+				}
+				(void)show_light(io, dk ? SHOW_DARK : want), round = 0;
+			}
+			if (dk) nw = 0;
 			d = (int)div_u((uint32_t)ms, 500), d -= 3 * (int)div_u((uint32_t)d, 3);
 			if (nw && pics && hd[2] == wd) nw = show_rows(p, was, hd[2], hd[3], hd[4], &y0, &y1);
 			else if (nw) wd = hd[2], y0 = 0, y1 = hd[3], memcpy(was, p, (size_t)hd[4] * hd[3]), dot = 9; /* (the first: all of it, on black) */
-			if (nw || (!pics && d != dot)) {
+			if (nw || (!pics && !dk && d != dot)) {
 				need = 1;
 				if ((r = lock(s, 0, &seed)) && !bad++) out("show: lock: error %x", (unsigned)r);
 				if ((at = (uint32_t *)base(s))) {
@@ -1603,10 +1676,10 @@ static int show(const char *file, int secs, void *io, const char *pipe_) {
 			if (!sw++) out("show: the first swap went");
 		}
 		if (++round == 120) { /* (every 2 s) */
-			static int sets;
 			round = 0;
 			lv = show_light(io, 0);
-			if (lv >= 0 && lv < (want >> 1) && sets < 20) sets++, (void)show_light(io, want);
+			/* (0.1.153: always, it was 20 times at most; dark: very low, never 0: 0 turns the screen's power off) */
+			if (dk ? lv >= 0 && (lv < SHOW_DARK / 2 || lv > 2 * SHOW_DARK) : lv >= 0 && lv < (want >> 1)) (void)show_light(io, dk ? SHOW_DARK : want);
 		}
 		if (i == 600 || i == 6000 || i == 20000) out("show: after %ld s: %d swaps, %d pictures, light %ld; touch: %d events, %d sent, %d lost", (long)div_u((uint32_t)ms, 1000), sw, pics, lv, tc.n, tc.sent, tc.lost);
 		usleep(15000);
