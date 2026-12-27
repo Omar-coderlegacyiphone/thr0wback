@@ -32,6 +32,13 @@ static int ipa_word(const char *c) {
     for (c += 4; *c >= '0' && *c <= '9' && n < 3; c++) n++;
     return n > 0 && n < 3 && c[0] == '-' && c[1] && strchr("32br", c[1]) && !c[2];
 }
+/* 2.82: install-<version>: 3 to 5 digits and dots, 1 to 3 first (ios3_boot has the list and says no to others) */
+static int ver_word(const char *c) {
+	size_t n;
+	if (strncmp(c, "install-", 8)) return 0;
+	n = strlen(c += 8);
+	return n >= 3 && n <= 5 && c[0] >= '1' && c[0] <= '3' && strspn(c, "0123456789.") == n;
+}
 
 @implementation AppDelegate
 
@@ -68,7 +75,7 @@ static int ipa_word(const char *c) {
     char *h = strdup([helper fileSystemRepresentation]), *c = strdup(cmd);
     const char *in = (!strcmp(cmd, "go") || !strcmp(cmd, "prep") || !strcmp(cmd, "install") || !strcmp(cmd, "erase") ||
                           !strcmp(cmd, "make") || !strcmp(cmd, "move") || !strcmp(cmd, "install2") || !strcmp(cmd, "erase2") || !strcmp(cmd, "make2") ||
-                          !strcmp(cmd, "go2") || !strcmp(cmd, "go1") || !strcmp(cmd, "prep2") || !strcmp(cmd, "install1") || !strcmp(cmd, "erase1"))
+                          !strcmp(cmd, "go2") || !strcmp(cmd, "go1") || !strcmp(cmd, "prep2") || !strcmp(cmd, "install1") || !strcmp(cmd, "erase1") || ver_word(cmd))
                          ? "yes\n" : NULL; /* asked in the page first (install: its button) */
     if (!h || !c) {
         free(h), free(c);
@@ -104,7 +111,7 @@ static int ipa_word(const char *c) {
         for (i = 0; cmds[i] && strcmp(q + 2, cmds[i]); i++)
             ;
         if (cmds[i]) [self run:cmds[i]];
-        else if (ipa_word(q + 2)) [self run:q + 2]; /* (run: copies it) */
+        else if (ipa_word(q + 2) || ver_word(q + 2)) [self run:q + 2]; /* (run: copies it) */
     }
     return NO;
 }

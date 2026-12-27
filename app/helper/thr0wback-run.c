@@ -43,6 +43,14 @@ static int ipa_word(const char *c) {
 	return n > 0 && n < 3 && c[0] == '-' && c[1] && strchr("32br", c[1]) && !c[2];
 }
 
+/* 2.82: install-<version>: 3 to 5 digits and dots, 1 to 3 first (ios3_boot has the list and says no to others) */
+static int ver_word(const char *c) {
+	size_t n;
+	if (strncmp(c, "install-", 8)) return 0;
+	n = strlen(c += 8);
+	return n >= 3 && n <= 5 && c[0] >= '1' && c[0] <= '3' && strspn(c, "0123456789.") == n;
+}
+
 int main(int argc, char **argv) {
 	static const struct {
 		const char *name, *prog, *arg;
@@ -54,7 +62,7 @@ int main(int argc, char **argv) {
 	            {"install2", IOS3_BOOT, "install2"}, {"erase2", IOS3_BOOT, "erase2"}, {"status2", IOS3_BOOT, "status2"}, {"make2", IOS3_BOOT, "make2"},
 	            {"go2", IOS3_BOOT, "go2"},         {"prep2", IOS3_BOOT, "prep2"},
 	            {"install1", IOS3_BOOT, "install1"}, {"erase1", IOS3_BOOT, "erase1"}, {"status1", IOS3_BOOT, "status1"}, {"go1", IOS3_BOOT, "go1"}, /* 2.61: iOS 1.0, a test; 2.67: go1 */
-	            {"ipas", IOS3_BOOT, "ipas"}, {"ipa-", IOS3_BOOT, NULL}, /* 2.79 (ipa-: ipa_word looks at all of it) */
+	            {"ipas", IOS3_BOOT, "ipas"}, {"ipa-", IOS3_BOOT, NULL}, {"install-", IOS3_BOOT, NULL}, /* 2.79 (ipa-: ipa_word looks at all of it) */
 	            {NULL, NULL, NULL}};
 	static char *const env[] = {"PATH=/usr/bin:/bin:/usr/sbin:/sbin", "HOME=" HOME_DIR, "USER=root", "LOGNAME=root",
 	                            "SHELL=/bin/sh", "THR0WBACK_UPDATED=1", "THR0WBACK_APP=1", NULL};
@@ -63,11 +71,11 @@ int main(int argc, char **argv) {
 	int i, fd, max, old;
 	setvbuf(stdout, NULL, _IONBF, 0);
 	if (argc != 2) {
-		printf("thr0wback-run: one command: go, web, map, prep, space, install, erase, status, make, move, delay0, delay3, delay5, delay10, ipas, ipa-<number>-<3, 2, b or r>, install2, erase2, status2, make2, go2, prep2, install1, erase1, status1, go1, tool-info, tool-disk or "
+		printf("thr0wback-run: one command: go, web, map, prep, space, install, erase, status, make, move, delay0, delay3, delay5, delay10, ipas, ipa-<number>-<3, 2, b or r>, install-<version>, install2, erase2, status2, make2, go2, prep2, install1, erase1, status1, go1, tool-info, tool-disk or "
 		       "tool-log\n");
 		return 2;
 	}
-	for (i = 0; cmds[i].name && (cmds[i].arg ? strcmp(argv[1], cmds[i].name) != 0 : !ipa_word(argv[1])); i++)
+	for (i = 0; cmds[i].name && (cmds[i].arg ? strcmp(argv[1], cmds[i].name) != 0 : !(cmds[i].name[1] == 'p' ? ipa_word(argv[1]) : ver_word(argv[1]))); i++)
 		;
 	if (!cmds[i].name) {
 		printf("thr0wback-run: not a command it runs\n");

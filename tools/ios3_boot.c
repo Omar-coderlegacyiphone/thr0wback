@@ -315,7 +315,7 @@ extern launch_data_t launch_msg(const launch_data_t);
 extern int proc_kmsgbuf(void *buffer, uint32_t buffersize) __attribute__((weak_import));
 #endif
 
-#define VERSION   "0.1.153"
+#define VERSION   "0.1.154"
 #define PAGE      18                          /* report lines per screen */
 #define W         40                          /* screen width */
 #define SHIM_IN   "/usr/lib/thr0wback-pid1.dylib" /* in iOS 3 */
@@ -3984,7 +3984,7 @@ static int go(void) {
 	}
 	t0 = time(NULL);
 	stamp(when, sizeof when, t0);
-	L("started %s (%s)%s\n", when, VERSION, os1 ? ": iOS 1, in its folder" : os2 ? ": iOS 2, in its folder" : os3f ? ": iOS 3, in its folder" : "");
+	L("started %s (%s): %s%s\n", when, VERSION, os_full, os2 || os3f ? ", in its folder" : "");
 	L("SpringBoard helper: %s\n", sb_res);
 	if (!os2) net_ready();
 	if (os2) L("iOS 2: loader: %s, memory translator: %s (0.1.101)\n", dyld_now, vmx_ok ? "on" : "off");
@@ -4903,7 +4903,7 @@ static int show_page(int page) {
 static int gather(char *head, size_t hsz) {
 	char err[1200] = "";
 	int inside = 0;
-	if (os2 || os3f) P("-- 1. %s in its folder --\n", os_name);
+	if (os2 || os3f) P("-- 1. %s in its folder --\n", os_full);
 	else P("-- 1. iOS 3 on #5 --\n");
 	if ((s2_ok = os_ok())) {
 		if (!os2 && !os3f) P("step 2 done: %llu files, %llu MB\n", s2_files, mb(s2_bytes));
@@ -4935,9 +4935,9 @@ static int gather(char *head, size_t hsz) {
 		rep_syslog();
 		rep_daemons();
 	}
-	if (os1) S(s2_ok ? "ok" : "!!", s2_ok ? "iOS 1 is in its folder (the last start was iOS 1)" : "iOS 1 isn't installed");
-	else if (os2) S(s2_ok ? "ok" : "!!", s2_ok ? "iOS 2 is in its folder (the last start was iOS 2)" : "iOS 2 isn't installed");
-	else S(s2_ok ? "ok" : "!!", !s2_ok ? "iOS 3 isn't installed" : os3f ? "iOS 3 is in its folder" : "iOS 3 is on #5 (step 2)");
+	if (os1) S(s2_ok ? "ok" : "!!", s2_ok ? "%s is in its folder (the last start was iOS 1)" : "iOS 1 isn't installed", os_full);
+	else if (os2) S(s2_ok ? "ok" : "!!", s2_ok ? "%s is in its folder (the last start was iOS 2)" : "iOS 2 isn't installed", os_full);
+	else S(s2_ok ? "ok" : "!!", !s2_ok ? "iOS 3 isn't installed" : os3f ? "%s is in its folder" : "%s is on #5 (step 2)", os_full);
 	if (inside) {
 		if (pr.missing[0]) S("!!", "iOS 3 file missing: %.30s", pr.missing);
 		if (pr.record && !pr.risky_left && pr.helper) S("ok", "prep done, helper works");
@@ -9347,26 +9347,58 @@ static void self_update(char **argv) {
  * has what it needs. It needs #5 (ios3_disk make, step 1) already there: the app doesn't make it yet.
  * erase: iOS 3 off #5 (ios3_disk erase): #5 stays, empty */
 #define IPSW_HOST "appldnld.apple.com"
-#define IPSW_PATH "/iPhone/061-7472.20100202.8tugj/iPhone2,1_3.1.3_7E18_Restore.ipsw"
-#define IPSW_SIZE 305122343ull
-#define RAW_DMG   "018-6483-022.dmg"
-#define FS_KEY    "9b3fd35bad7d5307d85ce4b38b8e56bd680ef5a72a8f3b615f8d4f16c14bdcf3c3b24c6c"
 static const char *inst_work = "/private/var/tmp/ios3prep", *inst_folder = "/private/var/ios3", *inst_var = "/private/var";
 static const char *inst_host = IPSW_HOST, *inst_port = "80";
-static unsigned long long inst_size = IPSW_SIZE;
-/* (0.1.91) the same commands for iOS 2 (install2, erase2, make2, status2): iOS 2.2.1 for the iPhone 3G (iPhone1,2,
- * 5H11), Apple's own file, its system disk decrypted with the published key, unpacked, put on #6 (2 GB, ios2_disk).
- * Starting it comes later: no prep yet */
-#define IPSW2_PATH "/iPhone/061-5828.20090127.aQLi8/iPhone1,2_2.2.1_5H11_Restore.ipsw"
-#define IPSW2_SIZE 258359073ull
-#define RAW2_DMG   "018-4451-16.dmg"
-#define FS2_KEY    "ee4eeeb62240c1378c739696dff9fef2c88834e98877f55a29c147e7d5b137967197392a"
-/* (0.1.135) and for iOS 1.0, the first iPhone's (iPhone1,1, 1A543a): install1, erase1, status1 */
-#define IPSW1_PATH "/iPhone/061-3538.20070629.B7vXa/iPhone1,1_1.0_1A543a_Restore.ipsw"
-#define IPSW1_SIZE 95604348ull
-#define RAW1_DMG   "694-5262-39.dmg"
-#define FS1_KEY    "28c909fc6d322fa18940f03279d70880e59a4507998347c70d5b8ca7ef090ecccc15e82d"
-static const char *ipsw_path = IPSW_PATH, *raw_dmg = RAW_DMG, *fs_key = FS_KEY;
+static unsigned long long inst_size;
+/* (0.1.154) every iPhone version from 1.0 to 3.1.3: Apple's own files, their system disks and the published keys to them
+ * (theapplewiki.com). iOS 1's for the first iPhone, iOS 2's for the 3G, iOS 3's for the 3GS. One of each family at a time,
+ * in its family's folder. install-<version> gets one; install, install2 and install1 the ones tested first (3.1.3, 2.2.1, 1.0) */
+typedef struct {
+	int fam;
+	const char *v, *path;
+	unsigned long long size;
+	const char *dmg, *key;
+} ver_t;
+static const ver_t vers[] = {
+	{1, "1.0", "/iPhone/061-3538.20070629.B7vXa/iPhone1,1_1.0_1A543a_Restore.ipsw", 95604348ull,
+	 "694-5262-39.dmg", "28c909fc6d322fa18940f03279d70880e59a4507998347c70d5b8ca7ef090ecccc15e82d"},
+	{1, "1.0.1", "/iPhone/061-3614.20070731.Nt6Y7/iPhone1,1_1.0.1_1C25_Restore.ipsw", 95627958ull,
+	 "694-5281-6.dmg", "7d5962d0b582ec2557c2cade50de90f4353a1c1de07b74212513fef9cc71fb890574bfe5"},
+	{1, "1.0.2", "/iPhone/061-3823.20070821.vormd/iPhone1,1_1.0.2_1C28_Restore.ipsw", 95627324ull,
+	 "694-5298-5.dmg", "7d5962d0b582ec2557c2cade50de90f4353a1c1de07b74212513fef9cc71fb890574bfe5"},
+	{1, "1.1.1", "/iPhone/061-3883.20070927.In76t/iPhone1,1_1.1.1_3A109a_Restore.ipsw", 159668150ull,
+	 "022-3602-17.dmg", "f45de7637a62b200950e550f4144696d7ff3dc5f0b19c8efdf194c88f3bc2fa808fea3b3"},
+	{1, "1.1.2", "/iPhone/061-4037.20071107.5Bghn/iPhone1,1_1.1.2_3B48b_Restore.ipsw", 167927501ull,
+	 "022-3725-1.dmg", "70e11d7209602ada5b15fbecc1709ad4910d0ad010bb9a9125b78f9f50e25f3e05c595e2"},
+	{1, "1.1.3", "/iPhone/061-4061.20080115.4Fvn7/iPhone1,1_1.1.3_4A93_Restore.ipsw", 169950551ull,
+	 "022-3743-100.dmg", "11070c11d93b9be5069b643204451ed95aad37df7b332d10e48fd3d23c62fca517055816"},
+	{1, "1.1.4", "/iPhone/061-4313.20080226.Sw39i/iPhone1,1_1.1.4_4A102_Restore.ipsw", 169946442ull,
+	 "022-3894-4.dmg", "d0a0c0977bd4b6350b256d6650ec9eca419b6f961f593e74b7e5b93e010b698ca6cca1fe"},
+	{2, "2.0", "/iPhone/061-4955.20080710.bgt53/iPhone1,2_2.0_5A347_Restore.ipsw", 235957125ull,
+	 "018-3782-2.dmg", "2cfca55aabb22fde7746e6a034f738b7795458be9902726002a8341995558990f41e3755"},
+	{2, "2.0.1", "/iPhone/061-5134.20080729.Q2W3E/iPhone1,2_2.0.1_5B108_Restore.ipsw", 261224227ull,
+	 "018-3880-4.dmg", "2cfca55aabb22fde7746e6a034f738b7795458be9902726002a8341995558990f41e3755"},
+	{2, "2.0.2", "/iPhone/061-5241.20080818.t5Fv3/iPhone1,2_2.0.2_5C1_Restore.ipsw", 260761030ull,
+	 "018-3978-1.dmg", "31e3ff09ff046d5237187346ee893015354d2135e3f0f39480be63dd2a18444961c2da5d"},
+	{2, "2.1", "/iPhone/061-5198.20080909.K3294/iPhone1,2_2.1_5F136_Restore.ipsw", 249341655ull,
+	 "018-3940-43.dmg", "562ca0f7963eafb462da74a9c1f01a45c30a7eb5f1f493feceecae03ee6521a334f4ff68"},
+	{2, "2.2", "/iPhone/061-5778.20081120.Aqw4R/iPhone1,2_2.2_5G77_Restore.ipsw", 258342348ull,
+	 "018-4380-1.dmg", "dc39d88afe4cbd8a3f36824b8fd68acf04ac72718c09100816c5cb89889b8079e96802f0"},
+	{2, "2.2.1", "/iPhone/061-5828.20090127.aQLi8/iPhone1,2_2.2.1_5H11_Restore.ipsw", 258359073ull,
+	 "018-4451-16.dmg", "ee4eeeb62240c1378c739696dff9fef2c88834e98877f55a29c147e7d5b137967197392a"},
+	{3, "3.0", "/iPhone/061-6582.20090617.LlI87/iPhone2,1_3.0_7A341_Restore.ipsw", 312292933ull,
+	 "018-5302-002.dmg", "7d779fed28961506ca9443de210224f211790192b2a2308b8bc0e7d4a2ca61a68e26200e"},
+	{3, "3.0.1", "/iPhone/061-6976.20090731.Vgbt5/iPhone2,1_3.0.1_7A400_Restore.ipsw", 312330244ull,
+	 "018-5799-001.dmg", "3d98a932238a55f6cea07e4ce430187e3837f0f02eaaf01bd7d07399f9f07f64795a16ac"},
+	{3, "3.1", "/iPhone/061-6609.20090909.mwws4/iPhone2,1_3.1_7C144_Restore.ipsw", 321011474ull,
+	 "018-5344-086.dmg", "b9cd10dd88ab615c1963e8aa04950b12dd64e0e5b11ea63c79a02af6db62334c710d21da"},
+	{3, "3.1.2", "/iPhone/061-7270.20091008.phn32/iPhone2,1_3.1.2_7D11_Restore.ipsw", 321015700ull,
+	 "018-6029-014.dmg", "47d76295817f74953f8e557b4917fe2201e9778a9900e43fbf311a83f176fe521b996a4b"},
+	{3, "3.1.3", "/iPhone/061-7472.20100202.8tugj/iPhone2,1_3.1.3_7E18_Restore.ipsw", 305122343ull,
+	 "018-6483-022.dmg", "9b3fd35bad7d5307d85ce4b38b8e56bd680ef5a72a8f3b615f8d4f16c14bdcf3c3b24c6c"},
+	{0, NULL, NULL, 0, NULL, NULL}};
+static const ver_t *ver_now, *ver_want, *ver_fam[4]; /* the one in the folder (else the family's first), the one asked for, each family's */
+static const char *ipsw_path, *raw_dmg, *fs_key;
 static unsigned long os_min_files = 15000;
 static const char *t_decrypt = "/usr/bin/decrypt_rootfs", *t_unpack = "/usr/bin/unpack_ios3", *t_disk = "/usr/bin/ios3_disk", *t_rm = "/bin/rm";
 static const char *inst_lock = "/private/var/tmp/ios3install.lock";
@@ -9722,6 +9754,63 @@ static int os_ok(void) {
 	snprintf(s2_why, sizeof s2_why, "%s isn't installed", os_name);
 	return 0;
 }
+static const ver_t *ver_find(const char *v, size_t n) {
+	int i;
+	for (i = 0; vers[i].fam; i++)
+		if (strlen(vers[i].v) == n && !strncmp(vers[i].v, v, n)) return &vers[i];
+	return NULL;
+}
+static const ver_t *ver_first(int fam) { return ver_find(fam == 1 ? "1.0" : fam == 2 ? "2.2.1" : "3.1.3", fam == 1 ? 3 : 5); }
+static void ver_use(const ver_t *v) {
+	static char full[24];
+	static const char *s3, *t3, *b3;
+	snprintf(full, sizeof full, "iOS %s", v->v);
+	os_full = full, ipsw_path = v->path, raw_dmg = v->dmg, fs_key = v->key;
+#ifdef TEST
+	if (!getenv("TEST_IPSW_SIZE"))
+#endif
+		inst_size = v->size;
+	os_min_files = v->fam == 1 ? 1000 : v->fam == 2 ? (v == ver_first(2) ? 5000 : 4000) : v == ver_first(3) ? 15000 : 8000;
+#ifdef TEST
+	if (getenv("TEST_MIN_FILES")) os_min_files = strtoul(getenv("TEST_MIN_FILES"), NULL, 10);
+#endif
+	if (v->fam == 3) { /* iOS 3.0's loader can't read the file format 3.1 brought: helpers of its own (ios2glue/build.sh) */
+		if (!s3) s3 = shim_src, t3 = test_src, b3 = sb_src;
+		if (!strncmp(v->v, "3.0", 3)) {
+#ifdef TEST
+			static char p[3][1024];
+			snprintf(p[0], sizeof p[0], "%s/ios30-pid1.dylib", inst_var), snprintf(p[1], sizeof p[1], "%s/ios30-pidtest", inst_var);
+			snprintf(p[2], sizeof p[2], "%s/ios30-sb.dylib", inst_var), shim_src = p[0], test_src = p[1], sb_src = p[2];
+#else
+			shim_src = "/usr/libexec/thr0wback/ios30/pid1.dylib", test_src = "/usr/libexec/thr0wback/ios30/pidtest";
+			sb_src = "/usr/libexec/thr0wback/ios30/sb.dylib";
+#endif
+		} else shim_src = s3, test_src = t3, sb_src = b3;
+	}
+}
+/* which version is in the family's folder (its record says it: "iOS 2.0.1 in ..."); none, or iOS 3 on #5: the first one */
+static void ver_mine(int fam) {
+	char b[200];
+	const ver_t *v = NULL;
+	if ((fam < 3 || os3f) && read_file(step2_file, b, sizeof b) > 0 && !strncmp(b, "iOS ", 4)) v = ver_find(b + 4, strspn(b + 4, "0123456789."));
+	if (!v || v->fam != fam) v = ver_first(fam);
+	ver_use(ver_now = ver_fam[fam] = v);
+}
+/* the version a stopped install was getting (NULL: none stopped; before 0.1.154 only the first ones could be) */
+static const ver_t *ver_work(void) {
+	char p[1100], b[40];
+	const ver_t *v = NULL;
+	if (!inst_has(".started")) return NULL;
+	if (!inst_path(p, sizeof p, ".ver") && read_file(p, b, sizeof b) > 0) v = ver_find(b, strspn(b, "0123456789."));
+	return v && v->fam == ver_now->fam ? v : ver_first(ver_now->fam);
+}
+static int ver_mark(const ver_t *v) {
+	char p[1100];
+	int fd, ok;
+	if (inst_path(p, sizeof p, ".ver") || (fd = open(p, O_WRONLY | O_CREAT | O_TRUNC, 0644)) < 0) return -1;
+	ok = !write_all(fd, v->v, strlen(v->v)) && !fsync(fd);
+	return close(fd) || !ok ? -1 : 0;
+}
 static int os2_record(void) {
 	char b[1200];
 	int fd, n, ok;
@@ -9753,11 +9842,12 @@ static void os3_setup(void) {
 	os3_folder(1);
 	if (!stat(step2_file, &st) && !in3(p, sizeof p, "/sbin/launchd") && !stat(p, &st)) { /* (counting its files takes seconds: os_ok, later) */
 		s2_ok = 1;
+		ver_mine(3);
 		return;
 	}
 	os3_folder(0);
-	if ((s2_ok = os_ok())) return;
-	os3_folder(1);
+	if (!(s2_ok = os_ok())) os3_folder(1);
+	ver_mine(3);
 }
 /* a new iOS 3's folder: its list of disks names none (iOS 4's have the same names as an iOS 3 phone's own) */
 static int os3_nodisks(void) {
@@ -9801,13 +9891,8 @@ static void os2_setup(void) {
 	sb_src = "/usr/libexec/thr0wback/ios2/sb.dylib";
 #endif
 	s2_dev = "/dev/rdisk0s6";
-	ipsw_path = IPSW2_PATH, raw_dmg = RAW2_DMG, fs_key = FS2_KEY;
-#ifdef TEST
-	if (!getenv("TEST_IPSW_SIZE"))
-#endif
-		inst_size = IPSW2_SIZE;
-	os_name = "iOS 2", os_full = "iOS 2.2.1", os_part = "its folder", os_room = "a folder", os_cmd = "2";
-	os_min_files = 5000; /* (iOS 2 has fewer files than iOS 3's 16,000) */
+	os_name = "iOS 2", os_part = "its folder", os_room = "a folder", os_cmd = "2";
+	ver_mine(2); /* (0.1.154) */
 }
 
 static void os1_setup(void) { /* (0.1.135) iOS 2's way (a folder), its own places */
@@ -9817,16 +9902,13 @@ static void os1_setup(void) { /* (0.1.135) iOS 2's way (a folder), its own place
 	snprintf(iw, sizeof iw, "%s/ios1prep", inst_var), inst_work = iw;
 	snprintf(iff, sizeof iff, "%s/ios1", inst_var), inst_folder = iff;
 	snprintf(rec, sizeof rec, "%s/step2-ios1.txt", inst_var), step2_file = rec;
-	if (!getenv("TEST_IPSW_SIZE"))
 #else
 	inst_work = "/private/var/tmp/ios1prep", inst_folder = "/private/var/ios1";
 	step2_file = "/private/var/root/thr0wback-ios1-folder.txt";
 #endif
-		inst_size = IPSW1_SIZE;
 	os1 = 1;
 	mnt = inst_folder;
-	ipsw_path = IPSW1_PATH, raw_dmg = RAW1_DMG, fs_key = FS1_KEY;
-	os_name = "iOS 1", os_full = "iOS 1.0", os_cmd = "1";
+	os_name = "iOS 1", os_cmd = "1";
 	model_src = "M68AP.plist"; /* (0.1.141: the only iPhone it knows) */
 #ifdef TEST
 	{
@@ -9841,7 +9923,7 @@ static void os1_setup(void) { /* (0.1.135) iOS 2's way (a folder), its own place
 	test_src = "/usr/libexec/thr0wback/ios1/pidtest";
 	sb_src = "/usr/libexec/thr0wback/ios1/sb.dylib"; /* (0.1.146: sb1.c) */
 #endif
-	os_min_files = 1000; /* (the smallest one: English only) */
+	ver_mine(1);
 }
 
 /* (0.1.150) delay0 (now), delay3, delay5, delay10 */
@@ -9856,7 +9938,10 @@ static int delay_cmd(const char *n) {
 
 static int status_cmd(void) {
 	s2_ok = os_ok();
-	printf("installed: %s\n", s2_ok && !inst_has(".started") ? "yes" : "no"); /* (an install stopped half way: no) */
+	const ver_t *w = ver_work(); /* (0.1.154: a stopped install of another version: the one in the folder still starts) */
+	printf("installed: %s\n", s2_ok && (!w || w != ver_now) ? "yes" : "no"); /* (an install stopped half way: no) */
+	printf("version: %s\n", s2_ok ? ver_now->v : "none");
+	printf("getting: %s\n", w ? w->v : "none");
 	if (!os2) printf("place: %s\n", !s2_ok ? "none" : os3f ? "folder" : "space"); /* (0.1.148) */
 	printf("room: %s\n", disk5_there() ? "yes" : "no");
 	printf("work: %s\n", inst_has(".started") ? "yes" : "no");
@@ -10455,7 +10540,7 @@ static const char *ipa_stops(const ipa_t *a, int o) {
 	static char w[80];
 	if (!strncmp(a->id, "com.apple.", 10)) return "it's one of Apple's own";
 	if (a->fam[0] && !strchr(a->fam, '1')) return "it's only for iPad";
-	if (a->min[0] && ver_cmp(a->min, o == 3 ? "3.1.3" : "2.2.1") > 0) return snprintf(w, sizeof w, "it needs iOS %s", a->min), w;
+	if (a->min[0] && ver_cmp(a->min, ver_fam[o] ? ver_fam[o]->v : ver_first(o)->v) > 0) return snprintf(w, sizeof w, "it needs iOS %s", a->min), w;
 	return NULL;
 }
 
@@ -11440,7 +11525,7 @@ static int ios1_test(void) {
 	(void)dev_gone(); /* (0.1.137) one a stopped test left */
 	t1n = 0, sgn.done = sgn.bad = 0, sgn.first[0] = 0;
 	stamp(when, sizeof when, time(NULL));
-	T1("iOS 1 tests, %s, %s: %lu files\n", VERSION, when, count_files(inst_folder, 0));
+	T1("%s tests, %s, %s: %lu files\n", os_full, VERSION, when, count_files(inst_folder, 0));
 	for (i = 0; fs[i]; i++) t1_facts(fs[i]);
 	vmx_ok = !vmx_start(); /* (0.1.136: 0.1.135 forgot it: nothing could get memory) */
 	T1("memory translator: %s\n", vmx_ok ? "on" : "can't start");
@@ -11522,22 +11607,36 @@ static int ios1_test(void) {
 }
 static int ios1_say(void) {
 	int g = ios1_test();
-	printf("INSTALLED: iOS 1 is in its folder.\nTest: %s\nSend the report (Copy all in 1).\n",
-	       g == 2 ? "iOS 1's own program RUNS here!" : g ? "only our test program runs." : "its programs don't run yet.");
+	printf("INSTALLED: %s is in its folder.\nTest: %s\nSend the report (Copy all in 1).\n",
+	       os_full, g == 2 ? "iOS 1's own program RUNS here!" : g ? "only our test program runs." : "its programs don't run yet.");
 	return 0;
 }
 
 static int install_cmd(void) {
 	char ipsw[1100], raw[1100], dec[1100], img[1100];
 	unsigned long long need = 0, fr;
-	int r;
+	int r, swap; /* swap: another version of the family is in the folder: it goes when the new one is ready to go in */
+	char old[24];
 	printf("ios3_boot %s install%s\n", VERSION, os_cmd);
 	signal(SIGHUP, SIG_IGN), signal(SIGPIPE, SIG_IGN); /* the app closed: it goes on to the end (its tools too) */
 	if (!inst_lock_get(1)) {
 		printf("NOT STARTED: it's already installing\n(the app was closed). Wait a few\nminutes, then open the app again.\n");
 		return 1;
 	}
-	if ((s2_ok = os_ok()) && !inst_has(".started")) {
+	s2_ok = os_ok();
+	{ /* (0.1.154) which version: the one asked for, else a stopped install's, else the one that's in */
+		const ver_t *w = ver_work(), *v = ver_want ? ver_want : w ? w : ver_now;
+		if (!os2 && !os3f && s2_ok && v != ver_now) os3_folder(1), s2_ok = 0, printf("(iOS 3.1.3 on #5 stays, a spare)\n");
+		if (w && w != v) {
+			printf("(the stopped install of iOS %s is\ndeleted: %s now)\n", w->v, v->v);
+			rm_rf(inst_work);
+			if (!s2_ok) rm_rf(inst_folder);
+		}
+		if ((swap = s2_ok && v != ver_now)) s2_ok = 0;
+		snprintf(old, sizeof old, "%s", ver_now->v);
+		ver_use(ver_want = v);
+	}
+	if (s2_ok && !inst_has(".started")) {
 		if (os1) { /* (0.1.135) in already: tested again */
 			printf("4. testing iOS 1 on this phone...\n");
 			return ios1_say();
@@ -11552,19 +11651,20 @@ static int install_cmd(void) {
 	if (inst_path(ipsw, sizeof ipsw, "ipsw.ipsw") || inst_path(raw, sizeof raw, raw_dmg) || inst_path(dec, sizeof dec, "decrypted.dmg") ||
 	    inst_path(img, sizeof img, "rootfs.img"))
 		return 1;
-	if (!inst_has(".unpacked") && folder_whole() && !inst_has(".started")) inst_mark(".unpacked"); /* (an earlier unpack, finished) */
+	if (!swap && ver_want == ver_first(ver_want->fam) && !inst_has(".unpacked") && !inst_has(".started") && folder_whole()) inst_mark(".unpacked"); /* (an earlier unpack, finished) */
 	if (s2_ok) need = 10; /* (on #5 already: a stopped install, only getting it ready is left) */
 	else if (!inst_has(".unpacked")) need = inst_has(".decrypted") ? 1100 : inst_has(".extracted") ? 1300 : 1500;
 	else need = 50;
-	if (os1 && need > 700) need = 700; /* (its disk is a third of iOS 3's) */
+	if (os1 && need > 700) need = !strncmp(ver_want->v, "1.0", 3) ? 700 : 900; /* (its disk is a third of iOS 3's) */
 	printf("It will:\n");
 	if (!s2_ok && !inst_has(".extracted")) printf(" 1. download %s from Apple\n    (%llu MB)\n", os_full, inst_size >> 20);
 	if (!s2_ok && !inst_has(".unpacked")) printf(" 2. decrypt and unpack it\n");
+	if (swap) printf("    (iOS %s, its settings and apps are\n    deleted then: one %s at a time)\n", old, os_name);
 	if (!s2_ok) printf(os2 || os3f ? " 3. check every file (it stays in a\n    folder)\n" : " 3. put it on %s and check every file\n", os_part);
 	if (!os2) printf(" 4. get it ready (as Get iOS 3 ready)\n");
 	printf("It needs about %llu MB free (%llu MB now).\niOS 4 isn't changed.\n", need, fr = var_free_mb());
 	if (fr < need) {
-		printf("NOT STARTED: not enough free space.\nFree up %llu MB (photos, apps), then\ntry again.\n", need - fr);
+		printf("NOT STARTED: not enough free space.\nFree up %llu MB (photos, apps%s%s), then\ntry again.\n", need - fr, swap ? ", or\ndelete iOS " : "", swap ? old : "");
 		return 1;
 	}
 	if (!ask_yes()) {
@@ -11575,6 +11675,10 @@ static int install_cmd(void) {
 	unmount_ours();
 	if (mkdir(inst_work, 0755) && errno != EEXIST) {
 		printf("can't make %s: %s\n", inst_work, strerror(errno));
+		return 1;
+	}
+	if (ver_mark(ver_want)) {
+		printf("FAILED: can't write in %s: %s\n", inst_work, strerror(errno));
 		return 1;
 	}
 	inst_mark(".started");
@@ -11610,6 +11714,8 @@ static int install_cmd(void) {
 		{
 			const char *argv1[] = {t_unpack, NULL}, *argv2[] = {t_unpack, dec, img, inst_folder, NULL}; /* (iOS 2: its own places) */
 			const char *const *argv = os2 ? argv2 : argv1;
+			if (swap || !s2_ok) (void)unlink(step2_file); /* (0.1.154: from here the old version isn't in any more) */
+			if (os1) (void)unlink(ios1go), (void)unlink(ios1test); /* (where another version stopped) */
 			if (!inst_has(".img")) rm_rf(inst_folder); /* (a folder from a stopped unpack: made again) */
 			printf("   unpacking...\n");
 			if ((r = run_tool(argv, NULL)) || !folder_whole()) {
@@ -11642,7 +11748,7 @@ static int install_cmd(void) {
 			printf("4. testing iOS 1 on this phone...\n");
 			return ios1_say();
 		}
-		printf("INSTALLED: iOS 2 is in its folder,\nchecked. Pick iOS 2, then slide.\n");
+		printf("INSTALLED: %s is in its folder,\nchecked. Pick iOS 2, then slide.\n", os_full);
 		return 0;
 	}
 	printf("4. getting it ready...\n");
@@ -11653,7 +11759,7 @@ static int install_cmd(void) {
 	printf("   cleaning up...\n");
 	if (!os3f) rm_rf(inst_folder);
 	rm_rf(inst_work);
-	printf("INSTALLED: iOS 3 is ready. Slide to\nstart it.\n");
+	printf("INSTALLED: %s is ready. Slide to\nstart it.\n", os_full);
 	return 0;
 }
 
@@ -11734,7 +11840,8 @@ int main(int argc, char **argv) {
 	    strcmp(cmd, "space") && strcmp(cmd, "status") && strcmp(cmd, "install") && strcmp(cmd, "erase") && strcmp(cmd, "make") && strcmp(cmd, "move") &&
 	    strcmp(cmd, "ipas") && !ipa_ok_cmd(cmd) && strcmp(cmd, "delay0") && strcmp(cmd, "delay3") && strcmp(cmd, "delay5") && strcmp(cmd, "delay10") &&
 	    strcmp(cmd, "status2") && strcmp(cmd, "install2") && strcmp(cmd, "erase2") && strcmp(cmd, "make2") && strcmp(cmd, "go2") &&
-	    strcmp(cmd, "prep2") && strcmp(cmd, "go1") && strcmp(cmd, "status1") && strcmp(cmd, "install1") && strcmp(cmd, "erase1")) {
+	    strcmp(cmd, "prep2") && strcmp(cmd, "go1") && strcmp(cmd, "status1") && strcmp(cmd, "install1") && strcmp(cmd, "erase1") &&
+	    (strncmp(cmd, "install-", 8) || !(ver_want = ver_find(cmd + 8, strlen(cmd + 8))))) {
 		printf("Usage: ios3_boot (a report; ios3_boot p2, p3 ... for the next pages)\n"
 		       "       ios3_boot web (all of it at once, on another phone)\n"
 		       "       ios3_boot map (how iOS 3's screen code starts, on another phone)\n"
@@ -11750,7 +11857,8 @@ int main(int argc, char **argv) {
 		       "       ios3_boot make (makes iOS 3's space, #5: ios3_disk make, asks first)\n"
 		       "       ios3_boot status (one line each: installed, room, work, free)\n"
 		       "       ios3_boot install2, erase2, status2, prep2, go2 (the same for iOS 2.2.1, in a folder)\n"
-		       "       ios3_boot install1, erase1, status1, go1 (the same for iOS 1.0, in a folder)\n");
+		       "       ios3_boot install1, erase1, status1, go1 (the same for iOS 1.0, in a folder)\n"
+		       "       ios3_boot install-<version> (any iPhone version from 1.0 to 3.1.3, one iOS 1, 2 and 3 at a time)\n");
 		return 1;
 	}
 #ifndef TEST
@@ -11761,7 +11869,11 @@ int main(int argc, char **argv) {
 #endif
 	if (!strcmp(cmd, "ipas")) return ipas_cmd(); /* (0.1.151) */
 	if (ipa_ok_cmd(cmd)) return ipa_cmd(cmd);
-	if (cmd[0] && cmd[strlen(cmd) - 1] == '2') { /* (0.1.91) iOS 2's: install2, erase2, make2, status2 (0.1.93: go2, prep2) */
+	if (ver_want) { /* (0.1.154) install-<version> */
+		if (ver_want->fam == 1) os1_setup();
+		else if (ver_want->fam == 2) os2_setup();
+		cmd = "install";
+	} else if (cmd[0] && cmd[strlen(cmd) - 1] == '2') { /* (0.1.91) iOS 2's: install2, erase2, make2, status2 (0.1.93: go2, prep2) */
 		static char c1[16];
 		snprintf(c1, sizeof c1, "%.*s", (int)strlen(cmd) - 1, cmd);
 		os2_setup();
