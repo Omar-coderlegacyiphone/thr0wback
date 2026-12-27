@@ -627,6 +627,10 @@ html,body{height:100%;margin:0;padding:0;background:#1c1d1f;overflow:hidden;-web
       say("in_text",OS[osv].name+" can't be installed with this Thr0wback. Update Thr0wback in Cydia, then try again."); inBtn("OK"); inState={done:true}; inShow(true); return;
     }
     if(code!==0||!ins)return; /* (an old ios3_boot: the slide as before) */
+    if(stVal("wrong")){ /* 2.86: another phone or iOS: nothing here for it */
+      var wr=stVal("wrong"); lines=[]; say("in_log",""); inBar(null); say("in_step",""); say("in_title","Wrong iPhone or iOS");
+      say("in_text","Thr0wback only works on the iPhone 4 (GSM) with iOS 4.1.\n\nThis is: "+wr+".\n\nNothing was changed. You can remove Thr0wback in Cydia."); inBtn(null); inState=null; picked=false; inShow(true); return;
+    }
     if(!osv)have3=ins==="yes";
     if(!osv)place3=stVal("place");
     verSet(osv); /* 2.82 */
