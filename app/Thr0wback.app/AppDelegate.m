@@ -107,6 +107,11 @@ static int ver_word(const char *c) {
     if (![scheme isEqualToString:@"thr0wback"]) return [scheme isEqualToString:@"file"] || [scheme isEqualToString:@"about"];
     what = [[u host] UTF8String], q = [[u query] UTF8String];
     if (what && !strcmp(what, "stop")) t0_stop = 1;
+    else if (what && !strcmp(what, "bar") && q && (!strcmp(q, "on=1") || !strcmp(q, "on=0"))) { /* 2.89: iOS's own bar, over the page's top 20 (the OG style) */
+        [[UIApplication sharedApplication] setStatusBarStyle:UIStatusBarStyleBlackOpaque animated:NO];
+        [[UIApplication sharedApplication] setStatusBarHidden:q[3] == '0' withAnimation:UIStatusBarAnimationFade];
+        webView.frame = self.window.bounds; /* (stays under it) */
+    }
     else if (what && !strcmp(what, "run") && q && !strncmp(q, "c=", 2) && !t0_busy) {
         for (i = 0; cmds[i] && strcmp(q + 2, cmds[i]); i++)
             ;

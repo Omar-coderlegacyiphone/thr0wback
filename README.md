@@ -5,7 +5,7 @@
 Apple never made these for the iPhone 4. Thr0wback starts them anyway: pick one, then slide to start. To go back
 to iOS 4, hold Power and Home for 10 seconds.
 
-Made by Omar. Free, and still a beta. This page is about version **2.88**
+Made by Omar. Free, and still a beta. This page is about version **2.89**
 ([what's new](https://omar-coderlegacyiphone.github.io/Cydia-repo/thr0wback.html)).
 
 ## What you need
@@ -41,6 +41,11 @@ it's on the phone already, there's no download. This is new in 2.84 and not test
 | iOS 1 | 1.0, 1.0.1, 1.0.2, 1.1.1, 1.1.2, 1.1.3, 1.1.4 | 1.0: lock screen |
 
 The others can be installed, but nobody has started them on a phone yet. They may not work.
+
+## Styles and Settings
+
+New in 2.89 and not tried on a phone yet. Extras has a **Settings** page: the style (New, OG, Aero, Aqua, Retro, Hacker), the
+slide text, the start timer, a question before starting, iOS's own top bar, and animations on or off.
 
 ## The shared folder
 
@@ -91,6 +96,7 @@ The startup files, the kernel and the baseband aren't changed.
   - `gpuprobe.c`: shows iOS 1's picture on the screen, and tests the screen
   - `ios2glue/`: builds the helpers for iOS 2, iOS 1 and iOS 3.0
 - `app/`: the Thr0wback app
+  - `styles/draw.js`: draws the styles' pictures
 - `shared/`: Shared, the iOS 3 app that shows the shared folder
 - `hfs_resize/`, `serve_file/`: small extra tools
 
