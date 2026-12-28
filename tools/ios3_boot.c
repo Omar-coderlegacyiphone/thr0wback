@@ -315,7 +315,7 @@ extern launch_data_t launch_msg(const launch_data_t);
 extern int proc_kmsgbuf(void *buffer, uint32_t buffersize) __attribute__((weak_import));
 #endif
 
-#define VERSION   "0.1.158"
+#define VERSION   "0.1.157"
 #define PAGE      18                          /* report lines per screen */
 #define W         40                          /* screen width */
 #define SHIM_IN   "/usr/lib/thr0wback-pid1.dylib" /* in iOS 3 */
@@ -10061,31 +10061,12 @@ static int delay_cmd(const char *n) {
 	return 0;
 }
 
-/* (0.1.158) only the iPhone 4 GSM on iOS 4.1: on any other phone or iOS nothing starts, installs or changes. Reports,
- * status and deleting still work. NULL: this one is right (or it doesn't say) */
-static const char *wrong_phone(void) {
-	static char w[160];
-	char m[40] = "", b[40] = "";
-#ifdef TEST
-	snprintf(m, sizeof m, "%s", getenv("TEST_MODEL") ? getenv("TEST_MODEL") : "");
-	snprintf(b, sizeof b, "%s", getenv("TEST_BUILD") ? getenv("TEST_BUILD") : "");
-#else
-	size_t l = sizeof m - 1;
-	if (sysctlbyname("hw.machine", m, &l, NULL, 0)) m[0] = 0;
-	l = sizeof b - 1;
-	if (sysctlbyname("kern.osversion", b, &l, NULL, 0)) b[0] = 0;
-#endif
-	if ((!m[0] || !strcmp(m, "iPhone3,1")) && (!b[0] || !strcmp(b, "8B117"))) return NULL;
-	snprintf(w, sizeof w, "%s, iOS build %s", m[0] ? m : "?", b[0] ? b : "?");
-	return w;
-}
 static int status_cmd(void) {
 	s2_ok = os_ok();
 	const ver_t *w = ver_work(); /* (0.1.154: a stopped install of another version: the one in the folder still starts) */
 	printf("installed: %s\n", s2_ok && (!w || w != ver_now) ? "yes" : "no"); /* (an install stopped half way: no) */
 	printf("version: %s\n", s2_ok ? ver_now->v : "none");
 	printf("getting: %s\n", w ? w->v : "none");
-	if (wrong_phone()) printf("wrong: %s\n", wrong_phone()); /* (0.1.158) */
 	keep_say(); /* (0.1.156) */
 	if (!os2) printf("place: %s\n", !s2_ok ? "none" : os3f ? "folder" : "space"); /* (0.1.148) */
 	printf("room: %s\n", disk5_there() ? "yes" : "no");
@@ -12104,10 +12085,6 @@ int main(int argc, char **argv) {
 	if (!strncmp(cmd, "delay", 5)) return delay_cmd(cmd + 5); /* (0.1.150) */
 	if (!strcmp(cmd, "space")) return space(); /* (quick and read-only: no update first) */
 	if (!strcmp(cmd, "status")) return status_cmd(); /* (0.1.78, the same) */
-	if (wrong_phone() && (!strcmp(cmd, "go") || !strcmp(cmd, "prep") || !strcmp(cmd, "install") || !strcmp(cmd, "make") || !strcmp(cmd, "move"))) {
-		printf("NOT STARTED: Thr0wback is only for the iPhone 4 (GSM) on iOS 4.1. This is: %s.\nNothing was changed.\n", wrong_phone());
-		return 1;
-	}
 	self_update(argv);
 	if (!strcmp(cmd, "update")) return 0;
 	if (!strcmp(cmd, "prep")) return prep();

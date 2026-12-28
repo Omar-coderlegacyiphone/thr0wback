@@ -6,5 +6,5 @@ Description: All in one: makes iOS 3's space, installs iOS 3 (from Apple), then 
 Maintainer: User
 Author: User
 Section: Applications
-Depends: firmware (>= 4.1), firmware (<< 4.2)
+Depends: firmware (>= 4.0)
 Replaces: com.thr0wback.decryptrootfs (<< 0.1.80)
