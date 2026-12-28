@@ -171,6 +171,7 @@ html,body{height:100%;margin:0;padding:0;background:#1c1d1f;overflow:hidden;-web
 #x_rows .row,#x_rows2 .row{height:29px} /* 2.14: five rows in Extras (iOS 2 too); 2.79: in Tools too */
 #x_rows .row,#x_rows3 .row{height:27px} /* 2.88: six */
 #x_rows,#x_rows3{top:53px} #x_rows .rs,#x_rows3 .rs{top:16px}
+#x_page.sets #x_box{top:250px;height:178px} /* 2.90: seven rows in Settings */
 #x_rows3 .rt{top:1px;font-size:15px}
 #x_rows3 .rs{font-size:10px}
 #x_rows3 .chev{top:5px}
@@ -201,7 +202,7 @@ html,body{height:100%;margin:0;padding:0;background:#1c1d1f;overflow:hidden;-web
 #in_del{left:14px;top:278px;width:58px;display:none;color:#ff6b6b}
 #ask{left:30px;top:150px;width:258px;height:150px;-webkit-border-radius:10px;border:2px solid rgba(255,255,255,0.75);background:-webkit-gradient(linear,left top,left bottom,from(#1c2854),to(#081030));-webkit-box-shadow:0 3px 10px rgba(0,0,0,0.6)}
 #ask_title{position:absolute;left:0;top:12px;width:258px;text-align:center;font-size:17px;font-weight:bold}
-#ask_text{position:absolute;left:12px;top:38px;width:234px;text-align:center;font-size:13px;line-height:16px}
+#ask_text{white-space:pre-wrap;position:absolute;left:12px;top:38px;width:234px;text-align:center;font-size:13px;line-height:16px}
 #ask_no{left:16px;top:104px;width:104px}
 #ask_yes{left:136px;top:104px;width:104px}
 /* 1.15: animations, like old iOS: a page comes in from the right (Extras, Tools) and goes back out to the right (Back,
@@ -293,6 +294,7 @@ html,body{height:100%;margin:0;padding:0;background:#1c1d1f;overflow:hidden;-web
    <div class="row" id="r_style"><div class="rt">Style</div><div class="rs" id="r_style_s">how Thr0wback looks</div><div class="chev">&rsaquo;</div></div>
    <div class="row" id="r_words"><div class="rt">Slide text</div><div class="rs" id="r_words_s">what the slider says</div><div class="chev">&rsaquo;</div></div>
    <div class="row" id="r_ask"><div class="rt">Ask before starting</div><div class="rs" id="r_ask_s">a question after the slide</div><div class="chev">&rsaquo;</div></div>
+   <div class="row" id="r_calm"><div class="rt">Calm screen</div><div class="rs" id="r_calm_s">a weaker light in the old iOS</div><div class="chev">&rsaquo;</div></div>
    <div class="row" id="r_bar"><div class="rt">Top bar</div><div class="rs" id="r_bar_s">the time and battery</div><div class="chev">&rsaquo;</div></div>
    <div class="row last" id="r_anim"><div class="rt">Animations</div><div class="rs" id="r_anim_s">pages that slide</div><div class="chev">&rsaquo;</div></div>
   </div>
@@ -581,7 +583,7 @@ html,body{height:100%;margin:0;padding:0;background:#1c1d1f;overflow:hidden;-web
   })();
   function setView(t){
     tools=t;
-    show("x_rows",!t); show("x_rows2",t===true); show("x_rows3",t==="s"); /* 2.89: "s" is Settings */
+    show("x_rows",!t); show("x_rows2",t===true); show("x_rows3",t==="s"); cls(xp,"sets",t==="s"); /* 2.89: "s" is Settings */
     say("x_title",t==="s"?"Settings":t?"Tools":"Extras"); say("x_tools_t",t?"Extras":"Tools"); cls($("x_tools"),"back",!!t);
     if(!busy){
       still("x_status",t==="s"?"Tap one to change it.":t?"Send report: what iOS 3 did. The rest only look.":"Tap one. Send report is in Tools.");
@@ -589,7 +591,7 @@ html,body{height:100%;margin:0;padding:0;background:#1c1d1f;overflow:hidden;-web
     }
   }
   function setRows(){
-    var ids=["r_ipa","r_share","r_web","r_map","r_prep","r_delay","r_del","r_new","r_set","r_info","r_disk","r_log","r_style","r_words","r_ask","r_bar","r_anim"], i;
+    var ids=["r_ipa","r_share","r_web","r_map","r_prep","r_delay","r_del","r_new","r_set","r_info","r_disk","r_log","r_style","r_words","r_ask","r_bar","r_calm","r_anim"], i;
     for(i=0;i<ids.length;i++)cls($(ids[i]),"off",!!busy);
     cls($("x_done"),"off",busy==="prep"||busy==="erase"||/^ipa-/.test(busy||""));
     show("x_stop",busy==="web"||busy==="map");
@@ -614,6 +616,8 @@ html,body{height:100%;margin:0;padding:0;background:#1c1d1f;overflow:hidden;-web
   var STY=[["new","New","the look it has had until now"],["og","OG","how Thr0wback 1.0 looked"],["aero","Aero","sky, grass and bubbles"],["aqua","Aqua","water and glass"],["retro","Retro","1970s stripes"],["hack","Hacker","green code on black"]];
   var WORDS=["slide to downgrade","slide to go back","slide to time travel","slide to boot"];
   var sty=0, words=0, askGo=false, topBar="auto", bar=false;
+  var calm=true; /* 2.90: ios3_boot knows it (status: "calm: 1") */
+  function calmSet(v){ if(v==="0"||v==="1")calm=v==="1"; say("r_calm_s",calm?"On: a weaker light in the old iOS":"Off: as bright as iOS 4"); }
   function setKeep(k,v){ try{ window.localStorage.setItem("t0_"+k,v); }catch(err){} }
   function setGet(k){ try{ return window.localStorage.getItem("t0_"+k); }catch(err){ return null; } }
   function barWant(){ return topBar==="on"||(topBar==="auto"&&sty>0); }
@@ -648,7 +652,7 @@ html,body{height:100%;margin:0;padding:0;background:#1c1d1f;overflow:hidden;-web
     v=setGet("bar"); if(v==="on"||v==="off")topBar=v;
     if(setGet("anim")==="0")NAV=0;
   })();
-  styleSet();
+  styleSet(); calmSet("");
   tap($("r_style"),function(){
     var it=[], i;
     for(i=0;i<STY.length;i++)it.push({t:STY[i][1],s:STY[i][2],chk:i===sty,plain:true});
@@ -661,6 +665,12 @@ html,body{height:100%;margin:0;padding:0;background:#1c1d1f;overflow:hidden;-web
   });
   tap($("r_ask"),function(){ onOff("Ask before starting",askGo,"for when others use this phone","the slide starts it",function(on){ askGo=on; setKeep("ask",on?"1":"0"); }); });
   tap($("r_bar"),function(){ onOff("Top bar",barWant(),"the time and battery","more room",function(on){ topBar=on?"on":"off"; setKeep("bar",topBar); }); });
+  tap($("r_calm"),function(){
+    if(busy)return;
+    pick("Calm screen",[{t:"On",s:"a weaker light: weaker flashes",chk:calm,plain:true},{t:"Off",s:"as bright as iOS 4",chk:!calm,plain:true}],function(k){
+      if(start(k?"calm0":"calm1","x"))working("x_status","Saving");
+    });
+  });
   tap($("r_anim"),function(){ onOff("Animations",NAV>0,"pages slide, like in iOS","faster",function(on){ NAV=on?350:0; setKeep("anim",on?"1":"0"); }); });
   function go(){
     if(!start("go"+slideOs,"go")){ sliderBack(); return; }
@@ -759,7 +769,7 @@ html,body{height:100%;margin:0;padding:0;background:#1c1d1f;overflow:hidden;-web
     var getting=stVal("getting"), old=OS[osv].v;
     if(getting==="none")getting="";
     if(!ver&&getting&&ins!=="yes")on2(osv,getting); /* (a stopped install goes on) */
-    dlSet(stVal("delay"));
+    dlSet(stVal("delay")); calmSet(stVal("calm"));
     podSay(stVal("device")); /* 2.87 */
     if(ins!=="yes"&&!picked&&!getting&&!ver&&KEPT[osv]){ var ks=KEPT[osv].split(" "); on2(osv,ks[ks.length-1]); } /* 2.84: one is still here */
     if(ver&&kept(osv,ver)&&(ins!=="yes"||(picked&&(ver!==old||stVal("place")==="space")))){ /* 2.84: only a change */
@@ -952,7 +962,9 @@ html,body{height:100%;margin:0;padding:0;background:#1c1d1f;overflow:hidden;-web
     });
   });
   var askYes=null, askNo=null;
-  function ask(title,text,yes,no){ askYes=yes; askNo=no||null; say("ask_title",title); say("ask_text",text); dim(true); popIn("ask"); }
+  function ask(title,text,yes,no,ok,more){ var m=more||0; // (2.90) ok: the button's name; more: this much taller
+    $("ask").style.height=(150+m)+"px"; $("ask").style.top=(150-Math.round(m/2))+"px"; $("ask_no").style.top=$("ask_yes").style.top=(104+m)+"px"; say("ask_yes",ok||"Yes");
+    askYes=yes; askNo=no||null; say("ask_title",title); say("ask_text",text); dim(true); popIn("ask"); }
   tap($("ask_no"),function(){ var f=askNo; askYes=askNo=null; if(f)f(); fadeOut("ask"); dim(false); });
   tap($("ask_yes"),function(){ var f=askYes; askYes=null; fadeOut("ask"); dim(false); if(f)f(); });
   // ---- 1.15: the wheel: how much of the iPhone iOS 3 has (ios3_boot space), like old iOS's picker ----
@@ -1062,7 +1074,11 @@ html,body{height:100%;margin:0;padding:0;background:#1c1d1f;overflow:hidden;-web
     }else wheelHide(null);
   });
   tap($("w_cancel"),function(){ wheelHide(sliderBack); });
-  function slid(){ // 2.89: asks first, if that's on
+  function slid(){ // 2.90: the first time: the screen can flash
+    if(setGet("flash")==="1"||busy){ slid1(); return; }
+    ask("The screen can flash","Old iOS on this phone can flash black. Flashing can cause seizures in some people.\n\nDon't start it if you, or someone who will see the screen, gets seizures or feels sick from flashing lights.\n\nTo stop it: look away, and hold Power + Home for 10 seconds.",function(){ setKeep("flash","1"); setTimeout(slid1,300); },sliderBack,"Start",110);
+  }
+  function slid1(){ // 2.89: asks first, if that's on
     if(!askGo||busy){ slid2(); return; }
     ask("Start "+slideName()+"?","To come back to iOS 4, hold Power + Home for 10 seconds.",slid2,sliderBack);
   }
@@ -1196,6 +1212,7 @@ html,body{height:100%;margin:0;padding:0;background:#1c1d1f;overflow:hidden;-web
       noUrl();
       render();
       if(/^delay/.test(cmd)&&code===0){ dlSet(stVal("delay")); lines=[]; render(); still("x_status",delay?"Saved: an iOS starts "+delay+" seconds after the slide.":"Saved: an iOS starts right after the slide."); return; }
+      if(/^calm/.test(cmd)&&code===0){ calmSet(stVal("calm")); lines=[]; render(); still("x_status",calm?"Saved: a weaker light.":"Saved: as bright as iOS 4."); return; }
       if(cmd==="ipas"&&code===0){ ipasDone(); return; }
       if(/^ipa-/.test(cmd)&&code===0){ still("x_status",/-r$/.test(cmd)?ipaName+": taken out.":ipaName+" is in! Start that iOS to see it."); return; }
       if(/^ipa-/.test(cmd)&&/^FAILED/.test(why)){ still("x_status","Not imported (see below)."); return; }

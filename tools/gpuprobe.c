@@ -59,7 +59,7 @@
 #include <mach-o/nlist.h>
 #include <mach-o/dyld.h>
 
-#define VERSION   "0.1.153"
+#define VERSION   "0.1.161"
 #define MAX_LINES 240 /* (0.1.72: 140 before; the 32x8 picture and the memories too) */
 #define WORDS     96
 
@@ -1585,7 +1585,8 @@ static void *awake_thread(void *x) {
 	run();
 	return NULL;
 }
-static int show(const char *file, int secs, void *io, const char *pipe_) {
+#define SHOW_CALM 120 /* (0.1.161) the most the light is when it's calm (the screen can flash: a weaker light, a weaker flash) */
+static int show(const char *file, int secs, void *io, const char *pipe_, int calm) {
 	void *fw = dlopen("/System/Library/PrivateFrameworks/IOMobileFramebuffer.framework/IOMobileFramebuffer", RTLD_NOW),
 	     *sfl = dlopen("/System/Library/PrivateFrameworks/IOSurface.framework/IOSurface", RTLD_NOW);
 	int (*main_display)(void **), (*default_surface)(void *, int, cfref *), (*begin)(void *, int *), (*layer)(void *, int, cfref, rect_t, rect_t, int),
@@ -1619,6 +1620,7 @@ static int show(const char *file, int secs, void *io, const char *pipe_) {
 	if (w < 320 || h < 480 || w > 4096 || h > 4096 || br < w * 4) return out("show: a strange screen: %ux%u, %u a row", w, h, br), 1;
 	all.x = all.y = 0, all.w = (float)w, all.h = (float)h;
 	lv = show_light(io, 0), want = lv > 100 ? lv : 260;
+	if (calm && want > SHOW_CALM) want = SHOW_CALM, (void)show_light(io, want);
 	out("show: the screen: %ux%u, %u bytes a row; its light: %ld", w, h, br, lv);
 	signal(SIGTERM, show_stop), signal(SIGPIPE, SIG_IGN);
 	if (pipe_) { /* (0.1.147) */
@@ -1707,7 +1709,7 @@ int main(int argc, char **argv) {
 		int t = atoi(argv[3]);
 		if (t < 0 || t > 3600) t = 0;
 		alarm(t ? (unsigned)t + 10 : 0); /* (0.1.147: 0: till the phone restarts) */
-		return show(argv[2], t, io, argc > 4 ? argv[4] : NULL);
+		return show(argv[2], t, io, argc > 4 ? argv[4] : NULL, argc > 5 && !strcmp(argv[5], "calm"));
 	}
 	if (swap_mode) { /* (0.1.33) ios3_boot go: the screen and its swap only, for the helper */
 		out("gpuprobe %s swap: iOS 4's own swap, held back (iOS 4's screen doesn't change)", VERSION);

@@ -5,8 +5,14 @@
 Apple never made these for the iPhone 4. Thr0wback starts them anyway: pick one, then slide to start. To go back
 to iOS 4, hold Power and Home for 10 seconds.
 
-Made by Omar. Free, and still a beta. This page is about version **2.89**
+Made by Omar. Free, and still a beta. This page is about version **2.90**
 ([what's new](https://omar-coderlegacyiphone.github.io/Cydia-repo/thr0wback.html)).
+
+## Warning: the screen can flash
+
+The screen can flash black in every old iOS. Flashing can cause seizures in some people. Don't use Thr0wback if you, or someone who
+will see the screen, gets seizures or feels sick from flashing lights. To stop it, look away and hold Power and Home for 10 seconds.
+It isn't fixed yet. Since 2.90 the old iOS starts with a weaker light (Calm screen, in Settings; not tried on a phone yet).
 
 ## What you need
 
@@ -67,7 +73,7 @@ iOS 4. Delete a file on one side and it's gone on both. For iOS 3 only.
 
 Also good to know:
 
-- The screen still flashes a little in iOS 3 apps.
+- The screen can flash black in every old iOS (see the warning at the top).
 - The main chip draws the screen, not the graphics chip, so it's slower than iOS 4.
 - The phone doesn't really sleep in the old iOS, so it uses more battery.
 - Import IPA (Extras) puts apps in iOS 3 or iOS 2. It's new and not tested on a phone yet.
