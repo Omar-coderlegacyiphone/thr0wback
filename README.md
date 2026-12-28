@@ -5,12 +5,14 @@
 Apple never made these for the iPhone 4. Thr0wback starts them anyway: pick one, then slide to start. To go back
 to iOS 4, hold Power and Home for 10 seconds.
 
-Made by Omar. Free, and still a beta. This page is about version **2.86**
+Made by Omar. Free, and still a beta. This page is about version **2.87**
 ([what's new](https://omar-coderlegacyiphone.github.io/Cydia-repo/thr0wback.html)).
 
 ## What you need
 
 - An iPhone 4 GSM (iPhone3,1), jailbroken, on **iOS 4.1**. Other phones and versions aren't supported.
+- Or, as a first test, a jailbroken iPod touch 4 (iPod4,1) on iOS 4.1. Nobody has started an old iOS on one yet, so it may not
+  work. If you try it, use Send report.
 - Wi-Fi and a charger. Installing iOS 3 or 2 takes about 30 to 60 minutes.
 - Free space: 1.5 GB for iOS 3 or iOS 2, up to 900 MB for iOS 1.
 - A backup. This is a beta, and it hasn't been tested on many phones.

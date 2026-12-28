@@ -617,6 +617,17 @@ html,body{height:100%;margin:0;padding:0;background:#1c1d1f;overflow:hidden;-web
     if(on&&n.style.display!=="block")popIn("in_sheet");
     else if(!on&&n.style.display==="block")fadeOut("in_sheet");
   }
+  /* 2.87: the iPod touch 4: said once, before anything else */
+  var podSaid=false;
+  try{ podSaid=window.localStorage.getItem("t0_pod")==="1"; }catch(err){}
+  function podSay(d){
+    var m=/^iPod4,1 (\S+)/.exec(d||"");
+    if(!m||podSaid)return;
+    podSaid=true;
+    ask("iPod touch 4",(/^8B11[78]$/.test(m[1])?"A first test: nobody has tried it yet.":"Not tried yet, and it needs iOS 4.1.")+" Stuck? Hold Power and Home for 10 seconds. Go on?",function(){
+      try{ window.localStorage.setItem("t0_pod","1"); }catch(err){}
+    });
+  }
   function inBtn(label){ say("in_btn",label||""); show("in_btn",!!label); }
   function inBar(p){ show("in_bar",p!==null); if(p!==null)$("in_fill").style.width=Math.round(264*p/100)+"px"; }
   on2("");
@@ -634,6 +645,7 @@ html,body{height:100%;margin:0;padding:0;background:#1c1d1f;overflow:hidden;-web
     if(getting==="none")getting="";
     if(!ver&&getting&&ins!=="yes")on2(osv,getting); /* (a stopped install goes on) */
     dlSet(stVal("delay"));
+    podSay(stVal("device")); /* 2.87 */
     if(ins!=="yes"&&!picked&&!getting&&!ver&&KEPT[osv]){ var ks=KEPT[osv].split(" "); on2(osv,ks[ks.length-1]); } /* 2.84: one is still here */
     if(ver&&kept(osv,ver)&&(ins!=="yes"||(picked&&(ver!==old||stVal("place")==="space")))){ /* 2.84: only a change */
       lines=[]; say("in_log",""); inBar(null); say("in_step",""); say("in_title","iOS "+ver);

@@ -315,7 +315,7 @@ extern launch_data_t launch_msg(const launch_data_t);
 extern int proc_kmsgbuf(void *buffer, uint32_t buffersize) __attribute__((weak_import));
 #endif
 
-#define VERSION   "0.1.158"
+#define VERSION   "0.1.159"
 #define PAGE      18                          /* report lines per screen */
 #define W         40                          /* screen width */
 #define SHIM_IN   "/usr/lib/thr0wback-pid1.dylib" /* in iOS 3 */
@@ -364,6 +364,25 @@ static const char *ios2go = "/private/var/root/thr0wback-ios2-go.txt"; /* (0.1.1
 static int catch2; /* (0.1.157) iOS 2 before 2.2.1: its crashes come here first, as iOS 1's (2.2.1 works without) */
 static pid_t show_pid; /* (0.1.146) gpuprobe show: iOS 1's picture on the screen */
 static const char *showlog = "/private/var/root/thr0wback-show.txt"; /* (0.1.146) what gpuprobe show said */
+/* (0.1.159) which phone this is (its model, the same for all of them) and its iOS 4's number, for the status and the report.
+ * The iPod touch 4 (iPod4,1, N81AP) has the iPhone 4's chip and screen: a first test, in folders only */
+static const char *dev_ask(const char *k, char *b, size_t n) {
+	size_t l = n;
+	b[0] = 0;
+#ifdef TEST
+	const char *e = getenv(!strcmp(k, "hw.machine") ? "TEST_MODEL" : "TEST_BUILD");
+	(void)l;
+	snprintf(b, n, "%s", e ? e : !strcmp(k, "hw.machine") ? "iPhone3,1" : "8B117");
+#else
+	if (sysctlbyname(k, b, &l, NULL, 0)) b[0] = 0;
+	b[n - 1] = 0;
+#endif
+	return b[0] ? b : "?";
+}
+static const char *dev_name(void) { static char b[32]; return dev_ask("hw.machine", b, sizeof b); }
+static const char *dev_build(void) { static char b[32]; return dev_ask("kern.osversion", b, sizeof b); }
+static int is_ipod(void) { return !strcmp(dev_name(), "iPod4,1"); }
+#define MODEL_FILE (is_ipod() ? SB_DIR "/N81AP.plist" : SB_DIR "/N90AP.plist")
 static time_t t0;
 static const char *last_os = "/private/var/root/thr0wback-last-os.txt"; /* which iOS go started last: the report's */
 static const char *os_name = "iOS 3", *os_full = "iOS 3.1.3", *os_part = "#5", *os_room = "1 GB", *os_cmd = "";
@@ -2535,7 +2554,7 @@ static void prep_status(void) {
 		}
 		if (d) closedir(d);
 	}
-	pr.model = !in3(p, sizeof p, SB_DIR "/N90AP.plist") && access(p, F_OK) == 0;
+	pr.model = !in3(p, sizeof p, MODEL_FILE) && access(p, F_OK) == 0;
 	pr.syslog = !in3(p, sizeof p, "/private/etc/syslog.conf") && read_file(p, buf, sizeof buf) >= 0 && strstr(buf, "/var/log/syslog");
 	pr.helper = !in3(p, sizeof p, SHIM_IN) && access(p, F_OK) == 0 && !in3(q, sizeof q, TEST_IN) && access(q, F_OK) == 0;
 	if (!in3(p, sizeof p, PREP_FILE) && read_file(p, buf, sizeof buf) > 0)
@@ -2578,7 +2597,7 @@ static int model_file(char *err, size_t esz) {
 	struct stat st;
 	char rel[200];
 	snprintf(rel, sizeof rel, SB_DIR "/%s", model_src);
-	if (in3(a, sizeof a, SB_DIR "/N90AP.plist") || in3(b, sizeof b, rel)) return snprintf(err, esz, "path too long"), -1;
+	if (in3(a, sizeof a, MODEL_FILE) || in3(b, sizeof b, rel)) return snprintf(err, esz, "path too long"), -1;
 	if (access(a, F_OK) == 0) return 0;
 	if (stat(b, &st)) return 1;
 	if (copy_file(b, a, st.st_mode & 07777, st.st_uid, st.st_gid)) return snprintf(err, esz, "copy %s: %s", model_src, strerror(errno)), -1;
@@ -2618,12 +2637,16 @@ static int syslog_on(char *err, size_t esz) {
 
 /* 4. the helper and its test, from this package onto #5 */
 static int helper_put(char *err, size_t esz) {
-	char a[1100];
+	char a[1100], pod[1200];
+	const char *sb = sb_src;
 	if (in3(a, sizeof a, SHIM_IN) || copy_file(shim_src, a, 0755, 0, 0))
 		return snprintf(err, esz, "copy %s: %s", shim_src, strerror(errno)), -1;
 	if (in3(a, sizeof a, TEST_IN) || copy_file(test_src, a, 0755, 0, 0))
 		return snprintf(err, esz, "copy %s: %s", test_src, strerror(errno)), -1;
-	if (!in3(a, sizeof a, SB_IN) && copy_file(sb_src, a, 0755, 0, 0)) unlink(a); /* SpringBoard runs without it */
+	/* (0.1.159) the iPod touch 4's own one is next to it (sb-ipod.dylib): the iPhone 4 keeps the one seen working */
+	snprintf(pod, sizeof pod, "%.*s-ipod.dylib", (int)(strlen(sb_src) - 6), sb_src);
+	if (is_ipod() && !access(pod, F_OK)) sb = pod;
+	if (!in3(a, sizeof a, SB_IN) && copy_file(sb, a, 0755, 0, 0)) unlink(a); /* SpringBoard runs without it */
 	return 0;
 }
 
@@ -2740,7 +2763,7 @@ static int prep(void) {
 	}
 	if (os2) printf("This changes only iOS 2's folder:\n"
 	                " 1. moves iOS 2's phone program and\n    erase program to /Thr0wback/off\n"
-	                " 2. adds the iPhone 4 model file\n    (copy of the 3G one)\n"
+	                " 2. adds this phone's model file\n    (copy of the 3G one)\n"
 	                " 3. saves iOS 2's messages to a file\n"
 	                " 4. puts the helper in, tests it\n"
 	                "iOS 4 is not changed.\n");
@@ -2748,7 +2771,7 @@ static int prep(void) {
 	else printf("This changes only #5 (iOS 3):\n"
 	       " 1. moves iOS 3's phone program\n    (CommCenter) and erase program\n"
 	       "    (obliteration) to /Thr0wback/off\n"
-	       " 2. adds the iPhone 4 model file\n    (copy of the 3GS one)\n"
+	       " 2. adds this phone's model file\n    (copy of the 3GS one)\n"
 	       " 3. saves iOS 3's messages to a file\n"
 	       " 4. puts the helper on #5, tests it\n"
 	       "iOS 4 is not changed.\n");
@@ -2768,7 +2791,7 @@ static int prep(void) {
 	printf("   off: CommCenter %s, obliteration %s\n", pr.off_cc ? "yes" : "(none found)", pr.off_ob ? "yes" : "(none found)");
 	printf("2. model file\n");
 	if ((n = model_file(err, sizeof err)) < 0) goto out;
-	printf("   %s%s\n", n ? "?? no model file to copy: " : "N90AP.plist is there", n ? model_src : "");
+	printf("   %s%s\n", n ? "?? no model file to copy: " : is_ipod() ? "N81AP.plist is there" : "N90AP.plist is there", n ? model_src : "");
 	printf("3. syslog file\n");
 	if (syslog_on(err, sizeof err)) goto out;
 	printf("   on\n4. helper\n");
@@ -4104,6 +4127,7 @@ static int go(void) {
 	t0 = time(NULL);
 	stamp(when, sizeof when, t0);
 	L("started %s (%s): %s%s\n", when, VERSION, os_full, os2 || os3f ? ", in its folder" : "");
+	L("on: %s, iOS 4 %s (0.1.159)\n", dev_name(), dev_build());
 	L("SpringBoard helper: %s\n", sb_res);
 	if (!os2) net_ready();
 	if (os2) L("iOS 2: loader: %s, memory translator: %s (0.1.101)\n", dyld_now, vmx_ok ? "on" : "off");
@@ -4385,7 +4409,7 @@ static void rep_prep(void) {
 	if (pr.missing[0]) P("!! iOS 3 file missing:\n %s\n", pr.missing);
 	P("phone/erase programs on: %d\n", pr.risky_left);
 	P("off: CommCenter %s, obliteration %s\n", pr.off_cc ? "yes" : "no", pr.off_ob ? "yes" : "no");
-	P("iPhone 4 model file: %s\n", pr.model ? "yes" : "no");
+	P("model file: %s\n", pr.model ? "yes" : "no");
 	P("syslog file: %s\n", pr.syslog ? "on" : "off");
 	P("helper on #5: %s\n", pr.helper ? "yes" : "no");
 	if (!in3(p, sizeof p, PREP_FILE)) {
@@ -10163,6 +10187,7 @@ static int status_cmd(void) {
 	printf("free: %llu MB\n", var_free_mb());
 	printf("running: %s\n", inst_lock_get(0) ? "no" : "yes");
 	printf("delay: %d\n", delay_get()); /* (0.1.150) */
+	printf("device: %s %s\n", dev_name(), dev_build()); /* (0.1.159) */
 	if (!disk5_there()) { /* (0.1.80) no #5 yet: can it be made (ios3_disk's own read-only checks)? */
 		const char *argv[] = {t_disk, NULL};
 		static char out[16384];
@@ -10238,7 +10263,7 @@ static int erase_cmd(void) {
 
 /* (0.1.80) iOS 3's space (#5), from the app: ios3_disk make (step 1: 1 GB from the end of iOS 4's storage, only if
  * it's empty; no file moves), then a restart */
-static int make_cmd(void) {
+static int make_cmd2(void) {
 	const char *argv[] = {t_disk, "make", NULL};
 	int r;
 	printf("ios3_boot %s make%s\n", VERSION, os_cmd);
@@ -10258,6 +10283,10 @@ static int make_cmd(void) {
 	r = run_tool(argv, "yes\n");
 	if (r == 0) printf("MADE: %s's space is there. Restart\nthe phone, then open Thr0wback again.\n", os_name);
 	return r ? 1 : 0;
+}
+static int make_cmd(void) {
+	if (is_ipod()) return printf("NOT MADE: the iPod touch 4 is only a test, so its storage is never split. Install iOS 3 in a folder.\n"), 1; /* (0.1.159) */
+	return make_cmd2();
 }
 
 /* (0.1.148) move: iOS 3 from #5 to its folder (ios3_disk out: a copy, every file checked). #5 is only read: it stays, a
