@@ -233,6 +233,7 @@ static const char *base(const char *path) {
 #if defined(IOS2) && !defined(IOS1) && !defined(LINUX_TEST) /* (0.1.157) iOS 2's too: when it's asked to restart the phone */
 #define t0_sys(n, a, b, c, d, e) syscall(n, a, b, c, d, e)
 #define NOTE2 1
+static int kids; /* (0.1.158) */
 #endif
 #if defined(IOS1) || defined(NOTE2)
 /* (0.1.141) a line in OUT_FILE from launchd or a copy of it. (0.1.143) all by the kernel's own calls (it's used before
@@ -669,6 +670,10 @@ __attribute__((constructor)) static void start(void) {
 	const char *t = getenv("THR0WBACK_T0");
 	me = r_getpid();
 	if (t) t0 = (time_t)atol(t);
+#ifdef NOTE2
+	kids = getenv("THR0WBACK_COPIES") != NULL;
+	unsetenv("THR0WBACK_COPIES");
+#endif
 	unsetenv("DYLD_INSERT_LIBRARIES");
 	unsetenv("DYLD_FORCE_FLAT_NAMESPACE"); /* (0.1.97, iOS 2) only launchd itself */
 	unsetenv("THR0WBACK_T0");
@@ -694,6 +699,65 @@ int posix_spawnp(pid_t *pid, const char *file, const posix_spawn_file_actions_t 
 }
 int execve(const char *path, char *const argv[], char *const envp[]) { return t_execve(path, argv, envp); }
 #ifdef NOTE2
+/* (0.1.158) 2.1's launchd copies itself, and the copy uses the loader before it starts its program. The loader asks for
+ * memory the old way, and nobody answered: ios3_boot only knew the copy when it was about to start the program. It got no
+ * memory and crashed. So a copy says hello first thing, and gets a task port ios3_boot answers. The loader has the task
+ * port's number in a place of its own: the new port takes over the old one's number, so everything in the copy has it.
+ * 0: done; else where it stopped */
+#define VMX_HELLO 0x7468
+typedef kern_return_t (*rename_f)(ipc_space_t, mach_port_name_t, mach_port_name_t);
+/* (kids: only iOS 2 before 2.2.1; 2.2.1's copies don't need it) */
+static int copy_hello(rename_f ren, void (*again)(void)) {
+	mach_port_array_t ports = NULL;
+	mach_msg_type_number_t n = 0;
+	mach_port_t rp = MACH_PORT_NULL, ours, x = MACH_PORT_NULL, was = mach_task_self();
+	mach_port_type_t ty;
+	int i;
+	struct { mach_msg_header_t h; mach_msg_body_t b; mach_msg_port_descriptor_t p; } q;
+	struct { mach_msg_header_t h; mach_msg_body_t b; mach_msg_port_descriptor_t p; mach_msg_trailer_t t; } a;
+	if (mach_ports_lookup(was, &ports, &n) || n < 1 || !ports[0]) return 1;
+	if (mach_port_allocate(was, MACH_PORT_RIGHT_RECEIVE, &rp)) return 2;
+	memset(&q, 0, sizeof q), memset(&a, 0, sizeof a);
+	q.h.msgh_bits = MACH_MSGH_BITS(MACH_MSG_TYPE_COPY_SEND, MACH_MSG_TYPE_MAKE_SEND_ONCE) | MACH_MSGH_BITS_COMPLEX;
+	q.h.msgh_size = sizeof q, q.h.msgh_remote_port = ports[0], q.h.msgh_local_port = rp, q.h.msgh_id = VMX_HELLO;
+	q.b.msgh_descriptor_count = 1;
+	q.p.name = was, q.p.disposition = MACH_MSG_TYPE_COPY_SEND, q.p.type = MACH_MSG_PORT_DESCRIPTOR;
+	i = mach_msg(&q.h, MACH_SEND_MSG | MACH_RCV_MSG | MACH_SEND_TIMEOUT | MACH_RCV_TIMEOUT, sizeof q, sizeof a, rp, 3000, MACH_PORT_NULL);
+	(void)mach_port_mod_refs(was, rp, MACH_PORT_RIGHT_RECEIVE, -1);
+	if (i) return 3;
+	if (a.h.msgh_id != VMX_HELLO + 100 || !(a.h.msgh_bits & MACH_MSGH_BITS_COMPLEX) || a.b.msgh_descriptor_count != 1 || !(ours = a.p.name)) return 4;
+	if (task_set_special_port(was, TASK_KERNEL_PORT, ours)) return 5;
+	if (task_get_special_port(was, TASK_KERNEL_PORT, &x) || x != ours) return 6;
+	(void)mach_port_deallocate(ours, x);
+	/* (from here on the calls go to the new port: ours) */
+	for (i = 0; i < 200 && !mach_port_type(ours, was, &ty) && (ty & MACH_PORT_TYPE_SEND); i++)
+		if (mach_port_deallocate(ours, was)) break;
+	if (ren && !ren(ours, ours, was)) return 0; /* (mach_task_self() is the new port now, here and in the loader) */
+	mach_task_self_ = ours;
+	if (again) again();
+	return again ? 0 : 7;
+}
+pid_t fork(void) {
+	static pid_t (*f)(void);
+	static rename_f ren;
+	static void (*again)(void);
+	static int said;
+	pid_t p;
+	int e;
+	if (!f) { /* (all looked up here, before the copy: the loader works here) */
+		f = (pid_t (*)(void))real("fork");
+		ren = (rename_f)real("mach_port_rename");
+		again = (void (*)(void))real("_dyld_fork_child");
+	}
+	if (!f) return errno = ENOSYS, -1;
+	p = f();
+	if (p > 0) said = 1;
+	if (p == 0 && kids) {
+		if ((e = copy_hello(ren, again))) note1("a copy's hello to ios3_boot stopped at", NULL, e);
+		else if (!said) note1("launchd's first copy is known to ios3_boot", NULL, 0);
+	}
+	return p;
+}
 /* (0.1.157) iOS 2's launchd too (2.1's start restarted the phone, 2.2.1's doesn't): when it crashes it writes everything to
  * the disk, waits 3 s and restarts the phone; and when it stops itself, the signal goes to its own number, 1: here that's
  * iOS 4's launchd. Neither gets out of here in the first 90 s. After that a restart is the user's (power off) */

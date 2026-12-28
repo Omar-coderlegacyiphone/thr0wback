@@ -315,7 +315,7 @@ extern launch_data_t launch_msg(const launch_data_t);
 extern int proc_kmsgbuf(void *buffer, uint32_t buffersize) __attribute__((weak_import));
 #endif
 
-#define VERSION   "0.1.157"
+#define VERSION   "0.1.158"
 #define PAGE      18                          /* report lines per screen */
 #define W         40                          /* screen width */
 #define SHIM_IN   "/usr/lib/thr0wback-pid1.dylib" /* in iOS 3 */
@@ -913,6 +913,58 @@ static int vmx_last = -1;    /* (0.1.102) the newest child's place */
 static volatile int *vmx_sh; /* (0.1.102) shared with the children: [0] the hello (0 ok, else where it failed), [1] posix_spawn's error, [2] about to start */
 static char vmx_how[64];     /* (0.1.102) what the parent found after the start */
 static pthread_mutex_t vmx_mu = PTHREAD_MUTEX_INITIALIZER; /* (0.1.103) the table: the translator, the adopters */
+/* (0.1.158) 2.1's start: this process crashed at 8 s, in a kernel call's own code (it couldn't find the thread's own memory, as
+ * 0.1.108's and 0.1.109's), and with it went the answers for all of iOS 2. So a crash in one of the three threads that
+ * answer doesn't end it any more: it's written down, the thread gives back what it had locked, and goes round again */
+#include <setjmp.h>
+static volatile mach_port_t vmx_mu_by, xc_mu_by; /* the thread that has it */
+static pthread_mutex_t xc_mu = PTHREAD_MUTEX_INITIALIZER; /* (0.1.145) the text being written: the stops' thread, the watch */
+static void vmx_lock(void) { pthread_mutex_lock(&vmx_mu), vmx_mu_by = mach_thread_self(); }
+static void vmx_unlock(void) { vmx_mu_by = MACH_PORT_NULL, pthread_mutex_unlock(&vmx_mu); }
+static void xc_lock(void) { pthread_mutex_lock(&xc_mu), xc_mu_by = mach_thread_self(); }
+static void xc_unlock(void) { xc_mu_by = MACH_PORT_NULL, pthread_mutex_unlock(&xc_mu); }
+#define HEAL_N 3
+static struct { const char *name; mach_port_t th; uint32_t tls; volatile int on; jmp_buf jb; } heal[HEAL_N] = {
+	{.name = "translator's"}, {.name = "starts'"}, {.name = "crashes'"}};
+static volatile int heals;  /* times a thread went round again */
+static int heal_most = 200; /* then no more: something is really wrong */
+#ifdef __arm__
+static uint32_t tls_now(void) { /* where the thread's own memory is (the chip's register; its two low bits are the kernel's) */
+	uint32_t v;
+	__asm__ volatile("mrc p15, 0, %0, c13, c0, 3" : "=r"(v));
+	return v & ~3u;
+}
+static void tls_put(uint32_t v) { /* what libSystem does when a thread starts */
+	register uint32_t a __asm__("r0") = v;
+	register uint32_t c __asm__("r3") = 2;
+	register uint32_t n __asm__("r12") = 0x80000000u;
+	__asm__ volatile("svc #0x80" : "+r"(a), "+r"(c), "+r"(n) : : "r1", "r2", "lr", "memory", "cc");
+}
+#else
+static uint32_t tls_now(void) { return 0; }
+static void tls_put(uint32_t v) { (void)v; }
+#endif
+/* the thread's first words: from here a crash in it comes back to HEAL_HERE */
+static void heal_in(int i) { heal[i].tls = tls_now(), heal[i].th = mach_thread_self(); }
+#define HEAL_HERE(i) (_setjmp(heal[i].jb) ? (void)heals++ : (void)0, heal[i].on = 1)
+/* which of the three this thread is; -1: another one */
+static int heal_who(void) {
+	mach_port_t me = mach_thread_self();
+	int i;
+	for (i = 0; i < HEAL_N; i++)
+		if (heal[i].th && heal[i].th == me) return i;
+	return -1;
+}
+static void heal_back(int i, int sig) { /* (not back if it can't) */
+	sigset_t s;
+	if (i < 0 || !heal[i].on || heals >= heal_most) return;
+	if (vmx_mu_by && vmx_mu_by == heal[i].th) vmx_unlock();
+	if (xc_mu_by && xc_mu_by == heal[i].th) xc_unlock();
+	sigemptyset(&s), sigaddset(&s, sig);
+	(void)pthread_sigmask(SIG_UNBLOCK, &s, NULL);
+	heal[i].on = 0;
+	_longjmp(heal[i].jb, 1);
+}
 static unsigned long vmx_adopted, vmx_nadopt;              /* (0.1.103) launchd's programs taken, not taken */
 static mach_port_t vmx_hello = MACH_PORT_NULL, vmx_set = MACH_PORT_NULL;
 static pid_t vmx_pid;
@@ -940,7 +992,7 @@ static void vmx_new(mach_msg_header_t *m) {
 		mach_msg_destroy(m);
 		return;
 	}
-	pthread_mutex_lock(&vmx_mu);
+	vmx_lock();
 	for (i = 0; i < VMX_MAX; i++) { /* tasks that ended: their places back */
 		if (vmx_t[i].real && (mach_port_type(mach_task_self(), vmx_t[i].real, &ty) || (ty & MACH_PORT_TYPE_DEAD_NAME))) vmx_free(i);
 		if (!vmx_t[i].ours && f < 0) f = i;
@@ -954,7 +1006,7 @@ static void vmx_new(mach_msg_header_t *m) {
 		ours = MACH_PORT_NULL;
 	} else
 		vmx_t[f].ours = ours, vmx_t[f].real = nm, vmx_t[f].pid = tp, vmx_t[f].ans = vmx_t[f].pass = 0, vmx_t[f].cleared = 0, vmx_last = f;
-	pthread_mutex_unlock(&vmx_mu);
+	vmx_unlock();
 	memset(&out, 0, sizeof out);
 	out.h.msgh_bits = MACH_MSGH_BITS(MACH_MSGH_BITS_REMOTE(m->msgh_bits), 0) | MACH_MSGH_BITS_COMPLEX;
 	out.h.msgh_size = sizeof out;
@@ -1060,18 +1112,37 @@ static void *vmx_qrun(void *arg);
 #define VMX_QN 64
 static struct { pid_t pid; int tries; } vmx_q[VMX_QN]; /* (0.1.112) launchd's programs to take */
 static mach_port_t vmx_thr; /* (0.1.106) the translator's thread, for the stall watcher */
+/* (0.1.158) a message whose answer was never sent (this thread crashed on it): "the server died", so the asker doesn't wait
+ * for ever */
+static struct { mach_port_t to; mach_msg_bits_t b; mach_msg_id_t id; } vmx_owed;
+static void vmx_sorry(void) {
+	vmx_rep0 z;
+	mach_port_t to = vmx_owed.to;
+	vmx_owed.to = MACH_PORT_NULL;
+	if (!to) return;
+	memset(&z, 0, sizeof z);
+	z.h.msgh_bits = MACH_MSGH_BITS(vmx_owed.b, 0), z.h.msgh_size = sizeof z;
+	z.h.msgh_remote_port = to, z.h.msgh_id = vmx_owed.id + 100;
+	z.ndr = NDR_record, z.ret = MIG_SERVER_DIED;
+	(void)mach_msg(&z.h, MACH_SEND_MSG | MACH_SEND_TIMEOUT, sizeof z, 0, MACH_PORT_NULL, 1000, MACH_PORT_NULL);
+}
 static void *vmx_main(void *arg) {
 	static char rbuf[16384 + 512];
 	static char ans[512];
-	char *buf = rbuf;
-	mach_msg_size_t cap = sizeof rbuf;
+	static char *buf = rbuf; /* (0.1.158: static, a crash in here goes round again) */
+	static mach_msg_size_t cap = sizeof rbuf;
 	(void)arg;
 	vmx_thr = mach_thread_self();
+	heal_in(0);
+	HEAL_HERE(0);
+	vmx_sorry();
 	for (;;) {
 		mach_msg_header_t *m = (mach_msg_header_t *)buf;
 		mach_msg_return_t r = mach_msg(m, MACH_RCV_MSG | MACH_RCV_LARGE, 0, cap, vmx_set, MACH_MSG_TIMEOUT_NONE, MACH_PORT_NULL);
 		mach_port_t real = MACH_PORT_NULL;
 		int i, e = -1, rp = -1;
+		vmx_owed.to = MACH_PORT_NULL;
+		if (!r) vmx_owed.b = MACH_MSGH_BITS_REMOTE(m->msgh_bits), vmx_owed.id = m->msgh_id, vmx_owed.to = m->msgh_remote_port;
 		if (r == MACH_RCV_TOO_LARGE) { /* a big one: room for it, then again */
 			mach_msg_size_t want = m->msgh_size + 512;
 			char *nb = want > cap ? malloc(want) : NULL;
@@ -1100,13 +1171,13 @@ static void *vmx_main(void *arg) {
 				mach_msg_destroy(m);
 			continue;
 		}
-		pthread_mutex_lock(&vmx_mu);
+		vmx_lock();
 		for (i = 0; i < VMX_MAX; i++)
 			if (vmx_t[i].ours && vmx_t[i].ours == m->msgh_local_port) {
 				real = vmx_t[i].real, e = i, rp = vmx_t[i].pid;
 				break;
 			}
-		pthread_mutex_unlock(&vmx_mu);
+		vmx_unlock();
 		if (real) { /* (0.1.111) still the same program's task? (never ios3_boot's own, nor another one's) */
 			int p = -1;
 			if (pid_for_task(real, &p) || p != rp || vmx_task_pid(real) < 0) {
@@ -1205,10 +1276,10 @@ static void *vmx_main(void *arg) {
 				m->msgh_remote_port = MACH_PORT_NULL;
 				mach_msg_destroy(m);
 				if (r == MACH_SEND_INVALID_DEST) {
-					pthread_mutex_lock(&vmx_mu);
+					vmx_lock();
 					for (i = 0; i < VMX_MAX; i++)
 						if (vmx_t[i].real == real) vmx_free(i);
-					pthread_mutex_unlock(&vmx_mu);
+					vmx_unlock();
 				}
 			} else
 				vmx_done[1]++, vmx_t[e].pass++;
@@ -1327,7 +1398,7 @@ static mach_port_t vmx_place(mach_port_t t) {
 		vmx_refused++, vmx_bad("a program to take that isn't an iOS 2 program", tp);
 		return MACH_PORT_NULL;
 	}
-	pthread_mutex_lock(&vmx_mu);
+	vmx_lock();
 	for (i = 0; i < VMX_MAX; i++) { /* tasks that ended: their places back */
 		if (vmx_t[i].real && (mach_port_type(mach_task_self(), vmx_t[i].real, &ty) || (ty & MACH_PORT_TYPE_DEAD_NAME))) vmx_free(i);
 		if (!vmx_t[i].ours && f < 0) f = i;
@@ -1339,7 +1410,7 @@ static mach_port_t vmx_place(mach_port_t t) {
 		if (ours) (void)mach_port_mod_refs(mach_task_self(), ours, MACH_PORT_RIGHT_RECEIVE, -1);
 		ours = MACH_PORT_NULL;
 	}
-	pthread_mutex_unlock(&vmx_mu);
+	vmx_unlock();
 	return ours;
 }
 
@@ -1347,17 +1418,17 @@ static mach_port_t vmx_place(mach_port_t t) {
 __attribute__((unused)) static mach_port_t vmx_real(mach_port_t x, int *pid) {
 	mach_port_t t = MACH_PORT_NULL;
 	int i;
-	pthread_mutex_lock(&vmx_mu);
+	vmx_lock();
 	for (i = 0; i < VMX_MAX && !t; i++)
 		if (x && vmx_t[i].ours && (vmx_t[i].ours == x || vmx_t[i].real == x)) t = vmx_t[i].real, *pid = vmx_t[i].pid;
-	pthread_mutex_unlock(&vmx_mu);
+	vmx_unlock();
 	return t;
 }
 static int vmx_ours(mach_port_t x) {
 	int i, r = 0;
-	pthread_mutex_lock(&vmx_mu);
+	vmx_lock();
 	for (i = 0; i < VMX_MAX && !r; i++) r = x && vmx_t[i].ours == x;
-	pthread_mutex_unlock(&vmx_mu);
+	vmx_unlock();
 	return r;
 }
 
@@ -1413,10 +1484,10 @@ static int vmx_settle(pid_t pid, mach_port_t t, char *how, size_t hsz) {
 	if (!task_get_special_port(t, TASK_KERNEL_PORT, &x) && vmx_ours(x)) {
 		int i;
 		snprintf(how, hsz, "kept");
-		pthread_mutex_lock(&vmx_mu);
+		vmx_lock();
 		for (i = 0; i < VMX_MAX; i++)
 			if (vmx_t[i].ours == x) vmx_t[i].cleared = 0; /* (0.1.141) another program now: its libraries' place again */
-		pthread_mutex_unlock(&vmx_mu);
+		vmx_unlock();
 		(void)mach_port_deallocate(mach_task_self(), x);
 		(void)mach_port_deallocate(mach_task_self(), t);
 		ok = 1;
@@ -1448,10 +1519,10 @@ static char vmx_lastfail[64]; /* (0.1.103) why the last of launchd's programs wa
  * one of those threads kept crashing at 12-14 s) */
 static int vmx_enqueue(pid_t pid) {
 	int i, ok = 0;
-	pthread_mutex_lock(&vmx_mu);
+	vmx_lock();
 	for (i = 0; i < VMX_QN && !ok; i++)
 		if (!vmx_q[i].pid) vmx_q[i].pid = pid, vmx_q[i].tries = 0, ok = 1;
-	pthread_mutex_unlock(&vmx_mu);
+	vmx_unlock();
 	return ok;
 }
 static void vmx_fail(const char *how) {
@@ -1491,19 +1562,21 @@ static int vmx_qstep(pid_t pid, int *tries) {
 }
 static void *vmx_qrun(void *arg) {
 	(void)arg;
+	heal_in(1);
+	HEAL_HERE(1);
 	for (;;) {
 		int i, busy = 0;
 		for (i = 0; i < VMX_QN; i++) {
 			pid_t pid;
-			pthread_mutex_lock(&vmx_mu);
+			vmx_lock();
 			pid = vmx_q[i].pid;
-			pthread_mutex_unlock(&vmx_mu);
+			vmx_unlock();
 			if (!pid) continue;
 			busy = 1;
 			if (vmx_qstep(pid, &vmx_q[i].tries)) {
-				pthread_mutex_lock(&vmx_mu);
+				vmx_lock();
 				vmx_q[i].pid = 0;
-				pthread_mutex_unlock(&vmx_mu);
+				vmx_unlock();
 			}
 		}
 		nap_ms(busy ? 1 : 5);
@@ -1907,7 +1980,7 @@ static void xc_thread(task_t t, thread_act_t th) {
 	if (pc >= 12 && xc_read(t, pc - 12, w, sizeof w)) X("    code: %x %x %x [%x] %x %x\n", w[0], w[1], w[2], w[3], w[4], w[5]);
 	xc_addr(t, "at", s.__pc);
 	xc_addr(t, "from", s.__lr & ~1u);
-	for (fp = s.__r[7], k = 0; fp && !(fp & 3) && k < 8 && fp >= s.__sp && fp - s.__sp <= (1u << 20); k++) {
+	for (fp = s.__r[7], k = 0; fp && !(fp & 3) && k < (catch2 ? 20 : 8) && fp >= s.__sp && fp - s.__sp <= (1u << 20); k++) {
 		uint32_t f[2];
 		if (!xc_read(t, fp, f, 8) || !f[1]) break;
 		xc_addr(t, "from", f[1] & ~1u);
@@ -2015,7 +2088,6 @@ static int nx_fix(task_t t, int pid, thread_act_t th, int kind, int code, uint32
 	}
 	return nx_runs++, 1;
 }
-static pthread_mutex_t xc_mu = PTHREAD_MUTEX_INITIALIZER; /* (0.1.145) the text being written: the stops' thread, the watch */
 /* a crash waiting at the port: written down (the first two), then it goes on as always */
 static void xc_look(int ms) {
 	static int seen;
@@ -2041,11 +2113,11 @@ static void xc_look(int ms) {
 				fixed = 1;
 				goto next;
 			}
-			pthread_mutex_lock(&xc_mu);
+			xc_lock();
 			if (xc_going) {
 				pid = xc_name(rt, pid, nm, sizeof nm);
 				if (!xc_new(nm)) {
-					pthread_mutex_unlock(&xc_mu);
+					xc_unlock();
 					goto next;
 				}
 				xcn = 0, xcd[0] = 0, xc_prog = xc_file(nm);
@@ -2057,7 +2129,7 @@ static void xc_look(int ms) {
 				snprintf(hd, sizeof hd, "%ld s: %s[%d] crashed:\n", (long)(time(NULL) - t0), nm, pid);
 				xc_save(hd);
 			}
-			pthread_mutex_unlock(&xc_mu);
+			xc_unlock();
 		}
 	next:
 		memset(&r, 0, sizeof r);
@@ -2072,6 +2144,8 @@ static void xc_look(int ms) {
 static int xc_thr;
 static void *xc_run(void *u) {
 	(void)u;
+	heal_in(2);
+	HEAL_HERE(2);
 	for (;;) xc_look(1000);
 	return NULL;
 }
@@ -2092,14 +2166,14 @@ static void xc_stuck(pid_t c, unsigned most) {
 }
 static void xc_waits(const char *name, pid_t c) { /* (0.1.141) while iOS 1 runs: where this program is now */
 	char hd[120];
-	pthread_mutex_lock(&xc_mu);
+	xc_lock();
 	xcn = 0, xcd[0] = 0, xc_prog = xc_file(name);
 	X("   (its code in plain memory: let run %lu, writable again %lu, couldn't %lu; both at once: %s)\n", nx_runs, nx_writes, nx_no,
 	  nx_both < 0 ? "not tried" : nx_both ? "yes" : "no");
 	xc_stuck(c, !strcmp(name, "SpringBoard") ? 8 : 3);
 	snprintf(hd, sizeof hd, "%ld s: %s[%d] is running:\n", (long)(time(NULL) - t0), name, (int)c);
 	xc_save(hd);
-	pthread_mutex_unlock(&xc_mu);
+	xc_unlock();
 }
 #define XC_MASK (EXC_MASK_BAD_ACCESS | EXC_MASK_BAD_INSTRUCTION | EXC_MASK_ARITHMETIC | EXC_MASK_SOFTWARE | EXC_MASK_BREAKPOINT)
 static struct { exception_mask_t m[EXC_TYPES_COUNT]; mach_port_t p[EXC_TYPES_COUNT]; exception_behavior_t b[EXC_TYPES_COUNT]; thread_state_flavor_t f[EXC_TYPES_COUNT]; mach_msg_type_number_t n; } xc_old;
@@ -3022,12 +3096,13 @@ static pid_t start_ios3(void) {
 	{
 		char t[48];
 		char *argv[] = {"/sbin/launchd", NULL};
-		char *env[7];
+		char *env[8];
 		int k = 0;
 		env[k++] = "DYLD_INSERT_LIBRARIES=" SHIM_IN, env[k++] = t;
 		if (os1) env[k++] = "THR0WBACK_BOSS=1"; /* (0.1.143) only here, with iOS 4's programs stopped */
 		if (os2) env[k++] = "DYLD_FORCE_FLAT_NAMESPACE=1"; /* (0.1.97) */
 		if (bind_now) env[k++] = "DYLD_BIND_AT_LAUNCH=1";  /* (0.1.98) */
+		if (catch2) env[k++] = "THR0WBACK_COPIES=1"; /* (0.1.158) launchd's copies say hello right away */
 		env[k] = NULL;
 		snprintf(t, sizeof t, "THR0WBACK_T0=%ld", (long)t0);
 		if (os2) vmx_exec(argv[0], argv, env); /* (0.1.102) */
@@ -3663,7 +3738,9 @@ static void wd_crash(int sig, siginfo_t *si, void *uv) {
 	uint32_t pc = 0, lr = 0, far = 0, sp = 0;
 	char line[600];
 	Dl_info a, b;
-	int n;
+	int n, who = heal_who();
+	uint32_t tls = tls_now();
+	if (who >= 0 && heal[who].tls && tls != heal[who].tls) tls_put(heal[who].tls); /* (0.1.158) before anything that needs it */
 	if (uc && uc->uc_mcontext)
 		pc = uc->uc_mcontext->__ss.__pc, lr = uc->uc_mcontext->__ss.__lr, sp = uc->uc_mcontext->__ss.__sp,
 		far = uc->uc_mcontext->__es.__far;
@@ -3672,10 +3749,9 @@ static void wd_crash(int sig, siginfo_t *si, void *uv) {
 	n = snprintf(line, sizeof line,
 	             "%5ld CRASH: ios3_boot signal %d (code %d, address %lx) in the %s thread at %x %s+%lu; from %x %s+%lu; sp %x\n",
 	             (long)(time(NULL) - t0), sig, si ? si->si_code : 0, si ? (unsigned long)(uintptr_t)si->si_addr : 0UL,
-	             mach_thread_self() == vmx_thr ? "translator's" : "other", pc, a.dli_sname ? a.dli_sname : "?",
+	             who >= 0 ? heal[who].name : "main (or another)", pc, a.dli_sname ? a.dli_sname : "?",
 	             (unsigned long)(pc - (uint32_t)(uintptr_t)a.dli_saddr), lr, b.dli_sname ? b.dli_sname : "?",
 	             (unsigned long)(lr - (uint32_t)(uintptr_t)b.dli_saddr), sp);
-	(void)far;
 	if (n > 0 && logfd >= 0) (void)write(logfd, line, (size_t)(n < (int)sizeof line ? n : (int)sizeof line - 1)), fsync(logfd);
 	/* (0.1.109) stopped in a kernel call (a sleep, a wait): nothing here went wrong, someone sent it: go on */
 	if (a.dli_sname && (!strcmp(a.dli_sname, "__semwait_signal") || !strcmp(a.dli_sname, "mach_msg_trap") ||
@@ -3684,6 +3760,19 @@ static void wd_crash(int sig, siginfo_t *si, void *uv) {
 		if (logfd >= 0) (void)write(logfd, "      (sent by someone: ignored, it goes on)\n", 45);
 		return;
 	}
+	if (who >= 0 && heals < 8 && uc && uc->uc_mcontext) { /* (0.1.158) what it was doing, and whether its own memory was lost */
+		const uint32_t *g = (const uint32_t *)&uc->uc_mcontext->__ss;
+		uint16_t w[8];
+		vm_size_t got = 0;
+		memset(w, 0, sizeof w);
+		(void)vm_read_overwrite(mach_task_self(), (pc & ~1u) - 8, sizeof w, (vm_address_t)w, &got);
+		n = snprintf(line, sizeof line,
+		             "      far %x; its own memory: %x now, %x at its start; r0-r12 %x %x %x %x %x %x %x %x %x %x %x %x %x; cpsr %x; code %04x %04x %04x %04x [%04x] %04x %04x %04x\n",
+		             far, tls, heal[who].tls, g[0], g[1], g[2], g[3], g[4], g[5], g[6], g[7], g[8], g[9], g[10], g[11], g[12],
+		             uc->uc_mcontext->__ss.__cpsr, w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7]);
+		if (n > 0 && logfd >= 0) (void)write(logfd, line, (size_t)(n < (int)sizeof line ? n : (int)sizeof line - 1)), fsync(logfd);
+	}
+	heal_back(who, sig); /* (0.1.158: that thread goes round again) */
 	signal(sig, SIG_DFL);
 }
 static void wd_catch(void) {
