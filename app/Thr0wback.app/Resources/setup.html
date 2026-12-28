@@ -679,7 +679,7 @@ html,body{height:100%;margin:0;padding:0;background:#1c1d1f;overflow:hidden;-web
   });
   tap($("r_fast"),function(){
     if(busy)return;
-    pick("Fewer flashes (test)",[{t:"On",s:"new in 2.96: may stop the flashes for 2 minutes",chk:fast,plain:true},{t:"Off",s:"the usual way",chk:!fast,plain:true}],function(k){
+    pick("Fewer flashes (test)",[{t:"On",s:"new in 2.97: looks for what flashes, and tries to keep it off",chk:fast,plain:true},{t:"Off",s:"the usual way",chk:!fast,plain:true}],function(k){
       if(start(k?"fast0":"fast1","x"))working("x_status","Saving");
     });
   });

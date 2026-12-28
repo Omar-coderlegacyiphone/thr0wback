@@ -315,7 +315,7 @@ extern launch_data_t launch_msg(const launch_data_t);
 extern int proc_kmsgbuf(void *buffer, uint32_t buffersize) __attribute__((weak_import));
 #endif
 
-#define VERSION   "0.1.167"
+#define VERSION   "0.1.168"
 #define PAGE      18                          /* report lines per screen */
 #define W         40                          /* screen width */
 #define SHIM_IN   "/usr/lib/thr0wback-pid1.dylib" /* in iOS 3 */
@@ -370,7 +370,7 @@ static int calm_get(void) {
  * about 60. 62 a second (0.1.162), 60 (0.1.163) and the screen's own clock (0.1.164) blinked too, and 2 a second (0.1.165) was black
  * with short blinks of the picture: that report counted 45 swaps a second that weren't ours, whose take the picture off.
  * So (0.1.166) with this on, gpuprobe ("pace", an iOS 4 program) does the usual 55 a second and finds out whose the others
- * are (0.1.166: only SpringBoard and gpuprobe have the screen open; 0.1.167: SpringBoard first, then which of its threads); iOS 3's helper, the same one as always, only draws (its mark says "noswap" from the start). A test: off, unless it
+ * are (0.1.166: only SpringBoard and gpuprobe have the screen open; 0.1.167: it's SpringBoard's main thread; 0.1.168: what of it: one thing changed at a time); iOS 3's helper, the same one as always, only draws (its mark says "noswap" from the start). A test: off, unless it
  * was turned on (fast1), for iOS 3.1 to 3.1.3 on the iPhone 4 only */
 static const char *fast_file = "/private/var/root/thr0wback-fast.txt";
 static int fast_get(void) {
@@ -8671,7 +8671,7 @@ static void W_paces(void) {
 		static char pb[24001];
 		int pn = read_file(pacelog, pb, sizeof pb);
 		if (pn > 0) {
-			WF("\n== iOS 3's redraws, and who else redraws, last start (0.1.167) ==\n");
+			WF("\n== iOS 3's redraws, and who else redraws, last start (0.1.168) ==\n");
 			WF("(gpuprobe did them. So the helper's notes say \"not swapped\": that's meant to be, nothing stopped)\n");
 			W_pace(pb);
 		}

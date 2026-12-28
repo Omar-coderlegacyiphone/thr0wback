@@ -59,7 +59,7 @@
 #include <mach-o/nlist.h>
 #include <mach-o/dyld.h>
 
-#define VERSION   "0.1.167"
+#define VERSION   "0.1.168"
 #define MAX_LINES 240 /* (0.1.72: 140 before; the 32x8 picture and the memories too) */
 #define WORDS     96
 
@@ -1695,19 +1695,19 @@ static int show(const char *file, int secs, void *io, const char *pipe_, int cal
 	out("show: done: %d swaps, %d pictures, %d errors; touch: %d events, %d sent, %d lost", sw, pics, bad, tc.n, tc.sent, tc.lost);
 	return 0;
 }
-/* ---------- 0.1.167: "gpuprobe pace <mark file>": who else puts pictures on iOS 3's screen? ----------
+/* ---------- 0.1.168: "gpuprobe pace <mark file>": what puts black pictures on iOS 3's screen? ----------
  * 0.1.165 did 2 redraws a second. The screen was black and the picture blinked on for one or two of a video's pictures
  * each time, and its report counted the kernel's swap numbers: about 45 a second weren't ours. So something else swaps
- * too, and its swap takes our picture off. 0.1.166 let iOS 3's programs sleep, one at a time: it wasn't MobilePhone,
- * mediaserverd, accessoryd, ptpd, fairplayd or lockdownd (the phone was restarted before SpringBoard's turn), and only
- * SpringBoard and this program have the screen open, SpringBoard twice (once is the helper's). At 55.6 redraws a second
- * the others' were 4.5: all of the screen's 60, so it takes every place that's free. So this one, with the usual 55:
- * SpringBoard asleep (SIGSTOP) for 3 s, the others' swaps counted; then its threads, one at a time (thread_suspend). If
- * they stop with one, twice, it's that one: where it was is written down 100 times (the report names the functions), and
- * it sleeps 2 minutes more, but not if it's the main thread, nor if SpringBoard stops too (its helper writes who's in
- * front all the time). The blinks should be gone for that long.
+ * too, and its swap takes our picture off; at 55.6 redraws a second it takes every place of the screen's 60 that's free.
+ * 0.1.166: only SpringBoard (twice) and this program have the screen open, and 6 other programs aren't it. 0.1.167:
+ * with SpringBoard asleep there are none (18 in 3 s before), and with only its main thread asleep 2 or 3 (20 before).
+ * That thread runs iOS 3's own animations, and our helper's drawing. So this one changes one thing in it at a time, for
+ * 3 s, and counts: our helper doesn't draw; it copies its picture without locking the picture memory; one of its
+ * connections to the screen doesn't answer. What stops the others, twice, stays that way (but not "doesn't draw").
+ * And the helper keeps SpringBoard's last 128 messages to the kernel's parts (0.1.38's list): written down too, with who
+ * sent them. All of it is in the helper's own memory, at places known for the one sb.dylib that's released (checked).
  * The program that ios3_boot starts only looks after a second one, which does it: if that one stops or hangs, it's
- * started again, and whoever slept is woken: the picture must never stay away */
+ * started again, and puts back what was changed: the picture must never stay away */
 #define PACE_US 18000 /* between two redraws: the helper's usual 55 a second */
 static struct {
 	void *fb;
@@ -1766,65 +1766,83 @@ static int pace_pid(const char *name) { /* iOS 3's program of that name (iOS 4's
 		if (k->kp_proc.p_pid > 1 && !strncmp(k->kp_proc.p_comm, name, MAXCOMLEN - 1)) return k->kp_proc.p_pid;
 	return 0;
 }
-static void pace_sig(int pid, int s) {
-	if (pid > 1) (void)kill(pid, s);
-}
-/* SpringBoard's threads (0.1.167) */
+/* SpringBoard's helper from outside (0.1.168): the released sb.dylib's places (nm, and scr's from the source's own order) */
+#define PH_FILE "/usr/libexec/thr0wback/sb.dylib"
+#define PH_TEXT 0x24000u
+#define PH_COPY0 0xffccu /* scr_copy4_at: from, to */
+#define PH_COPY1 0x100dcu
+#define PH_SCR 0x24c9cu
+#define PH_CONNS 0x2c564u
+#define PH_RING_N 0x29960u
+#define PH_RING 0x29964u
+static const uint8_t ph_uuid[16] = {0xf1, 0x46, 0x86, 0xf5, 0x87, 0x8a, 0x3c, 0xfd, 0xab, 0x45, 0xbc, 0xa0, 0xbf, 0x35, 0xdf, 0x8f};
+typedef struct { uint32_t c; char cls[64]; uint32_t type; } ph_conn;
+typedef struct { int32_t t, id, sel; uint32_t port, b; int32_t r; char what[48]; uint32_t from[3]; int32_t nfrom; } ph_msg;
 static mach_port_t pt_task;
-static thread_act_array_t pt_th;
-static int pt_n;
-static int pace_threads(int pid) { /* how many; 0: can't look */
-	mach_msg_type_number_t n = 0;
-	kern_return_t r = task_for_pid(mach_task_self(), pid, &pt_task);
-	if (r || (r = task_threads(pt_task, &pt_th, &n))) return out("pace: can't look at its threads (%x)", (unsigned)r), 0;
-	return pt_n = (int)n;
+static thread_act_t pt_main;
+static uint32_t ph_base; /* where the helper is in SpringBoard */
+static int ph_get(uint32_t off, void *to, uint32_t n) {
+	vm_size_t got = 0;
+	return ph_base && !vm_read_overwrite(pt_task, ph_base + off, n, (vm_address_t)to, &got) && got == n;
 }
-static int pace_th(int i, int asleep) { return i >= 0 && i < pt_n ? (int)(asleep ? thread_suspend(pt_th[i]) : thread_resume(pt_th[i])) : -1; }
-/* where thread i is: its pc, lr and the callers after it (asleep while it's read) */
-static int pace_at(int i, uint32_t *a, int max) {
-	arm_thread_state_t st;
-	mach_msg_type_number_t n = ARM_THREAD_STATE_COUNT;
-	int k, c = 0;
-	uint32_t fp;
-	if (i < 0 || i >= pt_n || max < 2 || thread_suspend(pt_th[i])) return 0;
-	if (!thread_get_state(pt_th[i], ARM_THREAD_STATE, (thread_state_t)&st, &n)) {
-		a[c++] = st.__pc, a[c++] = st.__lr;
-		for (fp = st.__r[7], k = 0; fp && !(fp & 3) && k < 12 && c < max; k++) {
-			uint32_t f[2];
-			vm_size_t got = 0;
-			if (fp < st.__sp || fp - st.__sp > (1u << 20)) break;
-			if (vm_read_overwrite(pt_task, fp, 8, (vm_address_t)f, &got) || got != 8 || f[0] <= fp) break;
-			a[c++] = f[1], fp = f[0];
-		}
-	}
-	(void)thread_resume(pt_th[i]);
-	return c;
-}
-/* an address that isn't in iOS 3's shared libraries: what it's in starts where? (the helper is loaded on its own) */
-static void pace_own(uint32_t a) {
-	vm_address_t at = a & ~1u;
-	vm_size_t sz = 0;
-	vm_region_basic_info_data_64_t bi;
-	mach_msg_type_number_t c = VM_REGION_BASIC_INFO_COUNT_64;
-	mach_port_t o = 0;
-	if (a >= 0x30000000u && a < 0x40000000u) return;
-	if (vm_region_64(pt_task, &at, &sz, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&bi, &c, &o) || at > a) return;
-	out("pace: (0x%x is 0x%x into a part of 0x%x bytes at 0x%x)", (unsigned)a, (unsigned)(a - (uint32_t)at), (unsigned)sz, (unsigned)at);
-}
-static void pace_th_wake(int pid) { /* (a second one that stopped may have left a thread asleep) */
-	mach_port_t t;
+static int ph_open(int pid) { /* 1: found, and it's the one known */
+	static uint8_t f[4096], m[4096];
 	thread_act_array_t th;
-	mach_msg_type_number_t n = 0, i;
-	if (pid <= 1 || task_for_pid(mach_task_self(), pid, &t) || task_threads(t, &th, &n)) return;
-	for (i = 0; i < n; i++) {
-		struct thread_basic_info bi;
-		mach_msg_type_number_t c = THREAD_BASIC_INFO_COUNT;
-		int k;
-		memset(&bi, 0, sizeof bi);
-		if (thread_info(th[i], THREAD_BASIC_INFO, (thread_info_t)&bi, &c)) continue;
-		for (k = 0; k < bi.suspend_count && k < 4; k++) (void)thread_resume(th[i]);
+	mach_msg_type_number_t n = 0;
+	vm_address_t at = 0x1000;
+	uint32_t i;
+	kern_return_t r = task_for_pid(mach_task_self(), pid, &pt_task);
+	int fd = open(PH_FILE, O_RDONLY), k = fd >= 0 ? (int)read(fd, f, sizeof f) : 0;
+	if (fd >= 0) close(fd);
+	ph_base = 0;
+	if (r || task_threads(pt_task, &th, &n) || !n) return out("pace: can't look into SpringBoard (%x)", (unsigned)r), 0;
+	pt_main = th[0];
+	for (i = 0; k == (int)sizeof f && i + 16 <= sizeof f && memcmp(f + i, ph_uuid, 16); i += 4)
+		;
+	if (k != (int)sizeof f || i + 16 > sizeof f) return out("pace: the helper isn't the one known"), 0;
+	for (i = 0; i < 4000; i++) {
+		vm_size_t sz = 0;
+		vm_region_basic_info_data_64_t bi;
+		mach_msg_type_number_t c = VM_REGION_BASIC_INFO_COUNT_64;
+		mach_port_t o = 0;
+		if (vm_region_64(pt_task, &at, &sz, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&bi, &c, &o) || at >= 0x30000000u) break;
+		if (sz == PH_TEXT) {
+			ph_base = (uint32_t)at;
+			if (ph_get(0, m, sizeof m) && !memcmp(f, m, sizeof m)) return 1;
+			ph_base = 0;
+		}
+		at += sz;
 	}
+	return out("pace: the helper wasn't found in SpringBoard"), 0;
 }
+/* writes 4 bytes there, never while the main thread is in the helper's copy to the screen (between lock and unlock) */
+static int ph_put(uint32_t off, uint32_t v) {
+	int t, r = 0;
+	for (t = 0; t < 40 && !r; t++) {
+		arm_thread_state_t st;
+		mach_msg_type_number_t n = ARM_THREAD_STATE_COUNT;
+		int k, in = 1;
+		uint32_t fp, f[2];
+		if (!ph_base || thread_suspend(pt_main)) return 0;
+		if (!thread_get_state(pt_main, ARM_THREAD_STATE, (thread_state_t)&st, &n)) {
+#define IN_COPY(a) ((a) - ph_base >= PH_COPY0 && (a) - ph_base < PH_COPY1)
+			in = IN_COPY(st.__pc) || IN_COPY(st.__lr);
+			for (fp = st.__r[7], k = 0; !in && fp && !(fp & 3) && k < 40; k++, fp = f[0]) {
+				vm_size_t got = 0;
+				if (fp < st.__sp || fp - st.__sp > (1u << 20)) break;
+				if (vm_read_overwrite(pt_task, fp, 8, (vm_address_t)f, &got) || got != 8 || f[0] <= fp) break;
+				in = IN_COPY(f[1]);
+			}
+#undef IN_COPY
+		}
+		if (!in) r = !vm_write(pt_task, ph_base + off, (vm_offset_t)&v, 4);
+		(void)thread_resume(pt_main);
+		if (in) usleep(700);
+	}
+	return r;
+}
+/* one of its connections has another number for a while: what's sent to its old one goes nowhere */
+static int ph_name(uint32_t c, int away) { return c && !(away ? mach_port_rename(pt_task, c, c ^ 0x40000000u) : mach_port_rename(pt_task, c ^ 0x40000000u, c)); }
 /* who has the screen open: the programs' names the kernel keeps with each connection to it, if it does (only read) */
 static void pace_who(void) {
 	void *io = dlopen("/System/Library/Frameworks/IOKit.framework/IOKit", RTLD_NOW),
@@ -1861,13 +1879,6 @@ static void pace_who(void) {
 	(void)rel(it), (void)rel(e);
 }
 #endif
-static const char *const pace_all[] = {"SpringBoard", "configd", "MobilePhone"};
-#define N_PACE_ALL (sizeof pace_all / sizeof *pace_all)
-static void pace_wake(void) { /* (a second one that stopped may have left one asleep) */
-	unsigned i;
-	for (i = 0; i < N_PACE_ALL; i++) pace_sig(pace_pid(pace_all[i]), SIGCONT);
-	pace_th_wake(pace_pid(pace_all[0]));
-}
 /* 1: SpringBoard's helper hasn't written who's in front for a while (it does 10 times a second): SpringBoard stands still */
 static int pace_stuck(const char *mark) {
 	char p[256];
@@ -1881,126 +1892,139 @@ static int pace_stuck(const char *mark) {
 	return d > 4 && d < 3600;
 }
 #define PACE_MS(x) ((x) * 1000u)
-#define PACE_FR 12
-/* one step of the question, after each redraw. st: 0 wait, 1 count with all awake, 2 one asleep (settles), 3 count with it
- * asleep, 4 awake again (settles), 5 the guilty thread sleeps on, 6 done, 7 where the guilty thread is, 100 times.
- * th: -1: whole programs (pace_all[k]); else SpringBoard's thread th of n */
-static struct { int st, pid, th, n, twice, tries, looks, nat; unsigned k, base; unsigned from; uint32_t at; uint32_t seen[16][PACE_FR + 1]; int times[16]; } pq = {.th = -1};
+/* the changes, one at a time. st: 0 wait, 1 count with nothing changed, 2 changed (settles), 3 count with it, 4 put back
+ * (settles), 5 one stays changed, 6 done */
+enum { PX_DRAW, PX_LOCK, PX_CONN, PX_N = PX_CONN + 8 };
+static struct { int st, ready, x, twice, tries, nc; unsigned base, from; uint32_t at; ph_conn c[8]; } pq;
 static void pace_to(int st, uint32_t now) { pq.st = st, pq.at = now, pq.from = pc.others; }
-static void pace_frames(const char *what, const uint32_t *a, int n) {
-	char t[300];
-	size_t l = 0;
-	int i;
-	t[0] = 0;
-	for (i = 0; i < n && l + 12 < sizeof t; i++) l += (size_t)snprintf(t + l, sizeof t - l, "%s 0x%x", i ? "" : " from", (unsigned)a[i]);
-	out("%s%s", what, t);
+static uint32_t ph_scr(uint32_t off) {
+	uint32_t v = 0;
+	return ph_get(PH_SCR + off, &v, 4) ? v : 0;
 }
-static void pace_look(void) { /* where it is now, each place once */
-	uint32_t a[PACE_FR + 1];
-	int i, n;
-	memset(a, 0, sizeof a);
-	n = pace_at(pq.th, a + 1, PACE_FR), a[0] = (uint32_t)n;
-	if (n <= 0) return;
-	for (i = 0; i < pq.nat && memcmp(pq.seen[i], a, sizeof a); i++)
-		;
-	if (i == 16) return;
-	if (i == pq.nat) memcpy(pq.seen[pq.nat++], a, sizeof a);
-	pq.times[i]++;
+#define SCR_W 0x78u
+#define SCR_H 0x7cu
+#define SCR_STATE 0x88u
+#define SCR_FBC 0xacu
+#define SCR_WAY4 0xb8u
+#define SCR_LK 0xbcu
+/* does change x (on) or puts it back; its name in w */
+static int pace_x(int x, int on, char *w, size_t cap) {
+	if (x == PX_DRAW) return snprintf(w, cap, "our helper not drawing"), ph_put(PH_SCR + SCR_STATE, on ? 0xffffffffu : 1);
+	if (x == PX_LOCK) return snprintf(w, cap, "our helper not locking the picture memory"), ph_put(PH_SCR + SCR_LK, on ? 0 : 1);
+	x -= PX_CONN;
+	if (x >= pq.nc) return 0;
+	snprintf(w, cap, "SpringBoard's connection to %.40s (type %u%s) cut", pq.c[x].cls, (unsigned)pq.c[x].type, pq.c[x].c == ph_scr(SCR_FBC) ? ", the helper's" : "");
+	return ph_name(pq.c[x].c, on);
+}
+/* SpringBoard's last messages to the kernel's parts: how many of each, who sent them */
+static void pace_ring(const char *when) {
+	static ph_msg m[128];
+	static ph_conn c[48];
+	static int n[128];
+	uint32_t total = 0;
+	int i, j, k, shown;
+	if (!ph_get(PH_RING_N, &total, 4) || !ph_get(PH_RING, m, sizeof m) || !ph_get(PH_CONNS, c, sizeof c)) return;
+	k = total < 128 ? (int)total : 128;
+	memset(n, 0, sizeof n);
+	for (i = 0; i < k; i++) {
+		for (j = 0; j < i; j++)
+			if (m[j].id == m[i].id && m[j].port == m[i].port && m[j].b == m[i].b && m[j].from[0] == m[i].from[0] && m[j].from[1] == m[i].from[1]) break;
+		n[j]++;
+	}
+	out("pace: SpringBoard's last %d messages to the kernel's parts, %s (%u in all):", k, when, (unsigned)total);
+	for (shown = 0; shown < 14; shown++) {
+		char f[80] = "";
+		size_t l = 0;
+		for (i = 0, j = -1; i < k; i++)
+			if (n[i] && (j < 0 || n[i] > n[j])) j = i;
+		if (j < 0) break;
+		for (i = 0; i < 48 && !(c[i].c && c[i].c == m[j].port); i++)
+			;
+		if (i < 48) c[i].cls[63] = 0;
+		for (int q = 0; q < 3 && q < m[j].nfrom && l + 12 < sizeof f; q++) l += (size_t)snprintf(f + l, sizeof f - l, "%s 0x%x", q ? "" : " from", (unsigned)m[j].from[q]);
+		out("pace: %d x message %d to %.40s, %s %d, answer %x%s", n[j], (int)m[j].id, i < 48 ? c[i].cls : "another part", m[j].sel ? "call" : "(no call)",
+		    m[j].sel ? (int)m[j].b : 0, (unsigned)m[j].r, f);
+		n[j] = 0;
+	}
+}
+static int pace_ready(void) { /* finds the helper and what can be changed; puts back what one before this left changed */
+	static ph_conn c[48];
+	int i, pid = pace_pid("SpringBoard");
+	if (!pid || !ph_open(pid) || !ph_get(PH_CONNS, c, sizeof c)) return 0;
+	out("pace: the helper is at 0x%x in SpringBoard; pictures so far: %u", (unsigned)ph_base, (unsigned)ph_scr(0x8c));
+	if (ph_scr(SCR_W) != 640 || ph_scr(SCR_H) != 960 || ph_scr(SCR_WAY4) != 1) return out("pace: the helper's own numbers aren't what they should be: nothing is changed"), 0;
+	for (i = 0; i < 48; i++) {
+		c[i].cls[63] = 0;
+		if (!c[i].c) continue;
+		if (strstr(c[i].cls, "CLCD") || strstr(c[i].cls, "Framebuffer")) {
+			if (ph_name(c[i].c, 0)) out("pace: a connection put back");
+			if (pq.nc < 8) pq.c[pq.nc++] = c[i];
+		}
+		if (strstr(c[i].cls, "CLCD") || strstr(c[i].cls, "Framebuffer") || strstr(c[i].cls, "SGX") || strstr(c[i].cls, "Surface"))
+			out("pace: SpringBoard opened %.40s, type %u%s", c[i].cls, (unsigned)c[i].type, c[i].c == ph_scr(SCR_FBC) ? " (the helper)" : "");
+	}
+	if (ph_scr(SCR_STATE) == 0xffffffffu) (void)ph_put(PH_SCR + SCR_STATE, 1);
+	if (!ph_scr(SCR_LK)) (void)ph_put(PH_SCR + SCR_LK, 1);
+	return 1;
 }
 static void pace_ask(const char *mark) {
 	uint32_t now = pace_us(), ago = now - pq.at;
 	unsigned n = pc.others - pq.from;
-	char w[120];
-	int i;
+	char w[120] = "";
+	int it;
 	if (pq.st == 6) return;
 	if (!pq.at) {
 		pace_to(0, now);
 		return;
 	}
-	if (pq.st == 0 && ago > PACE_MS(6000)) pace_who(), pace_to(1, pace_us());
-	else if (pq.st == 1 && ago > PACE_MS(3000)) {
+	if (pq.st == 0 && ago > PACE_MS(5000)) {
+		if (!pq.ready) {
+			pace_who();
+			if (!pace_ready()) {
+				pq.st = 6;
+				return;
+			}
+			pq.ready = 1;
+		}
+		pace_to(1, pace_us());
+	} else if (pq.st == 1 && ago > PACE_MS(3000)) {
 		pq.base = n;
 		if (n < 5) { /* too few to tell */
 			out("pace: others' redraws in 3 s: %u: too few to look for whose", n);
 			pace_to(++pq.tries < 12 ? 0 : 6, now);
 			return;
 		}
-		pace_to(2, now);
-		if (pq.th >= 0) goto thread;
-		for (pq.pid = 0; pq.k < N_PACE_ALL && !(pq.pid = pace_pid(pace_all[pq.k])); pq.k++)
-			;
-		if (!pq.pid) {
-			out("pace: others' redraws in 3 s: %u, and they stopped with none of these programs asleep", n);
+		if (!pq.x && !pq.twice) pace_ring("as always");
+		for (; pq.x < PX_N && !pace_x(pq.x, 1, w, sizeof w); pq.x++)
+			if (w[0]) out("pace: %s: that didn't go", w), w[0] = 0;
+		if (pq.x == PX_N) {
+			out("pace: none of these stops the others' redraws for good");
 			pq.st = 6;
 			return;
 		}
-		pace_sig(pq.pid, SIGSTOP);
+		pace_to(2, pace_us());
 	} else if (pq.st == 2 && ago > PACE_MS(300)) pace_to(3, now);
 	else if (pq.st == 3 && ago > PACE_MS(3000)) {
-		int it = n * 4 <= pq.base;
-		if (pq.th < 0) {
-			pace_sig(pq.pid, SIGCONT);
-			out("pace: others' redraws in 3 s: %u; with %s asleep: %u%s", pq.base, pace_all[pq.k], n, it ? ": IT'S IN THERE" : "");
-			if (it && !pq.k) {
-				if (!(pq.n = pace_threads(pq.pid))) {
-					pq.st = 6;
-					return;
-				}
-				out("pace: its %d threads now, one at a time", pq.n);
-				pq.th = 0;
-			} else if (it) pq.k = N_PACE_ALL;
-			else pq.k++;
-			pace_to(4, now);
-			return;
-		}
-		(void)pace_th(pq.th, 0);
-		snprintf(w, sizeof w, "pace: thread %d of %d asleep: others' redraws in 3 s: %u, not %u%s", pq.th + 1, pq.n, n, pq.base,
-		         !it ? "" : pq.twice ? ": IT'S THAT ONE (twice)" : ": it could be that one");
-		out("%s", w);
-		if (it && pq.twice) {
-			pace_to(7, now);
-			return;
-		}
-		if (it) {
-			pq.twice = 1, pace_to(4, now); /* (all awake, counted again, then the same one again) */
-			return;
-		}
-		pq.twice = 0, pq.th++;
-		pace_to(2, now);
-		goto thread;
-	} else if (pq.st == 4 && ago > PACE_MS(1000)) pace_to(1, now);
-	else if (pq.st == 7) {
-		pace_look();
-		if (++pq.looks < 100) return;
-		for (i = 0; i < pq.nat; i++) {
-			snprintf(w, sizeof w, "pace: thread %d, %d times of 100, was here", pq.th + 1, pq.times[i]);
-			pace_frames(w, pq.seen[i] + 1, (int)pq.seen[i][0]);
-			if (i < 4)
-				for (n = 1; n <= pq.seen[i][0]; n++) pace_own(pq.seen[i][n]);
-		}
-		if (!pq.th) {
-			out("pace: it's SpringBoard's main thread: it can't sleep on");
-			pq.st = 6;
-		} else if (pace_th(pq.th, 1)) pq.st = 6;
-		else {
-			out("pace: that thread sleeps 2 minutes more: no blinks now?");
+		it = n * 4 <= pq.base;
+		if (it && pq.twice && pq.x != PX_DRAW) {
+			snprintf(w, sizeof w, "%s", pq.x == PX_LOCK ? "the lock" : "that connection");
+			out("pace: others' redraws in 3 s: %u, now %u: IT'S %s (twice). It stays like this: no blinks now?", pq.base, n, w);
 			pace_to(5, now);
+			return;
 		}
-	} else if (pq.st == 5 && (ago > PACE_MS(120000) || (ago > PACE_MS(6000) && pace_stuck(mark)))) {
-		(void)pace_th(pq.th, 0), pq.st = 6;
-		out("pace: that thread awake again after %u s%s: others' redraws while it slept: %u", (unsigned)((double)ago / 1e6),
-		    ago > PACE_MS(120000) ? "" : " (SpringBoard stood still without it)", n);
+		if (pq.x == PX_DRAW && !pq.twice) pace_ring("while the helper doesn't draw");
+		if (!pace_x(pq.x, 0, w, sizeof w)) out("pace: it couldn't be put back");
+		out("pace: others' redraws in 3 s: %u; %s: %u%s", pq.base, w, n, !it ? "" : pq.twice ? ": IT'S THERE (twice)" : ": it could be that");
+		if (it && !pq.twice) pq.twice = 1;
+		else pq.twice = 0, pq.x++;
+		pace_to(4, now);
+	} else if (pq.st == 4 && ago > PACE_MS(1000)) pace_to(1, now);
+	else if (pq.st == 5) { /* (to the end; SpringBoard standing still: put back) */
+		if (ago > PACE_MS(6000) && pace_stuck(mark)) {
+			(void)pace_x(pq.x, 0, w, sizeof w), pq.st = 6;
+			out("pace: put back after %u s (SpringBoard stood still): others' redraws while it was changed: %u", (unsigned)((double)ago / 1e6), n);
+		} else if (++pq.tries == 3000) out("pace: about a minute like this: others' redraws in it: %u", n);
 	}
-	return;
-thread:
-	for (; pq.th < pq.n; pq.th++) { /* the next one that's still there */
-		uint32_t a[PACE_FR];
-		i = pace_at(pq.th, a, PACE_FR);
-		if (!pq.twice) snprintf(w, sizeof w, "pace: thread %d is", pq.th + 1), pace_frames(w, a, i);
-		if (!pace_th(pq.th, 1)) return;
-	}
-	out("pace: the others' redraws stopped with none of its threads alone");
-	pq.st = 6;
 }
 static void pace_say(unsigned s) {
 	out("pace: %u s: %u redraws, %u late (over 34 ms), %u with no place left, %u errors (%x); others' redraws %u", s, pc.went, pc.late, pc.none, pc.bad,
@@ -2016,7 +2040,6 @@ static int pace_do(const char *mark, int beat) {
 	unsigned up = 0, s = 0, said = 0;
 	uint32_t next, sec;
 	out("pace: gpuprobe %s: iOS 3's picture on the screen, 55 redraws a second, and who else redraws", VERSION);
-	pace_wake();
 	if (!fw || !sfl) return out("pace: can't load IOMobileFramebuffer or IOSurface"), 1;
 #define D(v, l, n) (*(void **)&v = dlsym(l, n))
 	D(main_display, fw, "IOMobileFramebufferGetMainDisplay"), D(default_surface, fw, "IOMobileFramebufferGetLayerDefaultSurface");
@@ -2061,7 +2084,6 @@ static volatile pid_t pace_kid;
 static void pace_stop(int s) {
 	(void)s;
 	if (pace_kid > 1) (void)kill(pace_kid, SIGKILL);
-	pace_wake();
 	_exit(0);
 }
 static int pace_keep(const char *self, const char *mark) {

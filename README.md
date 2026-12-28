@@ -5,7 +5,7 @@
 Apple never made these for the iPhone 4. Thr0wback starts them anyway: pick one, then slide to start. To go back
 to iOS 4, hold Power and Home for 10 seconds.
 
-Made by Omar. Free, and still a beta. This page is about version **2.96**
+Made by Omar. Free, and still a beta. This page is about version **2.97**
 ([what's new](https://omar-coderlegacyiphone.github.io/Cydia-repo/thr0wback.html)).
 
 ## Warning: the screen can flash
@@ -19,8 +19,10 @@ pictures. 55 redraws a second (the usual way), 62, 60 and the screen's own clock
 redrew only 2 times a second, and that was worse: a black screen with short blinks of the picture. But its report counted about 45 redraws a
 second that weren't ours. 2.95's test let
 iOS 3's programs sleep, one at a time: it wasn't the Phone app or 5 others, and only SpringBoard (the home screen) and our own redrawer
-have the screen open. So 2.96's test (`gpuprobe pace`) checks SpringBoard first, then its threads, one at a time, 3 seconds each. If it finds
-the one, that thread sleeps 2 minutes more. That hasn't been tried on a phone yet, and the screen can still flash.
+have the screen open. 2.96's test found where
+the black pictures come from: SpringBoard's main thread. With it asleep, they (nearly) stop. iOS 3's own animations and our drawing helper
+both run in that thread. So 2.97's test (`gpuprobe pace`) changes one thing in it at a time, 3 seconds each, and keeps the change that stops
+them. That hasn't been tried on a phone yet, and the screen can still flash.
 
 ## What you need
 
