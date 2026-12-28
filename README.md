@@ -5,7 +5,7 @@
 Apple never made these for the iPhone 4. Thr0wback starts them anyway: pick one, then slide to start. To go back
 to iOS 4, hold Power and Home for 10 seconds.
 
-Made by Omar. Free, and still a beta. This page is about version **2.91**
+Made by Omar. Free, and still a beta. This page is about version **2.92**
 ([what's new](https://omar-coderlegacyiphone.github.io/Cydia-repo/thr0wback.html)).
 
 ## Warning: the screen can flash
@@ -14,9 +14,9 @@ The screen can flash black in every old iOS. Flashing can cause seizures in some
 will see the screen, gets seizures or feels sick from flashing lights. To stop it, look away and hold Power and Home for 10 seconds.
 It isn't fixed yet. Since 2.90 the old iOS starts with a weaker light (Calm screen, in Settings).
 
-2.91 has a test in Settings, **Fewer flashes** (off at first; iOS 3.1 to 3.1.3 on the iPhone 4). A video of iOS 3 shows single black
-pictures, for a while about 5 a second. The helper redraws 55 times a second and the screen shows 60, so 5 may be missing. The test
-redraws about 62 times. It hasn't been tried on a phone yet: it could flash less, or more.
+There is a test in Settings, **Fewer flashes** (off at first; iOS 3.1 to 3.1.3 on the iPhone 4). A video of iOS 3 shows single black
+pictures, for a while about 5 a second. The helper redraws 55 times a second and the screen shows 60. 2.91's test redrew 62 times: it still
+flashed, every second or two. 2.92's redraws 60 times, like the screen. That hasn't been tried on a phone yet: it could flash less, or more.
 
 ## What you need
 
@@ -106,7 +106,7 @@ The startup files, the kernel and the baseband aren't changed.
   - `gpuprobe.c`: shows iOS 1's picture on the screen, and tests the screen
   - `ios2glue/`: builds the helpers for iOS 2, iOS 1 and iOS 3.0
 - `app/`: the Thr0wback app
-  - `styles/draw.js`: draws the styles' pictures
+  - `styles/draw.js`: draws the styles' pictures and backgrounds
 - `shared/`: Shared, the iOS 3 app that shows the shared folder
 - `hfs_resize/`, `serve_file/`: small extra tools
 

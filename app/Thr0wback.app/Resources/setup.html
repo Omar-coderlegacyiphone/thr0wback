@@ -120,6 +120,8 @@ html,body{height:100%;margin:0;padding:0;background:#1c1d1f;overflow:hidden;-web
 .hack #unlock2{background-color:#000000;border-color:#18a847}
 .hack #unlock1{border-color:#18a847}
 .hack #unlock_text{color:#35f573}
+.retro #x_foot{color:#43200f;text-shadow:none}
+.aero #x_foot{color:#ffffff;text-shadow:0 1px 2px rgba(0,40,0,0.9)}
 .retro .hp,.hack .hp{-webkit-border-radius:4px;-webkit-box-shadow:none}
 .hack .hp,.hack #unlock_text{font-family:Courier,"Courier New",monospace}
 .hack #unlock1,.hack #unlock2,.hack #knob{-webkit-border-radius:3px}
@@ -295,7 +297,7 @@ html,body{height:100%;margin:0;padding:0;background:#1c1d1f;overflow:hidden;-web
    <div class="row" id="r_words"><div class="rt">Slide text</div><div class="rs" id="r_words_s">what the slider says</div><div class="chev">&rsaquo;</div></div>
    <div class="row" id="r_ask"><div class="rt">Ask before starting</div><div class="rs" id="r_ask_s">a question after the slide</div><div class="chev">&rsaquo;</div></div>
    <div class="row" id="r_calm"><div class="rt">Calm screen</div><div class="rs" id="r_calm_s">a weaker light in the old iOS</div><div class="chev">&rsaquo;</div></div>
-   <div class="row" id="r_fast"><div class="rt">Fewer flashes (test)</div><div class="rs" id="r_fast_s">iOS 3 redraws its screen more often</div><div class="chev">&rsaquo;</div></div>
+   <div class="row" id="r_fast"><div class="rt">Fewer flashes (test)</div><div class="rs" id="r_fast_s">60 redraws a second, like the screen</div><div class="chev">&rsaquo;</div></div>
    <div class="row" id="r_bar"><div class="rt">Top bar</div><div class="rs" id="r_bar_s">the time and battery</div><div class="chev">&rsaquo;</div></div>
    <div class="row last" id="r_anim"><div class="rt">Animations</div><div class="rs" id="r_anim_s">pages that slide</div><div class="chev">&rsaquo;</div></div>
   </div>
@@ -618,8 +620,8 @@ html,body{height:100%;margin:0;padding:0;background:#1c1d1f;overflow:hidden;-web
   var WORDS=["slide to downgrade","slide to go back","slide to time travel","slide to boot"];
   var sty=0, words=0, askGo=false, topBar="auto", bar=false;
   var calm=true; /* 2.90: ios3_boot knows it (status: "calm: 1") */
-  var fast=false; /* 2.91: a test (status: "fast: 0") */
-  function fastSet(v){ if(v==="0"||v==="1")fast=v==="1"; say("r_fast_s",fast?"On: iOS 3 redraws its screen more often":"Off: the usual way"); }
+  var fast=false; /* 2.91: a test (status: "fast: 0"); 2.92: 60 a second, as the screen */
+  function fastSet(v){ if(v==="0"||v==="1")fast=v==="1"; say("r_fast_s",fast?"On: 60 redraws a second, like the screen":"Off: the usual way"); }
   function calmSet(v){ if(v==="0"||v==="1")calm=v==="1"; say("r_calm_s",calm?"On: a weaker light in the old iOS":"Off: as bright as iOS 4"); }
   function setKeep(k,v){ try{ window.localStorage.setItem("t0_"+k,v); }catch(err){} }
   function setGet(k){ try{ return window.localStorage.getItem("t0_"+k); }catch(err){ return null; } }
@@ -637,6 +639,7 @@ html,body{height:100%;margin:0;padding:0;background:#1c1d1f;overflow:hidden;-web
     for(i=1;i<STY.length;i++)cls(phone,STY[i][0],i===sty);
     cls(phone,"st",sty>0); cls(phone,"bar",barWant());
     if(sty)im.src="st-"+n+".jpg";
+    $("x_bg").src=sty>1?"bg-"+n+".jpg":$("linen").src; /* 2.92: the style behind Extras, Tools and Settings too (OG: the linen) */
     $("extras_btn").innerHTML=n==="og"?'<div class="ic">i</div>':"Extras";
     say("r_style_s",STY[sty][1]+": "+STY[sty][2]); say("r_words_s",WORDS[words]);
     say("r_ask_s",askGo?"On: a question after the slide":"Off: the slide starts it"); say("r_bar_s",barWant()?"On: the time and battery":"Off: more room"); say("r_anim_s",NAV?"On: pages slide":"Off: faster");
@@ -676,7 +679,7 @@ html,body{height:100%;margin:0;padding:0;background:#1c1d1f;overflow:hidden;-web
   });
   tap($("r_fast"),function(){
     if(busy)return;
-    pick("Fewer flashes (test)",[{t:"On",s:"not tried yet: could flash less, or more",chk:fast,plain:true},{t:"Off",s:"the usual way",chk:!fast,plain:true}],function(k){
+    pick("Fewer flashes (test)",[{t:"On",s:"new in 2.92: could flash less, or more",chk:fast,plain:true},{t:"Off",s:"the usual way",chk:!fast,plain:true}],function(k){
       if(start(k?"fast0":"fast1","x"))working("x_status","Saving");
     });
   });

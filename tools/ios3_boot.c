@@ -315,7 +315,7 @@ extern launch_data_t launch_msg(const launch_data_t);
 extern int proc_kmsgbuf(void *buffer, uint32_t buffersize) __attribute__((weak_import));
 #endif
 
-#define VERSION   "0.1.162"
+#define VERSION   "0.1.163"
 #define PAGE      18                          /* report lines per screen */
 #define W         40                          /* screen width */
 #define SHIM_IN   "/usr/lib/thr0wback-pid1.dylib" /* in iOS 3 */
@@ -368,7 +368,8 @@ static int calm_get(void) {
 }
 /* (0.1.162) a video of iOS 3, picture by picture: single black pictures, for a while 4.9 a second: what's missing when the
  * helper redraws 55 times a second and the screen shows 60. sb-fast.dylib is the same helper as sb.dylib with that one
- * number changed (SW_PERIOD: 18 ms to 16 ms, about 62 a second). A test: off, unless it was turned on (fast1), for iOS
+ * number changed (SW_PERIOD: 18 ms). 0.1.162's 16 ms (about 62 a second): a report with none late, and still a blink every
+ * second or two, about what's too many. (0.1.163) 60 a second, as the screen. A test: off, unless it was turned on (fast1), for iOS
  * 3.1 to 3.1.3 on the iPhone 4 only (the others have none next to theirs) */
 static const char *fast_file = "/private/var/root/thr0wback-fast.txt";
 static int fast_get(void) {
@@ -5309,7 +5310,8 @@ static const char *const knoise[] = {"AppleBCMWLAN",
 static void W_kmsg(const char *title, char *text, int last) {
 	static char out[300000];
 	size_t o = 0, l;
-	int left = 0, i;
+	int left = 0, i, same = 0;
+	size_t lo = 0, ll = 0; /* the last line kept */
 	char *s;
 	if (text)
 		for (s = text; *s;) {
@@ -5318,14 +5320,21 @@ static void W_kmsg(const char *title, char *text, int last) {
 			for (i = 0; knoise[i] && !strstr(s, knoise[i]); i++)
 				;
 			if (knoise[i] || !s[strspn(s, " \t\r")]) left++;
-			else if ((l = strlen(s)) + 2 + o < sizeof out) {
-				memcpy(out + o, s, l);
-				o += l;
-				out[o++] = '\n';
+			else if ((l = strlen(s)) + 60 + o < sizeof out) {
+				/* (0.1.163) the same line again and again filled the report: once, and how often */
+				if (ll && l == ll && !memcmp(out + lo, s, l)) same++;
+				else {
+					if (same) o += (size_t)snprintf(out + o, sizeof out - o, "  (that line %d times more)\n", same), same = 0;
+					lo = o, ll = l;
+					memcpy(out + o, s, l);
+					o += l;
+					out[o++] = '\n';
+				}
 			}
 			if (!nl) break;
 			s = nl + 1;
 		}
+	if (same) o += (size_t)snprintf(out + o, sizeof out - o, "  (that line %d times more)\n", same);
 	out[o] = 0;
 	W_lines(title, text ? out : NULL, 0, last, 0);
 	if (left) WF("(%d lines about sleep, Wi-Fi, USB and power left out)\n", left);
@@ -8187,7 +8196,7 @@ static void swap_rec(void) {
 	int st, n = 0, fd;
 	if (in3(p, sizeof p, SCR_SWAP)) return;
 	(void)unlink(p); /* (an old one: never sent again) */
-	if (!os2) L("the screen's redraws: %s (0.1.162)\n", sb_fast ? "about 62 a second (the test, on)" : "55 a second");
+	if (!os2) L("the screen's redraws: %s (0.1.162)\n", sb_fast ? "60 a second, as the screen (the test, on)" : "55 a second");
 	if (access(gpuprobe_bin, X_OK)) {
 		L("iOS 4's swap: not recorded (gpuprobe isn't there)\n");
 		return;
@@ -12429,7 +12438,7 @@ int main(int argc, char **argv) {
 		       "       ios3_boot erase (deletes iOS 3, asks first)\n"
 		       "       ios3_boot delay0, delay3, delay5, delay10 (seconds before an iOS starts)\n"
 		       "       ios3_boot calm0, calm1 (the old iOS starts with a weaker light: off, on)\n"
-		       "       ios3_boot fast0, fast1 (a test: iOS 3's screen is redrawn 55 or about 62 times a second)\n"
+		       "       ios3_boot fast0, fast1 (a test: iOS 3's screen is redrawn 55 or 60 times a second)\n"
 		       "       ios3_boot ipas (lists the .ipa files), ipa-<number>-<3, 2, b: both, r: out> (imports one)\n"
 		       "       ios3_boot move (iOS 3 from #5 to a folder, asks first)\n"
 		       "       ios3_boot make (makes iOS 3's space, #5: ios3_disk make, asks first)\n"
