@@ -315,7 +315,7 @@ extern launch_data_t launch_msg(const launch_data_t);
 extern int proc_kmsgbuf(void *buffer, uint32_t buffersize) __attribute__((weak_import));
 #endif
 
-#define VERSION   "0.1.163"
+#define VERSION   "0.1.164"
 #define PAGE      18                          /* report lines per screen */
 #define W         40                          /* screen width */
 #define SHIM_IN   "/usr/lib/thr0wback-pid1.dylib" /* in iOS 3 */
@@ -366,11 +366,11 @@ static int calm_get(void) {
 	close(fd);
 	return b != '0';
 }
-/* (0.1.162) a video of iOS 3, picture by picture: single black pictures, for a while 4.9 a second: what's missing when the
- * helper redraws 55 times a second and the screen shows 60. sb-fast.dylib is the same helper as sb.dylib with that one
- * number changed (SW_PERIOD: 18 ms). 0.1.162's 16 ms (about 62 a second): a report with none late, and still a blink every
- * second or two, about what's too many. (0.1.163) 60 a second, as the screen. A test: off, unless it was turned on (fast1), for iOS
- * 3.1 to 3.1.3 on the iPhone 4 only (the others have none next to theirs) */
+/* (0.1.162) videos of iOS 3, picture by picture: single black pictures. The helper redraws 55 times a second, the screen shows
+ * about 60. 62 a second (0.1.162) and 60 (0.1.163), none late, still blinked: 34 times in 21 s, as regular as a clock. So
+ * (0.1.164) no number any more: with this on, gpuprobe ("pace", an iOS 4 program) redraws on the screen's own clock, and iOS
+ * 3's helper, the same one as always, only draws (its mark says "noswap" from the start). A test: off, unless it was turned
+ * on (fast1), for iOS 3.1 to 3.1.3 on the iPhone 4 only */
 static const char *fast_file = "/private/var/root/thr0wback-fast.txt";
 static int fast_get(void) {
 	char b = '0';
@@ -407,6 +407,10 @@ static const char *ios2go = "/private/var/root/thr0wback-ios2-go.txt"; /* (0.1.1
 static int catch2; /* (0.1.157) iOS 2 before 2.2.1: its crashes come here first, as iOS 1's (2.2.1 works without) */
 static pid_t show_pid; /* (0.1.146) gpuprobe show: iOS 1's picture on the screen */
 static const char *showlog = "/private/var/root/thr0wback-show.txt"; /* (0.1.146) what gpuprobe show said */
+static pid_t pace_pid; /* (0.1.164) gpuprobe pace: iOS 3's redraws */
+static int sb_pace;    /* (0.1.164) this start's redraws are gpuprobe's */
+static const char *pacelog = "/private/var/root/thr0wback-pace.txt"; /* (0.1.164) what gpuprobe pace said */
+static const char *gpuprobe_bin;
 /* (0.1.159) which phone this is (its model, the same for all of them) and its iOS 4's number, for the status and the report.
  * The iPod touch 4 (iPod4,1, N81AP) has the iPhone 4's chip and screen: a first test, in folders only */
 static const char *dev_ask(const char *k, char *b, size_t n) {
@@ -2679,7 +2683,6 @@ static int syslog_on(char *err, size_t esz) {
 }
 
 /* 4. the helper and its test, from this package onto #5 */
-static int sb_fast; /* (0.1.162) the last helper put in was sb-fast.dylib */
 static int helper_put(char *err, size_t esz) {
 	char a[1100], pod[1200];
 	const char *sb = sb_src;
@@ -2690,11 +2693,8 @@ static int helper_put(char *err, size_t esz) {
 	/* (0.1.159) the iPod touch 4's own one is next to it (sb-ipod.dylib): the iPhone 4 keeps the one seen working */
 	snprintf(pod, sizeof pod, "%.*s-ipod.dylib", (int)(strlen(sb_src) - 6), sb_src);
 	if (is_ipod() && !access(pod, F_OK)) sb = pod;
-	else if (!is_ipod() && fast_get()) { /* (0.1.162) */
-		snprintf(pod, sizeof pod, "%.*s-fast.dylib", (int)(strlen(sb_src) - 6), sb_src);
-		if (!access(pod, F_OK)) sb = pod;
-	}
-	sb_fast = strstr(sb, "-fast.dylib") != NULL;
+	/* (0.1.164) only with the helper of iOS 3.1 to 3.1.3 (iOS 3.0's: ios30/sb.dylib) */
+	sb_pace = !os1 && !os2 && !is_ipod() && fast_get() && !strstr(sb_src, "/ios30") && !access(gpuprobe_bin, X_OK);
 	if (!in3(a, sizeof a, SB_IN) && copy_file(sb, a, 0755, 0, 0)) unlink(a); /* SpringBoard runs without it */
 	return 0;
 }
@@ -3229,6 +3229,7 @@ static void restart(void) {
 		if (show_pid > 1) (void)kill(show_pid, SIGTERM), usleep(300000);
 		if (sf >= 0) (void)fsync(sf), close(sf);
 	}
+	if (pace_pid > 1) (void)kill(pace_pid, SIGTERM); /* (0.1.164) */
 	if (os2) L("iOS 2 memory translator: %lu answered, %lu passed on, %lu unknown\n", vmx_done[0], vmx_done[1], vmx_done[2]);
 	if (os1) L("iOS 1: code in plain memory (0.1.145): let run %lu, writable again %lu, couldn't %lu, both at once %s\n", nx_runs, nx_writes, nx_no,
 	           nx_both < 0 ? "not tried" : nx_both ? "yes" : "no");
@@ -3986,9 +3987,12 @@ static void out_start(const char *when) {
 	 * can't make a file in /private/var/log itself) */
 	if (in3(p, sizeof p, SCR_MARK) || (fd = open(p, O_WRONLY | O_CREAT | O_TRUNC, 0666)) < 0) {
 		L("the screen mark: can't make it (%s)\n", strerror(errno));
+		sb_pace = 0;
 		return;
 	}
 	(void)fchmod(fd, 0666);
+	(void)unlink(pacelog);
+	if (sb_pace && write_all(fd, "noswap\n", 7)) sb_pace = 0; /* (0.1.164) the helper only draws */
 	close(fd);
 	{ /* (0.1.62) who's in front: SpringBoard's file and the app's file, made here for the same reason (0.1.61's
 	   * couldn't be made by them, so apps never drew) */
@@ -4028,6 +4032,36 @@ static void show_start(void) {
 #else
 	L("(test: gpuprobe show %s)\n", strstr(pic, "/private"));
 #endif
+}
+/* (0.1.164) iOS 3's redraws on the screen's own clock: "gpuprobe pace", outside iOS 3's folder, till the end. If it can't
+ * start, the helper redraws itself, as always (its mark is read when it draws its first picture) */
+static void pace_start(void) {
+	char mark[1100];
+	int fd;
+	(void)fd;
+	if (!sb_pace) return;
+	if (in3(mark, sizeof mark, SCR_MARK)) return;
+#ifndef TEST
+	if ((pace_pid = fork()) < 0) {
+		L("the redraws: fork: %s: the helper does them\n", strerror(errno));
+		if ((fd = open(mark, O_WRONLY | O_TRUNC)) >= 0) close(fd);
+		return;
+	}
+	if (!pace_pid) {
+		const char *a[] = {gpuprobe_bin, "pace", mark, NULL};
+		fd = open(pacelog, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+		if (fd >= 0) dup2(fd, 1), dup2(fd, 2);
+		if (fd > 2) close(fd);
+		execv(a[0], (char *const *)a);
+		_exit(127);
+	}
+#else
+	{
+		char b[16];
+		L("(test: gpuprobe pace, the mark: %.6s)\n", read_file(mark, b, sizeof b) > 0 ? b : "none");
+	}
+#endif
+	L("the redraws: gpuprobe pace (pid %d) (0.1.164)\n", (int)pace_pid);
 }
 static void ios1_step(const char *what, int start);
 static int ver_isfirst(void);
@@ -4263,6 +4297,7 @@ static int go(void) {
 		L("iOS 2: memory translator %s\n", vmx_ok ? "on" : "CAN'T START");
 	}
 	if (os1) ios1_step("iOS 1's launchd started for real", 1);
+	pace_start(); /* (0.1.164) */
 	if ((l3 = start_ios3()) < 0) {
 		L("iOS 3 launchd: can't start: %s\n", strerror(errno));
 		restart();
@@ -8196,7 +8231,7 @@ static void swap_rec(void) {
 	int st, n = 0, fd;
 	if (in3(p, sizeof p, SCR_SWAP)) return;
 	(void)unlink(p); /* (an old one: never sent again) */
-	if (!os2) L("the screen's redraws: %s (0.1.162)\n", sb_fast ? "60 a second, as the screen (the test, on)" : "55 a second");
+	if (!os2) L("the screen's redraws: %s (0.1.162)\n", sb_pace ? "on the screen's own clock (the test, on)" : "55 a second, by the helper");
 	if (access(gpuprobe_bin, X_OK)) {
 		L("iOS 4's swap: not recorded (gpuprobe isn't there)\n");
 		return;
@@ -8626,6 +8661,15 @@ static void W_gpu(int inside) {
 	if (inside && !in3(p, sizeof p, OUT3) && read_file(p, buf, sizeof buf) >= 0) got = 1;
 	if (!got) WF("(none)\n");
 	else if (!W_notes(buf, ": gpu ", 240)) WF("(none: the helper wrote none, or it was before 0.1.29)\n");
+	{ /* (0.1.164) */
+		static char pb[12001];
+		int pn = read_file(pacelog, pb, sizeof pb);
+		if (pn > 0) {
+			WF("\n== iOS 3's redraws on the screen's own clock, last start (0.1.164) ==\n");
+			WF("(gpuprobe did them. So the helper's notes say \"not swapped\": that's meant to be, nothing stopped)\n");
+			WA(pb, strlen(pb));
+		}
+	}
 	/* 0.1.32 (2): the helper's own drawing of the screen, in a section of its own (the all in 1 keeps it) */
 	WF("\n== the screen, drawn by the helper with the main chip (last start) ==\n");
 	WF("(0.1.32: when nothing has opened the screen 25 s after SpringBoard started, the helper draws SpringBoard's windows itself, with the main chip, not the graphics chip. 0.1.33: it draws in the screen's own picture memory, found the iOS 4 way, and shows it with iOS 4's own swap, recorded at go. 0.1.34: then it turns the screen's light on, to iOS 4's level at go, and checks it at pictures 5, 10, 20 and 40; it looks at its own picture (how much of it isn't black, and whether it got to the screen's memory), and while SpringBoard's windows draw nothing it shows color bars instead. Its mark in iOS 3 (%s): \"drawing\" while it starts and draws its first pictures, \"swap\" while it puts one on the screen, \"light\" while it sets the light, \"ok\" after them; \"drawing\" at a start: SpringBoard stopped while it drew, so it doesn't draw again until the next go, which empties it; \" noswap\": SpringBoard stopped in a swap, so it doesn't swap again in that start; \" nolight\": it stopped while the helper set the light, so the helper leaves the light alone in that start)\n", SCR_MARK);
@@ -8833,6 +8877,7 @@ static size_t b64(const unsigned char *in, size_t n, char *out) {
 static const struct {
 	const char *pre, *name; /* name: for the list of what's left out (NULL: a title line only) */
 } all1_sec[] = {{"== the last try", "the last try"}, /* (0.1.155) */
+                {"== iOS 3's redraws", "iOS 3's redraws"}, /* (0.1.164) */
                 {"== iOS 2's crashes", "iOS 2's crashes"}, /* (0.1.157) */
                 {"== iOS 1's screen", "iOS 1's screen"}, /* (0.1.152: these were stuck to the section before them, so left out with it) */
                 {"== iOS 1: what our helper saw", "iOS 1's helper"},
@@ -12371,6 +12416,8 @@ int main(int argc, char **argv) {
 				snprintf(cf, sizeof cf, "%s/calm.txt", argv[1]), calm_file = cf;
 				static char ff[1024];
 				snprintf(ff, sizeof ff, "%s/fast.txt", argv[1]), fast_file = ff;
+				static char pf[1024];
+				snprintf(pf, sizeof pf, "%s/pace.txt", argv[1]), pacelog = pf;
 			}
 			static char il2[1024];
 			snprintf(il2, sizeof il2, "%s/ipas.txt", argv[1]), ipa_list = il2;
@@ -12438,7 +12485,7 @@ int main(int argc, char **argv) {
 		       "       ios3_boot erase (deletes iOS 3, asks first)\n"
 		       "       ios3_boot delay0, delay3, delay5, delay10 (seconds before an iOS starts)\n"
 		       "       ios3_boot calm0, calm1 (the old iOS starts with a weaker light: off, on)\n"
-		       "       ios3_boot fast0, fast1 (a test: iOS 3's screen is redrawn 55 or 60 times a second)\n"
+		       "       ios3_boot fast0, fast1 (a test: iOS 3's screen is redrawn on the screen's own clock)\n"
 		       "       ios3_boot ipas (lists the .ipa files), ipa-<number>-<3, 2, b: both, r: out> (imports one)\n"
 		       "       ios3_boot move (iOS 3 from #5 to a folder, asks first)\n"
 		       "       ios3_boot make (makes iOS 3's space, #5: ios3_disk make, asks first)\n"

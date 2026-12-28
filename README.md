@@ -5,7 +5,7 @@
 Apple never made these for the iPhone 4. Thr0wback starts them anyway: pick one, then slide to start. To go back
 to iOS 4, hold Power and Home for 10 seconds.
 
-Made by Omar. Free, and still a beta. This page is about version **2.92**
+Made by Omar. Free, and still a beta. This page is about version **2.93**
 ([what's new](https://omar-coderlegacyiphone.github.io/Cydia-repo/thr0wback.html)).
 
 ## Warning: the screen can flash
@@ -14,9 +14,10 @@ The screen can flash black in every old iOS. Flashing can cause seizures in some
 will see the screen, gets seizures or feels sick from flashing lights. To stop it, look away and hold Power and Home for 10 seconds.
 It isn't fixed yet. Since 2.90 the old iOS starts with a weaker light (Calm screen, in Settings).
 
-There is a test in Settings, **Fewer flashes** (off at first; iOS 3.1 to 3.1.3 on the iPhone 4). A video of iOS 3 shows single black
-pictures, for a while about 5 a second. The helper redraws 55 times a second and the screen shows 60. 2.91's test redrew 62 times: it still
-flashed, every second or two. 2.92's redraws 60 times, like the screen. That hasn't been tried on a phone yet: it could flash less, or more.
+There is a test in Settings, **Fewer flashes** (off at first; iOS 3.1 to 3.1.3 on the iPhone 4). Videos of iOS 3 show single black
+pictures. 55 redraws a second (the usual way), 62 (2.91's test) and 60 (2.92's) all flashed. With 60: 34 times in 21 seconds, as regular
+as a clock. So 2.93's test follows the screen's own clock: `gpuprobe pace` does the redraws, one for each picture the screen shows. That
+hasn't been tried on a phone yet: it could flash less, or more.
 
 ## What you need
 
@@ -103,7 +104,7 @@ The startup files, the kernel and the baseband aren't changed.
   - `pid1shim.c`: lets iOS 3's launchd run next to iOS 4's
   - `ios3_disk.c`, `ios2_disk.c`, `decrypt_rootfs.c`, `unpack_ios3.c`: the install steps
   - `sb1.c`: iOS 1's helper (screen, touch, buttons)
-  - `gpuprobe.c`: shows iOS 1's picture on the screen, and tests the screen
+  - `gpuprobe.c`: shows iOS 1's picture on the screen, redraws iOS 3's (the test), and tests the screen
   - `ios2glue/`: builds the helpers for iOS 2, iOS 1 and iOS 3.0
 - `app/`: the Thr0wback app
   - `styles/draw.js`: draws the styles' pictures and backgrounds
