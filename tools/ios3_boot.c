@@ -315,7 +315,7 @@ extern launch_data_t launch_msg(const launch_data_t);
 extern int proc_kmsgbuf(void *buffer, uint32_t buffersize) __attribute__((weak_import));
 #endif
 
-#define VERSION   "0.1.161"
+#define VERSION   "0.1.162"
 #define PAGE      18                          /* report lines per screen */
 #define W         40                          /* screen width */
 #define SHIM_IN   "/usr/lib/thr0wback-pid1.dylib" /* in iOS 3 */
@@ -365,6 +365,19 @@ static int calm_get(void) {
 	if (read(fd, &b, 1) != 1) b = '1';
 	close(fd);
 	return b != '0';
+}
+/* (0.1.162) a video of iOS 3, picture by picture: single black pictures, for a while 4.9 a second: what's missing when the
+ * helper redraws 55 times a second and the screen shows 60. sb-fast.dylib is the same helper as sb.dylib with that one
+ * number changed (SW_PERIOD: 18 ms to 16 ms, about 62 a second). A test: off, unless it was turned on (fast1), for iOS
+ * 3.1 to 3.1.3 on the iPhone 4 only (the others have none next to theirs) */
+static const char *fast_file = "/private/var/root/thr0wback-fast.txt";
+static int fast_get(void) {
+	char b = '0';
+	int fd = open(fast_file, O_RDONLY);
+	if (fd < 0) return 0;
+	if (read(fd, &b, 1) != 1) b = '0';
+	close(fd);
+	return b == '1';
 }
 /* the light in iOS 4 at go, gpuprobe's line: the helper starts iOS 2 and 3 with it. Calm: a fifth of what it can be at
  * most (over an eighth, or the helper takes its own). 1: made less */
@@ -2665,6 +2678,7 @@ static int syslog_on(char *err, size_t esz) {
 }
 
 /* 4. the helper and its test, from this package onto #5 */
+static int sb_fast; /* (0.1.162) the last helper put in was sb-fast.dylib */
 static int helper_put(char *err, size_t esz) {
 	char a[1100], pod[1200];
 	const char *sb = sb_src;
@@ -2675,6 +2689,11 @@ static int helper_put(char *err, size_t esz) {
 	/* (0.1.159) the iPod touch 4's own one is next to it (sb-ipod.dylib): the iPhone 4 keeps the one seen working */
 	snprintf(pod, sizeof pod, "%.*s-ipod.dylib", (int)(strlen(sb_src) - 6), sb_src);
 	if (is_ipod() && !access(pod, F_OK)) sb = pod;
+	else if (!is_ipod() && fast_get()) { /* (0.1.162) */
+		snprintf(pod, sizeof pod, "%.*s-fast.dylib", (int)(strlen(sb_src) - 6), sb_src);
+		if (!access(pod, F_OK)) sb = pod;
+	}
+	sb_fast = strstr(sb, "-fast.dylib") != NULL;
 	if (!in3(a, sizeof a, SB_IN) && copy_file(sb, a, 0755, 0, 0)) unlink(a); /* SpringBoard runs without it */
 	return 0;
 }
@@ -8168,6 +8187,7 @@ static void swap_rec(void) {
 	int st, n = 0, fd;
 	if (in3(p, sizeof p, SCR_SWAP)) return;
 	(void)unlink(p); /* (an old one: never sent again) */
+	if (!os2) L("the screen's redraws: %s (0.1.162)\n", sb_fast ? "about 62 a second (the test, on)" : "55 a second");
 	if (access(gpuprobe_bin, X_OK)) {
 		L("iOS 4's swap: not recorded (gpuprobe isn't there)\n");
 		return;
@@ -10219,6 +10239,16 @@ static int calm_cmd(const char *n) {
 	return 0;
 }
 
+/* (0.1.162) fast0, fast1 */
+static int fast_cmd(const char *n) {
+	int fd = open(fast_file, O_WRONLY | O_CREAT | O_TRUNC, 0644), ok;
+	if (fd < 0) return printf("FAILED: can't save it: %s\n", strerror(errno)), 1;
+	ok = !write_all(fd, n, 1) && !fsync(fd);
+	if (close(fd) || !ok) return printf("FAILED: can't save it.\n"), 1;
+	printf("fast: %d\n", fast_get());
+	return 0;
+}
+
 static int status_cmd(void) {
 	s2_ok = os_ok();
 	const ver_t *w = ver_work(); /* (0.1.154: a stopped install of another version: the one in the folder still starts) */
@@ -10233,6 +10263,7 @@ static int status_cmd(void) {
 	printf("running: %s\n", inst_lock_get(0) ? "no" : "yes");
 	printf("delay: %d\n", delay_get()); /* (0.1.150) */
 	printf("calm: %d\n", calm_get()); /* (0.1.161) */
+	printf("fast: %d\n", fast_get()); /* (0.1.162) */
 	printf("device: %s %s\n", dev_name(), dev_build()); /* (0.1.159) */
 	if (!os2 && os3f && s2_ok && !w && inst_lock_get(0)) { /* (0.1.160) what iOS 3 left in the shared folder, back in iOS 4 */
 		shared_sync();
@@ -12329,6 +12360,8 @@ int main(int argc, char **argv) {
 			{
 				static char cf[1024];
 				snprintf(cf, sizeof cf, "%s/calm.txt", argv[1]), calm_file = cf;
+				static char ff[1024];
+				snprintf(ff, sizeof ff, "%s/fast.txt", argv[1]), fast_file = ff;
 			}
 			static char il2[1024];
 			snprintf(il2, sizeof il2, "%s/ipas.txt", argv[1]), ipa_list = il2;
@@ -12381,7 +12414,7 @@ int main(int argc, char **argv) {
 	if (cmd[0] == 'p' && atoi(cmd + 1) > 0) return show_page(atoi(cmd + 1));
 	if (cmd[0] && strcmp(cmd, "prep") && strcmp(cmd, "go") && strcmp(cmd, "web") && strcmp(cmd, "map") && strcmp(cmd, "update") &&
 	    strcmp(cmd, "space") && strcmp(cmd, "status") && strcmp(cmd, "install") && strcmp(cmd, "erase") && strcmp(cmd, "make") && strcmp(cmd, "move") &&
-	    strcmp(cmd, "ipas") && !ipa_ok_cmd(cmd) && strcmp(cmd, "delay0") && strcmp(cmd, "delay3") && strcmp(cmd, "delay5") && strcmp(cmd, "delay10") && strcmp(cmd, "calm0") && strcmp(cmd, "calm1") &&
+	    strcmp(cmd, "ipas") && !ipa_ok_cmd(cmd) && strcmp(cmd, "delay0") && strcmp(cmd, "delay3") && strcmp(cmd, "delay5") && strcmp(cmd, "delay10") && strcmp(cmd, "calm0") && strcmp(cmd, "calm1") && strcmp(cmd, "fast0") && strcmp(cmd, "fast1") &&
 	    strcmp(cmd, "status2") && strcmp(cmd, "install2") && strcmp(cmd, "erase2") && strcmp(cmd, "make2") && strcmp(cmd, "go2") &&
 	    strcmp(cmd, "prep2") && strcmp(cmd, "go1") && strcmp(cmd, "status1") && strcmp(cmd, "install1") && strcmp(cmd, "erase1") &&
 	    (strncmp(cmd, "install-", 8) || !(ver_want = ver_find(cmd + 8, strlen(cmd + 8))))) {
@@ -12396,6 +12429,7 @@ int main(int argc, char **argv) {
 		       "       ios3_boot erase (deletes iOS 3, asks first)\n"
 		       "       ios3_boot delay0, delay3, delay5, delay10 (seconds before an iOS starts)\n"
 		       "       ios3_boot calm0, calm1 (the old iOS starts with a weaker light: off, on)\n"
+		       "       ios3_boot fast0, fast1 (a test: iOS 3's screen is redrawn 55 or about 62 times a second)\n"
 		       "       ios3_boot ipas (lists the .ipa files), ipa-<number>-<3, 2, b: both, r: out> (imports one)\n"
 		       "       ios3_boot move (iOS 3 from #5 to a folder, asks first)\n"
 		       "       ios3_boot make (makes iOS 3's space, #5: ios3_disk make, asks first)\n"
@@ -12411,6 +12445,9 @@ int main(int argc, char **argv) {
 		return 1;
 	}
 #endif
+	/* (before the 1 at the end is taken as iOS 1's) */
+	if (!strncmp(cmd, "calm", 4)) return calm_cmd(cmd + 4); /* (0.1.161) */
+	if (!strncmp(cmd, "fast", 4)) return fast_cmd(cmd + 4); /* (0.1.162) */
 	if (!strcmp(cmd, "ipas")) return ipas_cmd(); /* (0.1.151) */
 	if (ipa_ok_cmd(cmd)) return ipa_cmd(cmd);
 	if (ver_want) { /* (0.1.154) install-<version> */
@@ -12439,7 +12476,6 @@ int main(int argc, char **argv) {
 	}
 	if (!os2) os3_setup(); /* (0.1.148) */
 	if (!strncmp(cmd, "delay", 5)) return delay_cmd(cmd + 5); /* (0.1.150) */
-	if (!strncmp(cmd, "calm", 4)) return calm_cmd(cmd + 4); /* (0.1.161) */
 	if (!strcmp(cmd, "space")) return space(); /* (quick and read-only: no update first) */
 	if (!strcmp(cmd, "status")) return status_cmd(); /* (0.1.78, the same) */
 	self_update(argv);

@@ -60,6 +60,7 @@ int main(int argc, char **argv) {
 	            {"erase", IOS3_BOOT, "erase"},     {"status", IOS3_BOOT, "status"},   {"make", IOS3_BOOT, "make"},   {"move", IOS3_BOOT, "move"}, /* 2.75 */
 	            {"delay0", IOS3_BOOT, "delay0"},   {"delay3", IOS3_BOOT, "delay3"},   {"delay5", IOS3_BOOT, "delay5"}, {"delay10", IOS3_BOOT, "delay10"}, /* 2.78 */
 	            {"calm0", IOS3_BOOT, "calm0"},     {"calm1", IOS3_BOOT, "calm1"}, /* 2.90 */
+	            {"fast0", IOS3_BOOT, "fast0"},     {"fast1", IOS3_BOOT, "fast1"}, /* 2.91 */
 	            {"install2", IOS3_BOOT, "install2"}, {"erase2", IOS3_BOOT, "erase2"}, {"status2", IOS3_BOOT, "status2"}, {"make2", IOS3_BOOT, "make2"},
 	            {"go2", IOS3_BOOT, "go2"},         {"prep2", IOS3_BOOT, "prep2"},
 	            {"install1", IOS3_BOOT, "install1"}, {"erase1", IOS3_BOOT, "erase1"}, {"status1", IOS3_BOOT, "status1"}, {"go1", IOS3_BOOT, "go1"}, /* 2.61: iOS 1.0, a test; 2.67: go1 */
@@ -72,7 +73,7 @@ int main(int argc, char **argv) {
 	int i, fd, max, old;
 	setvbuf(stdout, NULL, _IONBF, 0);
 	if (argc != 2) {
-		printf("thr0wback-run: one command: go, web, map, prep, space, install, erase, status, make, move, delay0, delay3, delay5, delay10, calm0, calm1, ipas, ipa-<number>-<3, 2, b or r>, install-<version>, install2, erase2, status2, make2, go2, prep2, install1, erase1, status1, go1, tool-info, tool-disk or "
+		printf("thr0wback-run: one command: go, web, map, prep, space, install, erase, status, make, move, delay0, delay3, delay5, delay10, calm0, calm1, fast0, fast1, ipas, ipa-<number>-<3, 2, b or r>, install-<version>, install2, erase2, status2, make2, go2, prep2, install1, erase1, status1, go1, tool-info, tool-disk or "
 		       "tool-log\n");
 		return 2;
 	}

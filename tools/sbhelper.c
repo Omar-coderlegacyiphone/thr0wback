@@ -5415,7 +5415,10 @@ static mach_port_t sw_port; /* (0.1.75) the swap thread, for how much of the chi
  * with a fixed priority and the kernel said no (0.1.55), so it waited its turn behind the drawing. Now it asks the way
  * iOS's own sound threads do: a little time, on time (THREAD_TIME_CONSTRAINT_POLICY, any program may), and it wakes by
  * the clock, one swap every SW_PERIOD however long the swap took */
-#define SW_PERIOD 18000 /* 55 a second: under the screen's 60 (over it the kernel has no swap left) */
+#ifndef SW_PERIOD
+#define SW_PERIOD 18000 /* 55 a second: under the screen's 60 (over it the kernel has no swap left). ios3_boot 0.1.162's
+                         * sb-fast.dylib: the released sb.dylib with 16000 here (tools/fast.py), a test */
+#endif
 #define SW_RETRY  3000
 static struct {
 	uint64_t (*now)(void);
