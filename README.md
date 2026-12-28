@@ -5,7 +5,7 @@
 Apple never made these for the iPhone 4. Thr0wback starts them anyway: pick one, then slide to start. To go back
 to iOS 4, hold Power and Home for 10 seconds.
 
-Made by Omar. Free, and still a beta. This page is about version **2.93**
+Made by Omar. Free, and still a beta. This page is about version **2.94**
 ([what's new](https://omar-coderlegacyiphone.github.io/Cydia-repo/thr0wback.html)).
 
 ## Warning: the screen can flash
@@ -15,9 +15,9 @@ will see the screen, gets seizures or feels sick from flashing lights. To stop i
 It isn't fixed yet. Since 2.90 the old iOS starts with a weaker light (Calm screen, in Settings).
 
 There is a test in Settings, **Fewer flashes** (off at first; iOS 3.1 to 3.1.3 on the iPhone 4). Videos of iOS 3 show single black
-pictures. 55 redraws a second (the usual way), 62 (2.91's test) and 60 (2.92's) all flashed. With 60: 34 times in 21 seconds, as regular
-as a clock. So 2.93's test follows the screen's own clock: `gpuprobe pace` does the redraws, one for each picture the screen shows. That
-hasn't been tried on a phone yet: it could flash less, or more.
+pictures. 55 redraws a second (the usual way), 62, 60 and the screen's own clock (2.91 to 2.93's tests) all flashed. Two of the videos show
+that the flashes come by count: one for every 30 to 48 redraws. So 2.94's test redraws only 2 times a second (`gpuprobe pace`). That hasn't
+been tried on a phone yet: it could flash less, or more.
 
 ## What you need
 

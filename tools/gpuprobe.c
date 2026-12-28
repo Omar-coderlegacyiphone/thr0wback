@@ -59,7 +59,7 @@
 #include <mach-o/nlist.h>
 #include <mach-o/dyld.h>
 
-#define VERSION   "0.1.164"
+#define VERSION   "0.1.165"
 #define MAX_LINES 240 /* (0.1.72: 140 before; the 32x8 picture and the memories too) */
 #define WORDS     96
 
@@ -1297,8 +1297,6 @@ static int gputest(void *objc) {
 #include <signal.h>
 #include <sys/wait.h>
 #include <poll.h>
-#include <mach/mach_time.h>
-#include <mach/thread_policy.h>
 #ifndef SHOW_TEST
 static volatile int show_end;
 static void show_stop(int s) { (void)s, show_end = 1; }
@@ -1693,234 +1691,83 @@ static int show(const char *file, int secs, void *io, const char *pipe_, int cal
 	out("show: done: %d swaps, %d pictures, %d errors; touch: %d events, %d sent, %d lost", sw, pics, bad, tc.n, tc.sent, tc.lost);
 	return 0;
 }
-/* ---------- 0.1.164: "gpuprobe pace <mark file>": iOS 3's picture on the screen, on the screen's own clock ----------
- * A video of 0.1.163 (60 redraws a second, none late), all its 1255 pictures looked at: 34 single black pictures in 21 s,
- * as regular as a clock: 0.5 s apart, slowly growing to 0.7 s. That looks like two clocks, almost as fast, that slip past
- * each other: the redraws' and the screen's own. No number is right for that. So this iOS 4 program does the redraws, with
- * iOS 4's own IOMobileFramebuffer, and iOS 3's helper only draws ("noswap" in its mark). One thread asks the kernel to
- * wait till a redraw is on the screen (SwapWait): that's when the screen begins a picture. The other one redraws in the
- * middle between two of those. If the kernel doesn't wait: the screen's VSync signal. If there is none: 60 a second.
+/* ---------- 0.1.165: "gpuprobe pace <mark file>": iOS 3's picture on the screen, with few redraws ----------
+ * Two videos (0.1.163: 60 redraws a second; 0.1.164: on the screen's own clock, and that report), picture by picture: the
+ * same single black pictures, whatever the redraws' timing. The times between them, counted in redraws, are the same in
+ * both: about 30 to 48, and one more every third time. So they come by count, not by time. What fits: iOS 4's kernel has a
+ * place for so many redraws, doesn't get them back (0.1.164: after about a second its SwapWait only ended by giving up;
+ * its log is full of "fCommandPool->getCommand(false) returned NULL"), and when the place is full it empties it: black for
+ * one picture. The kernel's part is a guess, the counting isn't. The helper draws right in the screen's memory, so a new
+ * picture needs no redraw: only something has to keep the picture on. "show" (iOS 1) does that each half second. So does
+ * this, with iOS 4's own IOMobileFramebuffer; iOS 3's helper only draws ("noswap" in its mark).
  * The program that ios3_boot starts only looks after a second one, which does it: if that one stops or hangs, it's
- * started again, and doesn't wait for the screen any more ("free"): the picture must never stay away */
-/* >>> pll: follows the screen's clock. Times in 1/256 ticks. A thread wakes up late, never early: a time that's early is
- * believed quickly, a late one slowly */
-typedef struct {
-	uint64_t at;   /* a picture's begin */
-	uint32_t per0, per; /* from one to the next: what it should be, what it is */
-	int n;
-} pll_t;
-static void pll_see(pll_t *p, uint64_t t) {
-	int64_t e;
-	int32_t d; /* (shifts, no divisions: those need libgcc_s) */
-	if (!p->n || t < p->at || t - p->at > (uint64_t)p->per0 * 60) { /* (the first, or a second without any) */
-		p->at = t, p->n = 1;
-		if (p->per < p->per0 - (p->per0 >> 5) || p->per > p->per0 + (p->per0 >> 5)) p->per = p->per0;
-		return;
-	}
-	while (t - p->at > p->per / 2 && t > p->at) p->at += p->per;
-	e = t >= p->at ? (int64_t)(t - p->at) : -(int64_t)(p->at - t);
-	if (e > (int64_t)(p->per / 2)) e = (int64_t)(p->per / 2);
-	d = (int32_t)e;
-	if (p->n < 1000000) p->n++;
-	if (p->n < 60) p->at += (uint64_t)(int64_t)(d >> 1), p->per += (uint32_t)(d >> 4);
-	else if (d < 0) p->at += (uint64_t)(int64_t)(d >> 2), p->per += (uint32_t)(d >> 7);
-	else p->at += (uint64_t)(int64_t)(d >> 5), p->per += (uint32_t)(d >> 10);
-	if (p->per < p->per0 - (p->per0 >> 5)) p->per = p->per0 - (p->per0 >> 5); /* (3% off at most) */
-	if (p->per > p->per0 + (p->per0 >> 5)) p->per = p->per0 + (p->per0 >> 5);
-}
-/* the next middle between two pictures after now, at least 5/8 of a picture after the last redraw */
-static uint64_t pll_next(const pll_t *p, uint64_t now, uint64_t last) {
-	uint64_t at = p->at + p->per / 2, min = last + p->per / 8 * 5;
-	if (min < now) min = now;
-	if (at < min && min - at > (uint64_t)p->per * 300) return min; /* (never far behind: seen a second ago at most) */
-	while (at < min) at += p->per;
-	return at;
-}
-/* <<< pll */
+ * started again: the picture must never stay away */
+#define PACE_US 500000 /* between two redraws */
 static struct {
 	void *fb;
 	cfref s;
-	int (*begin)(void *, int *), (*layer)(void *, int, cfref, rect_t, rect_t, int), (*end)(void *), (*wait)(void *, int, int);
+	int (*begin)(void *, int *), (*layer)(void *, int, cfref, rect_t, rect_t, int), (*end)(void *);
 	rect_t all;
-	pthread_mutex_t m;
-	pthread_cond_t c;
-	pll_t p;
-	uint64_t seen;             /* the last sign of the screen's clock, ticks */
-	int tok, toks;             /* the last redraw's number; how many went */
-	volatile int on, slow, use_wait;
-	/* for the report */
-	unsigned went, none, bad, waits, quick, werr, vs, alone;
-	int err, werrno;
-	uint32_t wmin, wmax, sec;  /* a wait, ticks; ticks a second */
-	uint64_t wsum, gmax, last; /* the longest time between two redraws */
-} pc = {.m = PTHREAD_MUTEX_INITIALIZER, .c = PTHREAD_COND_INITIALIZER};
-#define PACE_ID(t) ((uint32_t)((double)(t) * 1000.0 / ((double)pc.sec / 1000.0))) /* ticks (32 bits) to us */
-
-/* on time, as iOS's sound threads (0.1.134's helper does the same) */
-static int pace_rt(void) {
-	thread_time_constraint_policy_data_t t;
-	uint32_t f = pc.p.per0 >> 8;
-	t.period = f, t.computation = f >> 3, t.constraint = f >> 2, t.preemptible = 1;
-	return (int)thread_policy_set(mach_thread_self(), THREAD_TIME_CONSTRAINT_POLICY, (thread_policy_t)&t, THREAD_TIME_CONSTRAINT_POLICY_COUNT);
+	unsigned went, bad, others, slow; /* others: numbers the kernel gave to someone else's redraws; slow: over 2 ms */
+	int err, tok;
+	uint32_t worst; /* us: the longest one took */
+} pc;
+static uint32_t pace_us(void) { /* (its 32 bits go round each 71 minutes: only differences are used) */
+	struct timeval t;
+	gettimeofday(&t, NULL);
+	return (uint32_t)t.tv_sec * 1000000u + (uint32_t)t.tv_usec;
 }
-static void pace_sign(uint64_t t) { /* the screen began a picture at t */
-	pthread_mutex_lock(&pc.m);
-	pll_see(&pc.p, t << 8), pc.seen = t;
-	pthread_mutex_unlock(&pc.m);
-}
-static void *pace_waits(void *x) {
-	int had = 0, tok, r, quick = 0, bad = 0;
-	(void)x, (void)pace_rt();
-	while (pc.use_wait) {
-		uint64_t a, b;
-		uint32_t d;
-		pthread_mutex_lock(&pc.m);
-		while (pc.toks == had) pthread_cond_wait(&pc.c, &pc.m);
-		had = pc.toks, tok = pc.tok;
-		pthread_mutex_unlock(&pc.m);
-		a = mach_absolute_time(), r = pc.wait(pc.fb, tok, 0), b = mach_absolute_time();
-		d = (uint32_t)(b - a);
-		if (r) {
-			pc.werr++, pc.werrno = r;
-			if (++bad >= 30) pc.use_wait = 0;
-			continue;
-		}
-		bad = 0;
-		if (d < pc.sec >> 11 || d > pc.sec >> 4) { /* (under 0.5 ms: it didn't wait. Over 62 ms: it gave up. Neither says anything) */
-			pc.quick++;
-			if (++quick >= 120) pc.use_wait = 0;
-			continue;
-		}
-		quick = 0, pc.waits++, pc.wsum += d;
-		if (!pc.wmin || d < pc.wmin) pc.wmin = d;
-		if (d > pc.wmax) pc.wmax = d;
-		pace_sign(b);
-	}
-	return NULL;
-}
-static void pace_vs(void) { pc.vs++, pace_sign(mach_absolute_time()); } /* (whatever it's given: only when it comes counts) */
-static void *pace_vsync(void *x) {
-	void *fw = dlopen("/System/Library/PrivateFrameworks/IOMobileFramebuffer.framework/IOMobileFramebuffer", RTLD_NOW),
-	     *cf = dlopen("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation", RTLD_NOW), *(*src)(void *), *(*loop)(void), *s = NULL;
-	int (*enable)(void *, void (*)(void), void *), r;
-	void (*add)(void *, void *, const void *), (*run)(void);
-	const void *const *common;
-	(void)x, (void)pace_rt();
-	if (!fw || !cf) return NULL;
-	*(void **)&enable = dlsym(fw, "IOMobileFramebufferEnableVSyncNotifications");
-	if (!(*(void **)&src = dlsym(fw, "IOMobileFramebufferGetVSyncRunLoopSource"))) *(void **)&src = dlsym(fw, "IOMobileFramebufferGetRunLoopSource");
-	*(void **)&loop = dlsym(cf, "CFRunLoopGetCurrent"), *(void **)&add = dlsym(cf, "CFRunLoopAddSource"), *(void **)&run = dlsym(cf, "CFRunLoopRun");
-	*(void **)&common = dlsym(cf, "kCFRunLoopCommonModes");
-	if (!enable || !src || !loop || !add || !run || !common) return out("pace: the VSync signal: a function isn't there"), NULL;
-	if (!(s = src(pc.fb))) return out("pace: the VSync signal: no source"), NULL;
-	add(loop(), s, *common);
-	r = enable(pc.fb, pace_vs, NULL);
-	out("pace: the VSync signal: %x", (unsigned)r);
-	if (!r) run();
-	return NULL;
-}
-static void *pace_swaps(void *x) {
-	uint64_t last = 0, now, at;
-	int r, tok;
-	(void)x;
-	r = pace_rt();
-	out("pace: on time: %s (%x)", r ? "no" : "yes", (unsigned)r);
-	for (;;) {
-		if (!pc.on) {
-			usleep(50000);
-			continue;
-		}
-		now = mach_absolute_time();
-		if (pc.slow) usleep(100000), last = 0, pc.last = 0; /* (the screen is off) */
-		else {
-			pthread_mutex_lock(&pc.m);
-			if (pc.seen && now - pc.seen < pc.sec) at = pll_next(&pc.p, now << 8, last);
-			else { /* (no clock to follow: 60 a second) */
-				pc.alone++;
-				at = last + pc.p.per0;
-				if (at < now << 8) at = now << 8;
-			}
-			pthread_mutex_unlock(&pc.m);
-			last = at, at >>= 8;
-			if (at > now) (void)mach_wait_until(at);
-		}
-		if ((r = pc.begin(pc.fb, &tok)) || (r = pc.layer(pc.fb, 0, pc.s, pc.all, pc.all, 0)) || (r = pc.end(pc.fb))) {
-			if (r == (int)0xe00002d8u) pc.none++;
-			else pc.bad++, pc.err = r;
-			continue;
-		}
-		now = mach_absolute_time();
-		if (pc.last && now - pc.last > pc.gmax) pc.gmax = now - pc.last;
-		pc.last = now, pc.went++;
-		pthread_mutex_lock(&pc.m);
-		pc.tok = tok, pc.toks++;
-		pthread_cond_signal(&pc.c);
-		pthread_mutex_unlock(&pc.m);
-	}
-	return NULL;
+static int pace_one(void) {
+	uint32_t a = pace_us(), d;
+	int r, tok = 0;
+	if ((r = pc.begin(pc.fb, &tok)) || (r = pc.layer(pc.fb, 0, pc.s, pc.all, pc.all, 0)) || (r = pc.end(pc.fb))) return pc.bad++, pc.err = r;
+	d = pace_us() - a;
+	if (d > pc.worst && d < 10000000u) pc.worst = d;
+	if (d > 2000) pc.slow++;
+	if (pc.went++ && tok - pc.tok > 1 && tok - pc.tok < 100000) pc.others += (unsigned)(tok - pc.tok - 1);
+	pc.tok = tok;
+	return 0;
 }
 static void pace_say(unsigned s) {
-	double hz = pc.p.per ? (double)pc.sec * 256.0 / (double)pc.p.per : 0;
-	out("pace: %u s: %u redraws, %u by the clock of its own; none left %u, errors %u (%x), the longest gap %u us", s, pc.went, pc.alone, pc.none, pc.bad,
-	    (unsigned)pc.err, PACE_ID((uint32_t)pc.gmax));
-	out("pace: %u s: the screen: %.3f pictures a second (%s)", s, hz, pc.waits || pc.vs ? "measured" : "not measured");
-	out("pace: %u s: waits %u, %u to %u us, %u didn't wait, %u errors (%x); VSync signals %u", s, pc.waits, PACE_ID(pc.wmin), PACE_ID(pc.wmax), pc.quick,
-	    pc.werr, (unsigned)pc.werrno, pc.vs);
-	pc.gmax = 0, pc.wmin = pc.wmax = 0;
+	out("pace: %u s: %u redraws, errors %u (%x); the longest took %u us, %u over 2 ms; others' redraws %u; the last one's number %x", s, pc.went, pc.bad,
+	    (unsigned)pc.err, pc.worst, pc.slow, pc.others, (unsigned)pc.tok);
 	(void)fsync(1);
 }
-/* the second one: does it. Writes a byte to beat while the redraws go on */
-static int pace_do(const char *mark, int beat, int free_, void *io) {
+/* the second one: does it. Writes a byte to beat with each redraw */
+static int pace_do(const char *mark, int beat) {
 	void *fw = dlopen("/System/Library/PrivateFrameworks/IOMobileFramebuffer.framework/IOMobileFramebuffer", RTLD_NOW),
 	     *sfl = dlopen("/System/Library/PrivateFrameworks/IOSurface.framework/IOSurface", RTLD_NOW);
-	int (*main_display)(void **), (*default_surface)(void *, int, cfref *), r, vs = 0;
+	int (*main_display)(void **), (*default_surface)(void *, int, cfref *), r;
 	size_t (*width)(cfref), (*height)(cfref);
-	mach_timebase_info_data_t tb;
-	pthread_t t;
-	unsigned i, was = 0, up = 0, dark = 0;
-	double sec;
-	out("pace: gpuprobe %s: iOS 3's picture on the screen, %s", VERSION, free_ ? "60 a second (it didn't go with the screen's clock)" : "on the screen's own clock");
+	unsigned i, up = 0;
+	out("pace: gpuprobe %s: iOS 3's picture on the screen, a redraw each %u ms", VERSION, PACE_US / 1000u);
 	if (!fw || !sfl) return out("pace: can't load IOMobileFramebuffer or IOSurface"), 1;
 #define D(v, l, n) (*(void **)&v = dlsym(l, n))
 	D(main_display, fw, "IOMobileFramebufferGetMainDisplay"), D(default_surface, fw, "IOMobileFramebufferGetLayerDefaultSurface");
 	D(pc.begin, fw, "IOMobileFramebufferSwapBegin"), D(pc.layer, fw, "IOMobileFramebufferSwapSetLayer"), D(pc.end, fw, "IOMobileFramebufferSwapEnd");
-	D(pc.wait, fw, "IOMobileFramebufferSwapWait"), D(width, sfl, "IOSurfaceGetWidth"), D(height, sfl, "IOSurfaceGetHeight");
+	D(width, sfl, "IOSurfaceGetWidth"), D(height, sfl, "IOSurfaceGetHeight");
 #undef D
 	if (!main_display || !default_surface || !pc.begin || !pc.layer || !pc.end || !width || !height) return out("pace: its functions aren't there"), 1;
 	if ((r = main_display(&pc.fb)) || !pc.fb) return out("pace: the screen: error %x", (unsigned)r), 1;
 	if ((r = default_surface(pc.fb, 0, &pc.s)) || !pc.s) return out("pace: the screen's memory: error %x", (unsigned)r), 1;
 	pc.all.x = pc.all.y = 0, pc.all.w = (float)width(pc.s), pc.all.h = (float)height(pc.s);
-	if (mach_timebase_info(&tb) || !tb.numer) return out("pace: no clock"), 1;
-	sec = 1e9 * (double)tb.denom / (double)tb.numer;
-	if (sec < 1e6 || sec > 5e8) return out("pace: a strange clock: %u/%u", tb.numer, tb.denom), 1;
-	pc.sec = (uint32_t)sec, pc.p.per = pc.p.per0 = (uint32_t)(sec * 256.0 / 60.0);
-	pc.use_wait = !free_ && pc.wait;
-	if (pthread_create(&t, NULL, pace_swaps, NULL)) return out("pace: no thread"), 1;
-	if (pc.use_wait && pthread_create(&t, NULL, pace_waits, NULL)) pc.use_wait = 0;
-	for (i = 0;; i++) {
+	for (;; usleep(100000)) { /* the helper's first picture: its mark says "ok" ("drawing" while it draws the first three) */
 		char b[24];
-		usleep(250000);
-		if (!pc.on) { /* the helper's first picture: its mark says "ok" ("drawing" while it draws the first three) */
-			int fd = open(mark, O_RDONLY), n = fd >= 0 ? (int)read(fd, b, sizeof b - 1) : 0;
-			if (fd >= 0) close(fd);
-			b[n > 0 ? n : 0] = 0;
-			if (!strncmp(b, "ok", 2) || (!strncmp(b, "drawing", 7) && ++up > 4)) pc.on = 1, i = 0, out("pace: iOS 3 has a picture: the redraws start");
-			(void)write(beat, "w", 1);
-			continue;
+		int fd = open(mark, O_RDONLY), n = fd >= 0 ? (int)read(fd, b, sizeof b - 1) : 0;
+		if (fd >= 0) close(fd);
+		b[n > 0 ? n : 0] = 0;
+		(void)write(beat, "w", 1);
+		if (!strncmp(b, "ok", 2) || (!strncmp(b, "drawing", 7) && ++up > 8)) break;
+	}
+	out("pace: iOS 3 has a picture: the redraws start");
+	for (i = 1;; i++) {
+		if (!pace_one()) (void)write(beat, "r", 1);
+		else if (pc.err == (int)0xe00002d8u) { /* (no place left: again very soon) */
+			usleep(3000);
+			if (!pace_one()) (void)write(beat, "r", 1);
 		}
-		if (pc.went != was) (void)write(beat, "r", 1);
-		was = pc.went;
-		if (!free_ && (!pc.use_wait || (i > 12 && !pc.waits)) && !vs++) { /* (it doesn't wait here, or never comes back: the signal then) */
-			out("pace: the kernel doesn't wait for the screen: %u quick, %u errors (%x)", pc.quick, pc.werr, (unsigned)pc.werrno);
-			if (pthread_create(&t, NULL, pace_vsync, NULL)) out("pace: no thread for the VSync signal");
-		}
-		{ /* (the power button: the helper makes the light very low, never 0) */
-			long lv = show_light(io, 0);
-			int off = lv >= 0 && lv <= SHOW_DARK + 2;
-			if (off != pc.slow && dark++ < 20) out("pace: %u s: the screen is %s", i >> 2, off ? "off: 10 redraws a second" : "on");
-			pc.slow = off;
-		}
-		if (i == 20 || i == 60 || i == 120 || i == 240 || (i < 7200 && i && !(i & 1023))) pace_say(i >> 2);
+		if (i == 10 || i == 30 || i == 60 || i == 120 || i == 240 || i == 600 || (i < 14400 && !(i & 2047))) pace_say(i >> 1);
+		usleep(PACE_US);
 	}
 }
 /* the first one: starts it, and again if it stops or its redraws do */
@@ -1940,11 +1787,11 @@ static int pace_keep(const char *self, const char *mark) {
 		if (!pace_kid) {
 			snprintf(num, sizeof num, "%d", p[1]);
 			signal(SIGTERM, SIG_DFL), close(p[0]);
-			execl(self, self, "pace-do", mark, num, n ? "free" : NULL, (char *)NULL);
+			execl(self, self, "pace-do", mark, num, (char *)NULL);
 			_exit(127);
 		}
 		close(p[1]);
-		for (quiet = 0; quiet < 3;) { /* (1.5 s without a redraw) */
+		for (quiet = 0; quiet < 5;) { /* (2.5 s without a redraw) */
 			struct pollfd f = {p[0], POLLIN, 0};
 			if (poll(&f, 1, 500) <= 0) {
 				quiet++;
@@ -1953,7 +1800,7 @@ static int pace_keep(const char *self, const char *mark) {
 			if (read(p[0], b, sizeof b) <= 0) break; /* (it ended) */
 			quiet = 0;
 		}
-		out("pace: it %s: started again (%d)", quiet >= 3 ? "stood still" : "ended", n + 1);
+		out("pace: it %s: started again (%d)", quiet >= 5 ? "stood still" : "ended", n + 1);
 		(void)kill(pace_kid, SIGKILL);
 		(void)waitpid(pace_kid, NULL, WNOHANG); /* (never waited for: it may hang in the kernel) */
 		close(p[0]);
@@ -1961,7 +1808,6 @@ static int pace_keep(const char *self, const char *mark) {
 	}
 	return 1;
 }
-
 #endif
 
 int main(int argc, char **argv) {
@@ -1985,7 +1831,7 @@ int main(int argc, char **argv) {
 		return show(argv[2], t, io, argc > 4 ? argv[4] : NULL, argc > 5 && !strcmp(argv[5], "calm"));
 	}
 	if (argc > 2 && !strcmp(argv[1], "pace")) return alarm(0), pace_keep(argv[0], argv[2]); /* (0.1.164) */
-	if (argc > 3 && !strcmp(argv[1], "pace-do")) return alarm(0), pace_do(argv[2], atoi(argv[3]), argc > 4 && !strcmp(argv[4], "free"), io);
+	if (argc > 3 && !strcmp(argv[1], "pace-do")) return alarm(0), pace_do(argv[2], atoi(argv[3]));
 	if (swap_mode) { /* (0.1.33) ios3_boot go: the screen and its swap only, for the helper */
 		out("gpuprobe %s swap: iOS 4's own swap, held back (iOS 4's screen doesn't change)", VERSION);
 		get_class = io ? (kern_return_t(*)(mach_port_t, char *))dlsym(io, "IOObjectGetClass") : NULL;

@@ -5416,7 +5416,7 @@ static mach_port_t sw_port; /* (0.1.75) the swap thread, for how much of the chi
  * iOS's own sound threads do: a little time, on time (THREAD_TIME_CONSTRAINT_POLICY, any program may), and it wakes by
  * the clock, one swap every SW_PERIOD however long the swap took */
 #define SW_PERIOD 18000 /* 55 a second: under the screen's 60 (over it the kernel has no swap left). ios3_boot 0.1.164
-                         * can do the redraws itself, on the screen's own clock (gpuprobe pace), a test */
+                         * and later can do the redraws itself (gpuprobe pace), a test */
 #define SW_RETRY  3000
 static struct {
 	uint64_t (*now)(void);
