@@ -15,9 +15,9 @@ will see the screen, gets seizures or feels sick from flashing lights. To stop i
 It isn't fixed yet. Since 2.90 the old iOS starts with a weaker light (Calm screen, in Settings).
 
 There is a test in Settings, **Fewer flashes** (off at first; iOS 3.1 to 3.1.3 on the iPhone 4). Videos of iOS 3 show single black
-pictures. 55 redraws a second (the usual way), 62, 60 and the screen's own clock (2.91 to 2.93's tests) all flashed. Two of the videos show
-that the flashes come by count: one for every 30 to 48 redraws. So 2.94's test redraws only 2 times a second (`gpuprobe pace`). That hasn't
-been tried on a phone yet: it could flash less, or more.
+pictures. 55 redraws a second (the usual way), 62, 60 and the screen's own clock (2.91 to 2.93's tests) all flashed. 2.94's test
+redraws only 2 times a second (`gpuprobe pace`), and that's worse: the screen stays black and the picture only blinks on. So **leave it off
+in 2.94**. What it showed: each redraw keeps the picture on for about one moment of the screen (1/60 second), so each moment needs its own.
 
 ## What you need
 
