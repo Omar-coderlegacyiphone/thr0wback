@@ -315,7 +315,7 @@ extern launch_data_t launch_msg(const launch_data_t);
 extern int proc_kmsgbuf(void *buffer, uint32_t buffersize) __attribute__((weak_import));
 #endif
 
-#define VERSION   "0.1.165"
+#define VERSION   "0.1.166"
 #define PAGE      18                          /* report lines per screen */
 #define W         40                          /* screen width */
 #define SHIM_IN   "/usr/lib/thr0wback-pid1.dylib" /* in iOS 3 */
@@ -367,10 +367,11 @@ static int calm_get(void) {
 	return b != '0';
 }
 /* (0.1.162) videos of iOS 3, picture by picture: single black pictures. The helper redraws 55 times a second, the screen shows
- * about 60. 62 a second (0.1.162), 60 (0.1.163) and the screen's own clock (0.1.164) blinked too: by count, one for each 30 to
- * 48 redraws. So (0.1.165) few redraws: with this on, gpuprobe ("pace", an iOS 4 program) does two a second, and iOS 3's
- * helper, the same one as always, only draws (its mark says "noswap" from the start). A test: off, unless it was turned on
- * (fast1), for iOS 3.1 to 3.1.3 on the iPhone 4 only */
+ * about 60. 62 a second (0.1.162), 60 (0.1.163) and the screen's own clock (0.1.164) blinked too, and 2 a second (0.1.165) was black
+ * with short blinks of the picture: that report counted 45 swaps a second that weren't ours, whose take the picture off.
+ * So (0.1.166) with this on, gpuprobe ("pace", an iOS 4 program) does the usual 55 a second and finds out whose the others
+ * are; iOS 3's helper, the same one as always, only draws (its mark says "noswap" from the start). A test: off, unless it
+ * was turned on (fast1), for iOS 3.1 to 3.1.3 on the iPhone 4 only */
 static const char *fast_file = "/private/var/root/thr0wback-fast.txt";
 static int fast_get(void) {
 	char b = '0';
@@ -4033,7 +4034,7 @@ static void show_start(void) {
 	L("(test: gpuprobe show %s)\n", strstr(pic, "/private"));
 #endif
 }
-/* (0.1.164) iOS 3's redraws, few (0.1.165: two a second): "gpuprobe pace", outside iOS 3's folder, till the end. If it can't
+/* (0.1.164) iOS 3's redraws, and who else redraws (0.1.166): "gpuprobe pace", outside iOS 3's folder, till the end. If it can't
  * start, the helper redraws itself, as always (its mark is read when it draws its first picture) */
 static void pace_start(void) {
 	char mark[1100];
@@ -8231,7 +8232,7 @@ static void swap_rec(void) {
 	int st, n = 0, fd;
 	if (in3(p, sizeof p, SCR_SWAP)) return;
 	(void)unlink(p); /* (an old one: never sent again) */
-	if (!os2) L("the screen's redraws: %s (0.1.162)\n", sb_pace ? "2 a second, by gpuprobe (the test, on)" : "55 a second, by the helper");
+	if (!os2) L("the screen's redraws: %s (0.1.162)\n", sb_pace ? "55 a second, by gpuprobe (the test, on)" : "55 a second, by the helper");
 	if (access(gpuprobe_bin, X_OK)) {
 		L("iOS 4's swap: not recorded (gpuprobe isn't there)\n");
 		return;
@@ -8665,7 +8666,7 @@ static void W_gpu(int inside) {
 		static char pb[12001];
 		int pn = read_file(pacelog, pb, sizeof pb);
 		if (pn > 0) {
-			WF("\n== iOS 3's redraws, 2 a second, last start (0.1.165) ==\n");
+			WF("\n== iOS 3's redraws, and who else redraws, last start (0.1.166) ==\n");
 			WF("(gpuprobe did them. So the helper's notes say \"not swapped\": that's meant to be, nothing stopped)\n");
 			WA(pb, strlen(pb));
 		}
@@ -12485,7 +12486,7 @@ int main(int argc, char **argv) {
 		       "       ios3_boot erase (deletes iOS 3, asks first)\n"
 		       "       ios3_boot delay0, delay3, delay5, delay10 (seconds before an iOS starts)\n"
 		       "       ios3_boot calm0, calm1 (the old iOS starts with a weaker light: off, on)\n"
-		       "       ios3_boot fast0, fast1 (a test: iOS 3's screen is redrawn 2 times a second, not 55)\n"
+		       "       ios3_boot fast0, fast1 (a test: finds which program makes iOS 3's screen flash)\n"
 		       "       ios3_boot ipas (lists the .ipa files), ipa-<number>-<3, 2, b: both, r: out> (imports one)\n"
 		       "       ios3_boot move (iOS 3 from #5 to a folder, asks first)\n"
 		       "       ios3_boot make (makes iOS 3's space, #5: ios3_disk make, asks first)\n"

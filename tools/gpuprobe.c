@@ -59,7 +59,7 @@
 #include <mach-o/nlist.h>
 #include <mach-o/dyld.h>
 
-#define VERSION   "0.1.165"
+#define VERSION   "0.1.166"
 #define MAX_LINES 240 /* (0.1.72: 140 before; the 32x8 picture and the memories too) */
 #define WORDS     96
 
@@ -1297,6 +1297,8 @@ static int gputest(void *objc) {
 #include <signal.h>
 #include <sys/wait.h>
 #include <poll.h>
+#include <sys/param.h>
+#include <sys/sysctl.h>
 #ifndef SHOW_TEST
 static volatile int show_end;
 static void show_stop(int s) { (void)s, show_end = 1; }
@@ -1691,26 +1693,28 @@ static int show(const char *file, int secs, void *io, const char *pipe_, int cal
 	out("show: done: %d swaps, %d pictures, %d errors; touch: %d events, %d sent, %d lost", sw, pics, bad, tc.n, tc.sent, tc.lost);
 	return 0;
 }
-/* ---------- 0.1.165: "gpuprobe pace <mark file>": iOS 3's picture on the screen, with few redraws ----------
- * Two videos (0.1.163: 60 redraws a second; 0.1.164: on the screen's own clock, and that report), picture by picture: the
- * same single black pictures, whatever the redraws' timing. The times between them, counted in redraws, are the same in
- * both: about 30 to 48, and one more every third time. So they come by count, not by time. What fits: iOS 4's kernel has a
- * place for so many redraws, doesn't get them back (0.1.164: after about a second its SwapWait only ended by giving up;
- * its log is full of "fCommandPool->getCommand(false) returned NULL"), and when the place is full it empties it: black for
- * one picture. The kernel's part is a guess, the counting isn't. The helper draws right in the screen's memory, so a new
- * picture needs no redraw: only something has to keep the picture on. "show" (iOS 1) does that each half second. So does
- * this, with iOS 4's own IOMobileFramebuffer; iOS 3's helper only draws ("noswap" in its mark).
+/* ---------- 0.1.166: "gpuprobe pace <mark file>": who else puts pictures on iOS 3's screen? ----------
+ * 0.1.165 did 2 redraws a second. The screen was black and the picture blinked on for one or two of a video's pictures
+ * each time, though iOS 1's picture stays on with as many (show, above). And its report counted the kernel's swap
+ * numbers: in 60 s 120 were ours and 2583 weren't: about 45 a second, all the time, from 2 or 3 s after the first of ours.
+ * So something else swaps too, and its swap takes our picture off. That fits the rest: at 55 to 62 of ours a second the
+ * kernel has no place left for most of the others' ("fCommandPool->getCommand(false) returned NULL", over and over in those
+ * reports, not in 0.1.165's), and the few that get one are the single black pictures. iOS 4's programs are all stopped
+ * then, SpringBoard's helper did none, and iOS 3 starts its Phone app by itself at about that time. That's a guess, so
+ * this one asks: with the usual 55 redraws a second it lets iOS 3's programs sleep (SIGSTOP), one at a time for 4 s, and
+ * counts the others' swaps. If they stop with one, twice, it's that one. The Phone app then sleeps 2 minutes more (not
+ * while it's in front): the blinks should be gone for that long. Only iOS 3's programs, by name; never a launchd.
  * The program that ios3_boot starts only looks after a second one, which does it: if that one stops or hangs, it's
- * started again: the picture must never stay away */
-#define PACE_US 500000 /* between two redraws */
+ * started again, and whoever slept is woken: the picture must never stay away */
+#define PACE_US 18000 /* between two redraws: the helper's usual 55 a second */
 static struct {
 	void *fb;
 	cfref s;
 	int (*begin)(void *, int *), (*layer)(void *, int, cfref, rect_t, rect_t, int), (*end)(void *);
 	rect_t all;
-	unsigned went, bad, others, slow; /* others: numbers the kernel gave to someone else's redraws; slow: over 2 ms */
+	unsigned went, bad, none, others, late; /* none: no place left; others: numbers the kernel gave to someone else's; late: over 34 ms after the one before */
 	int err, tok;
-	uint32_t worst; /* us: the longest one took */
+	uint32_t last;
 } pc;
 static uint32_t pace_us(void) { /* (its 32 bits go round each 71 minutes: only differences are used) */
 	struct timeval t;
@@ -1718,19 +1722,158 @@ static uint32_t pace_us(void) { /* (its 32 bits go round each 71 minutes: only d
 	return (uint32_t)t.tv_sec * 1000000u + (uint32_t)t.tv_usec;
 }
 static int pace_one(void) {
-	uint32_t a = pace_us(), d;
 	int r, tok = 0;
-	if ((r = pc.begin(pc.fb, &tok)) || (r = pc.layer(pc.fb, 0, pc.s, pc.all, pc.all, 0)) || (r = pc.end(pc.fb))) return pc.bad++, pc.err = r;
-	d = pace_us() - a;
-	if (d > pc.worst && d < 10000000u) pc.worst = d;
-	if (d > 2000) pc.slow++;
+	uint32_t t;
+	if ((r = pc.begin(pc.fb, &tok)) || (r = pc.layer(pc.fb, 0, pc.s, pc.all, pc.all, 0)) || (r = pc.end(pc.fb))) {
+		if (r == (int)0xe00002d8u) pc.none++;
+		else pc.bad++;
+		return pc.err = r;
+	}
+	t = pace_us();
+	if (pc.went && t - pc.last > 34000u) pc.late++;
+	pc.last = t;
 	if (pc.went++ && tok - pc.tok > 1 && tok - pc.tok < 100000) pc.others += (unsigned)(tok - pc.tok - 1);
 	pc.tok = tok;
 	return 0;
 }
+/* on time: as iOS's own sound threads ask (THREAD_TIME_CONSTRAINT_POLICY) */
+static void pace_rt(void) {
+	struct { uint32_t numer, denom; } f = {0, 0};
+	int (*tb)(void *) = (int (*)(void *))dlsym(RTLD_DEFAULT, "mach_timebase_info");
+	int (*pol)(unsigned, unsigned, uint32_t *, unsigned) = (int (*)(unsigned, unsigned, uint32_t *, unsigned))dlsym(RTLD_DEFAULT, "thread_policy_set");
+	unsigned (*me)(void) = (unsigned (*)(void))dlsym(RTLD_DEFAULT, "mach_thread_self");
+	uint32_t v[4], k;
+	int r = -1;
+	if (tb) (void)tb(&f);
+	if (pol && me && f.numer && f.denom && f.numer < 100000 && f.denom < 100000) {
+		k = (uint32_t)(1000.0 * (double)f.denom / (double)f.numer); /* the clock's ticks in a us */
+		if (!k) k = 1;
+		v[0] = PACE_US * k, v[1] = 3000 * k, v[2] = 8000 * k, v[3] = 1;
+		r = pol(me(), 2, v, 4);
+	}
+	out("pace: on time: %s (%x)", r ? "no" : "yes", (unsigned)r);
+}
+#ifndef PACE_TEST
+static int pace_pid(const char *name) { /* iOS 3's program of that name (iOS 4's are all stopped), 0: none */
+	static char b[96 * 1024];
+	int mib[3] = {CTL_KERN, KERN_PROC, KERN_PROC_ALL};
+	size_t n = sizeof b, i;
+	struct kinfo_proc *k = (struct kinfo_proc *)(void *)b;
+	if (sysctl(mib, 3, b, &n, NULL, 0)) return 0;
+	for (i = 0; i + sizeof *k <= n; i += sizeof *k, k++)
+		if (k->kp_proc.p_pid > 1 && !strncmp(k->kp_proc.p_comm, name, MAXCOMLEN - 1)) return k->kp_proc.p_pid;
+	return 0;
+}
+static void pace_sig(int pid, int s) {
+	if (pid > 1) (void)kill(pid, s);
+}
+/* who has the screen open: the programs' names the kernel keeps with each connection to it, if it does (only read) */
+static void pace_who(void) {
+	void *io = dlopen("/System/Library/Frameworks/IOKit.framework/IOKit", RTLD_NOW),
+	     *cf = dlopen("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation", RTLD_NOW);
+	cfref (*matching)(const char *), (*prop)(uint32_t, cfref, cfref, uint32_t), (*str)(cfref, const char *, uint32_t), k, v;
+	uint32_t (*service)(uint32_t, cfref), (*next)(uint32_t), e, it = 0, c;
+	int (*kids)(uint32_t, const char *, uint32_t *), (*cls)(uint32_t, char *), (*rel)(uint32_t), n = 0;
+	unsigned char (*cstr)(cfref, char *, long, uint32_t);
+	unsigned long (*type)(cfref), (*str_t)(void);
+	void (*cfrel)(cfref);
+	if (!io || !cf) return;
+#define D(v, l, n) (*(void **)&v = dlsym(l, n))
+	D(matching, io, "IOServiceMatching"), D(service, io, "IOServiceGetMatchingService"), D(next, io, "IOIteratorNext"), D(rel, io, "IOObjectRelease");
+	D(prop, io, "IORegistryEntryCreateCFProperty"), D(kids, io, "IORegistryEntryGetChildIterator"), D(cls, io, "IOObjectGetClass");
+	D(str, cf, "CFStringCreateWithCString"), D(cstr, cf, "CFStringGetCString"), D(type, cf, "CFGetTypeID"), D(str_t, cf, "CFStringGetTypeID"), D(cfrel, cf, "CFRelease");
+#undef D
+	if (!matching || !service || !next || !rel || !prop || !kids || !cls || !str || !cstr || !type || !str_t || !cfrel) return;
+	if (!(e = service(0, matching("AppleCLCD"))) || kids(e, "IOService", &it) || !it) {
+		out("pace: who has the screen open: can't look");
+		return;
+	}
+	k = str(NULL, "IOUserClientCreator", 0x08000100);
+	while ((c = next(it)) && n++ < 24) {
+		char cn[128] = "?", who[64] = "(no name)";
+		(void)cls(c, cn);
+		if (k && (v = prop(c, k, NULL, 0))) {
+			if (type(v) == str_t()) (void)cstr(v, who, sizeof who, 0x08000100);
+			cfrel(v);
+		}
+		out("pace: the screen's connection %d: %.60s, %s", n, cn, who);
+		(void)rel(c);
+	}
+	if (k) cfrel(k);
+	(void)rel(it), (void)rel(e);
+}
+#endif
+static const char *const pace_all[] = {"MobilePhone", "mediaserverd", "voiced", "accessoryd", "ptpd", "fairplayd", "lockdownd", "configd", "SpringBoard"};
+#define N_PACE_ALL (sizeof pace_all / sizeof *pace_all)
+static void pace_wake(void) { /* (a second one that stopped may have left one asleep) */
+	unsigned i;
+	for (i = 0; i < N_PACE_ALL; i++) pace_sig(pace_pid(pace_all[i]), SIGCONT);
+}
+static int pace_front(const char *mark) { /* the pid SpringBoard's helper says is in front; 0: none (the home or lock screen) */
+	char p[256], b[32];
+	size_t n = strlen(mark);
+	int fd, r;
+	if (n < 10 || n >= sizeof p || strcmp(mark + n - 10, "screen.txt")) return 0;
+	memcpy(p, mark, n - 10), memcpy(p + n - 10, "front.txt", 10);
+	if ((fd = open(p, O_RDONLY)) < 0) return 0;
+	r = (int)read(fd, b, sizeof b - 1);
+	close(fd);
+	b[r > 0 ? r : 0] = 0;
+	return atoi(b);
+}
+#define PACE_MS(x) ((x) * 1000u)
+/* one step of the question, after each redraw. st: 0 wait, 1 count with all awake, 2 one asleep (settles), 3 count with it
+ * asleep, 4 all awake again (settles), 5 the guilty one sleeps on, 6 done */
+static struct { int st, pid, twice, tries; unsigned k, from, base; uint32_t at; } pq;
+static void pace_to(int st, uint32_t now) { pq.st = st, pq.at = now, pq.from = pc.others; }
+static void pace_ask(const char *mark) {
+	uint32_t now = pace_us(), ago = now - pq.at;
+	unsigned n = pc.others - pq.from;
+	if (pq.st == 6) return;
+	if (!pq.at) {
+		pace_to(0, now);
+		return;
+	}
+	if (pq.st == 0 && ago > PACE_MS(12000)) pace_who(), pace_to(1, pace_us());
+	else if (pq.st == 1 && ago > PACE_MS(4000)) {
+		pq.base = n;
+		if (n < 5) { /* too few to tell */
+			out("pace: others' redraws in 4 s: %u: too few to look for whose", n);
+			pace_to(++pq.tries < 8 ? 0 : 6, now);
+			return;
+		}
+		for (pq.pid = 0; pq.k < N_PACE_ALL; pq.k++) { /* the next one that runs and isn't in front */
+			pq.pid = pace_pid(pace_all[pq.k]);
+			if (pq.pid > 1 && pace_front(mark) != pq.pid) break;
+			pq.pid = 0;
+		}
+		if (!pq.pid) {
+			out("pace: others' redraws in 4 s: %u, but they stopped with none of iOS 3's programs", n);
+			pq.st = 6;
+			return;
+		}
+		pace_sig(pq.pid, SIGSTOP), pace_to(2, now);
+	} else if (pq.st == 2 && ago > PACE_MS(500)) pace_to(3, now);
+	else if (pq.st == 3 && ago > PACE_MS(4000)) {
+		int it = n * 4 <= pq.base;
+		out("pace: others' redraws in 4 s: %u; with %s asleep: %u%s", pq.base, pace_all[pq.k], n, !it ? "" : pq.twice ? ": IT'S THAT ONE (twice)" : ": it could be that one");
+		if (it && pq.twice && !pq.k) {
+			out("pace: %s sleeps 2 minutes more: no blinks now?", pace_all[pq.k]);
+			pace_to(5, now);
+			return;
+		}
+		pace_sig(pq.pid, SIGCONT);
+		if (it && pq.twice) pq.st = 6;
+		else pq.twice = it, pq.k += !it, pace_to(4, now);
+	} else if (pq.st == 4 && ago > PACE_MS(1500)) pace_to(1, now);
+	else if (pq.st == 5 && (ago > PACE_MS(120000) || pace_front(mark) == pq.pid)) {
+		pace_sig(pq.pid, SIGCONT), pq.st = 6;
+		out("pace: %s awake again after %u s: others' redraws while it slept: %u", pace_all[pq.k], (unsigned)((double)ago / 1e6), n);
+	}
+}
 static void pace_say(unsigned s) {
-	out("pace: %u s: %u redraws, errors %u (%x); the longest took %u us, %u over 2 ms; others' redraws %u; the last one's number %x", s, pc.went, pc.bad,
-	    (unsigned)pc.err, pc.worst, pc.slow, pc.others, (unsigned)pc.tok);
+	out("pace: %u s: %u redraws, %u late (over 34 ms), %u with no place left, %u errors (%x); others' redraws %u", s, pc.went, pc.late, pc.none, pc.bad,
+	    (unsigned)pc.err, pc.others);
 	(void)fsync(1);
 }
 /* the second one: does it. Writes a byte to beat with each redraw */
@@ -1739,8 +1882,10 @@ static int pace_do(const char *mark, int beat) {
 	     *sfl = dlopen("/System/Library/PrivateFrameworks/IOSurface.framework/IOSurface", RTLD_NOW);
 	int (*main_display)(void **), (*default_surface)(void *, int, cfref *), r;
 	size_t (*width)(cfref), (*height)(cfref);
-	unsigned i, up = 0;
-	out("pace: gpuprobe %s: iOS 3's picture on the screen, a redraw each %u ms", VERSION, PACE_US / 1000u);
+	unsigned up = 0, s = 0, said = 0;
+	uint32_t next, sec;
+	out("pace: gpuprobe %s: iOS 3's picture on the screen, 55 redraws a second, and who else redraws", VERSION);
+	pace_wake();
 	if (!fw || !sfl) return out("pace: can't load IOMobileFramebuffer or IOSurface"), 1;
 #define D(v, l, n) (*(void **)&v = dlsym(l, n))
 	D(main_display, fw, "IOMobileFramebufferGetMainDisplay"), D(default_surface, fw, "IOMobileFramebufferGetLayerDefaultSurface");
@@ -1760,14 +1905,24 @@ static int pace_do(const char *mark, int beat) {
 		if (!strncmp(b, "ok", 2) || (!strncmp(b, "drawing", 7) && ++up > 8)) break;
 	}
 	out("pace: iOS 3 has a picture: the redraws start");
-	for (i = 1;; i++) {
+	pace_rt();
+	next = sec = pace_us();
+	for (;;) {
+		uint32_t now;
 		if (!pace_one()) (void)write(beat, "r", 1);
 		else if (pc.err == (int)0xe00002d8u) { /* (no place left: again very soon) */
 			usleep(3000);
 			if (!pace_one()) (void)write(beat, "r", 1);
 		}
-		if (i == 10 || i == 30 || i == 60 || i == 120 || i == 240 || i == 600 || (i < 14400 && !(i & 2047))) pace_say(i >> 1);
-		usleep(PACE_US);
+		pace_ask(mark);
+		now = pace_us();
+		while (now - sec >= 1000000u && now - sec < 0x80000000u) {
+			sec += 1000000u, s++;
+			if ((s == 5 || s == 15 || s == 30 || s == 60 || s == 120 || !(s & 255)) && said++ < 40) pace_say(s);
+		}
+		next += PACE_US;
+		if (next - now > PACE_US) next = now; /* (late: now, and on from here) */
+		else usleep(next - now);
 	}
 }
 /* the first one: starts it, and again if it stops or its redraws do */
@@ -1775,6 +1930,7 @@ static volatile pid_t pace_kid;
 static void pace_stop(int s) {
 	(void)s;
 	if (pace_kid > 1) (void)kill(pace_kid, SIGKILL);
+	pace_wake();
 	_exit(0);
 }
 static int pace_keep(const char *self, const char *mark) {
