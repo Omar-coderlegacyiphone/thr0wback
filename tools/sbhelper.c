@@ -341,16 +341,18 @@ static void note_from(const uint32_t *from, int n, const char *how, ...) {
 
 /* the iPhone 4's model names, and the 3GS's it's told instead where it is (the same lengths) */
 #ifdef IOS2 /* (0.1.93) built for iOS 2.2.1 (ios2glue/build.sh): it knows the iPhone 3G, N82AP, iPhone1,2 */
-static const char *const model_names[2][2] = {{"N90AP", "N82AP"}, {"iPhone3,1", "iPhone1,2"}};
+static const char *const model_names[3][2] = {{"N90AP", "N82AP"}, {"iPhone3,1", "iPhone1,2"}, {"N81AP", "N82AP"}};
 #else
-static const char *const model_names[2][2] = {{"N90AP", "N88AP"}, {"iPhone3,1", "iPhone2,1"}};
+static const char *const model_names[3][2] = {{"N90AP", "N88AP"}, {"iPhone3,1", "iPhone2,1"}, {"N81AP", "N88AP"}};
 #endif
+/* (N81AP: the iPod touch 4, the same chip and screen, never tried yet. Its other name, iPod4,1, is shorter than the 3GS's,
+ * so it stays as it is in the kernel's own list; sysctl and uname tell the 3GS's) */
 
 /* in p[0..n): the iPhone 4's names made the 3GS's (dry: only counted); how many */
 static int fake_bytes(uint8_t *p, size_t n, int dry) {
 	size_t i, k, l;
 	int c = 0;
-	for (k = 0; k < 2; k++)
+	for (k = 0; k < 3; k++)
 		for (l = strlen(model_names[k][0]), i = 0; i + l <= n; i++)
 			if (!memcmp(p + i, model_names[k][0], l)) {
 				if (!dry) memcpy(p + i, model_names[k][1], l);
@@ -2873,7 +2875,7 @@ static int t_uname(struct utsname *u) {
 	tr_ev("uname");
 	if (!ready || r || !u || busy()) return r;
 	nf = callers(f, 8);
-	if (fake_model && !strcmp(u->machine, model_names[1][0])) {
+	if (fake_model && (!strcmp(u->machine, model_names[1][0]) || !strcmp(u->machine, "iPod4,1"))) {
 		memcpy(u->machine, model_names[1][1], strlen(model_names[1][1]) + 1);
 		note_from(f, nf, "uname: told it %s", u->machine);
 	} else
