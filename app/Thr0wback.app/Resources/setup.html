@@ -123,13 +123,15 @@ html,body{height:100%;margin:0;padding:0;background:#1c1d1f;overflow:hidden;-web
 #x_rows .rs,#x_rows2 .rs{top:21px;font-size:11px}
 #x_rows .chev,#x_rows2 .chev{top:9px}
 #x_rows .row,#x_rows2 .row{height:29px} /* 2.14: five rows in Extras (iOS 2 too); 2.79: in Tools too */
+#x_rows .row{height:27px} /* 2.88: six */
+#x_rows{top:53px} #x_rows .rs{top:16px}
 #x_rows .rt,#x_rows2 .rt{top:1px;font-size:15px}
 #x_rows .rs,#x_rows2 .rs{top:17px;font-size:10px}
 #x_rows .chev,#x_rows2 .chev{top:5px}
 #r_del .rt{color:#d0021b}
 #r_del.down .rt{color:#fff}
 .row.down .chev{color:#fff}
-#x_box{position:absolute;left:10px;top:218px;width:296px;height:210px;-webkit-border-radius:8px;border:1px solid rgba(255,255,255,0.18);background:rgba(0,0,0,0.78)}
+#x_box{position:absolute;left:10px;top:223px;width:296px;height:205px;-webkit-border-radius:8px;border:1px solid rgba(255,255,255,0.18);background:rgba(0,0,0,0.78)}
 #x_status{position:absolute;left:10px;top:8px;width:276px;height:32px;overflow:hidden;font-size:13px;line-height:16px;font-weight:bold;color:#fff}
 #x_url{position:absolute;left:8px;top:43px;width:278px;display:none;-webkit-border-radius:6px;background:rgba(255,214,10,0.16);border:1px solid rgba(255,214,10,0.55);padding:4px 0}
 #x_url_a{font-size:11px;color:#fff;text-align:center}
@@ -223,6 +225,7 @@ html,body{height:100%;margin:0;padding:0;background:#1c1d1f;overflow:hidden;-web
   <div id="x_page"> <!-- 1.15: what slides when Tools comes in or goes (the bar stays) -->
   <div id="x_rows">
    <div class="row first" id="r_ipa"><div class="rt">Import IPA</div><div class="rs">put an app in iOS 3 or iOS 2</div><div class="chev">&rsaquo;</div></div>
+   <div class="row" id="r_share"><div class="rt">Shared folder</div><div class="rs">the same files in iOS 4 and iOS 3</div><div class="chev">&rsaquo;</div></div>
    <div class="row" id="r_prep"><div class="rt">Get iOS 3 ready</div><div class="rs">needed once (or when asked)</div><div class="chev">&rsaquo;</div></div>
    <div class="row" id="r_delay"><div class="rt">Start timer</div><div class="rs" id="r_delay_s">how long after the slide an iOS starts</div><div class="chev">&rsaquo;</div></div>
    <div class="row" id="r_del"><div class="rt">Delete iOS 3</div><div class="rs">erase it from this iPhone</div><div class="chev">&rsaquo;</div></div>
@@ -527,7 +530,7 @@ html,body{height:100%;margin:0;padding:0;background:#1c1d1f;overflow:hidden;-web
     }
   }
   function setRows(){
-    var ids=["r_ipa","r_web","r_map","r_prep","r_delay","r_del","r_new","r_info","r_disk","r_log"], i;
+    var ids=["r_ipa","r_share","r_web","r_map","r_prep","r_delay","r_del","r_new","r_info","r_disk","r_log"], i;
     for(i=0;i<ids.length;i++)cls($(ids[i]),"off",!!busy);
     cls($("x_done"),"off",busy==="prep"||busy==="erase"||/^ipa-/.test(busy||""));
     show("x_stop",busy==="web"||busy==="map");
@@ -1011,6 +1014,12 @@ html,body{height:100%;margin:0;padding:0;background:#1c1d1f;overflow:hidden;-web
   var DL=[0,3,5,10], delay=5;
   function dlName(n){ return n?n+" seconds":"Instantly"; }
   function dlSet(n){ if(n===null||!/^\d+$/.test(n))return; delay=+n; say("r_delay_s","after the slide: "+dlName(delay).toLowerCase()); }
+  /* 2.88: the shared folder (ios3_boot keeps the two the same at each start of iOS 3 and each status) */
+  tap($("r_share"),function(){
+    if(busy)return;
+    still("x_status","Shared folder: iOS 4 and iOS 3.");
+    lines=["1. In iOS 4, put files in:","/var/mobile/Media/Shared","(iFile or a computer)","2. Start iOS 3, open Shared.","","From iOS 3 back to iOS 4:","just open Thr0wback again."]; render();
+  });
   tap($("r_delay"),function(){
     var it=[], i;
     if(busy)return;

@@ -315,7 +315,7 @@ extern launch_data_t launch_msg(const launch_data_t);
 extern int proc_kmsgbuf(void *buffer, uint32_t buffersize) __attribute__((weak_import));
 #endif
 
-#define VERSION   "0.1.159"
+#define VERSION   "0.1.160"
 #define PAGE      18                          /* report lines per screen */
 #define W         40                          /* screen width */
 #define SHIM_IN   "/usr/lib/thr0wback-pid1.dylib" /* in iOS 3 */
@@ -4005,6 +4005,9 @@ static void nostart_note(const char *err) {
 	if (n >= (int)sizeof f) n = sizeof f - 1;
 	if ((fd = open(nostart, O_WRONLY | O_CREAT | O_TRUNC, 0644)) >= 0) (void)write_all(fd, f, (size_t)n), fsync(fd), close(fd);
 }
+static void shared_go(void);
+static void shared_sync(void);
+static char sh_note[160];
 static int go(void) {
 	static proc_t_ base[1024];
 	char err[1200] = "", when[32], names[600] = "";
@@ -4112,6 +4115,7 @@ static int go(void) {
 		snprintf(err, sizeof err, "can't write %s: %s", PREP_FILE, strerror(errno));
 		goto not_started;
 	}
+	if (!os2) shared_go(); /* (0.1.160) */
 	sb_keep();
 	(void)unlink(nostart);
 	{ /* (0.1.93) which iOS this start is: the report reads its logs */
@@ -4129,6 +4133,7 @@ static int go(void) {
 	L("started %s (%s): %s%s\n", when, VERSION, os_full, os2 || os3f ? ", in its folder" : "");
 	L("on: %s, iOS 4 %s (0.1.159)\n", dev_name(), dev_build());
 	L("SpringBoard helper: %s\n", sb_res);
+	if (!os2) L("shared folder: %s (0.1.160)\n", sh_note[0] ? sh_note : "not there");
 	if (!os2) net_ready();
 	if (os2) L("iOS 2: loader: %s, memory translator: %s (0.1.101)\n", dyld_now, vmx_ok ? "on" : "off");
 	{
@@ -10188,6 +10193,10 @@ static int status_cmd(void) {
 	printf("running: %s\n", inst_lock_get(0) ? "no" : "yes");
 	printf("delay: %d\n", delay_get()); /* (0.1.150) */
 	printf("device: %s %s\n", dev_name(), dev_build()); /* (0.1.159) */
+	if (!os2 && os3f && s2_ok && !w && inst_lock_get(0)) { /* (0.1.160) what iOS 3 left in the shared folder, back in iOS 4 */
+		shared_sync();
+		if (sh_note[0]) printf("shared: %s\n", sh_note);
+	}
 	if (!disk5_there()) { /* (0.1.80) no #5 yet: can it be made (ios3_disk's own read-only checks)? */
 		const char *argv[] = {t_disk, NULL};
 		static char out[16384];
@@ -10993,6 +11002,184 @@ static void ipa_fresh(void) {
 	char p[1100];
 	if (!in3(p, sizeof p, "/private/var/mobile/Library/Caches/com.apple.mobile.installation.plist")) (void)unlink(p);
 	if (!in3(p, sizeof p, "/private/var/mobile/Documents") && !mkdir(p, 0755) && lchown(p, 501, 501)) { /* (it stays root's then) */ }
+}
+
+/* ---------- (0.1.160) the shared folder: one folder in iOS 4 and in iOS 3 ----------
+ * /private/var/mobile/Media/Shared is in both. iOS 3 only sees its own folder, so its Shared can't be iOS 4's: at each start
+ * of iOS 3, and each time the app opens in iOS 4, what's new on one side gets a second name on the other (a hard link: the
+ * same file, no space used; iOS 3 on #5 gets a copy). What was the same last time is written down inside iOS 3's folder, so
+ * something deleted on one side goes on the other too, but only if it wasn't changed since. Links and names that start with
+ * a dot are never touched. In iOS 3 the app Shared (shared/) shows it */
+static const char *shared4 = "/private/var/mobile/Media/Shared", *shared_src = "/usr/libexec/thr0wback/Shared.app";
+#define SHARED3 "/private/var/mobile/Media/Shared"
+#define SHARED_LIST "/Thr0wback/shared.txt"
+#define SHARED_MAX 3000
+static char *sh_was;    /* the names that were the same last time, "\nname\n..." (NULL: no list) */
+static time_t sh_at;    /* and when */
+static int sh_new, sh_gone, sh_bad, sh_n;
+static char sh_note[160];
+static int sh_had(const char *rel) {
+	char k[1100];
+	return sh_was && snprintf(k, sizeof k, "\n%s\n", rel) < (int)sizeof k && strstr(sh_was, k) != NULL;
+}
+static int sh_mkdir(const char *p) { /* iOS's own user's, as everything in Media */
+	if (mkdir(p, 0755)) return errno == EEXIST ? 0 : -1;
+	if (lchown(p, 501, 501)) { /* (it stays root's then: it can still be read) */ }
+	return 0;
+}
+static int sh_put(const char *a, const char *b, const struct stat *st) { /* file a as b too */
+	struct timeval t[2];
+	if (!(st->st_mode & S_IROTH)) (void)chmod(a, (st->st_mode & 07777) | 0444);
+	if (!link(a, b)) return 0;
+	if (errno != EXDEV || st->st_size > (50 << 20) || copy_file(a, b, 0644, 501, 501)) return -1;
+	memset(t, 0, sizeof t), t[0].tv_sec = t[1].tv_sec = st->st_mtime;
+	(void)utimes(b, t);
+	return 0;
+}
+/* folder a/rel against b/rel: what's in a. out: where the names go (the last round) */
+static void sh_walk(const char *a, const char *b, const char *rel, int depth, FILE *out) {
+	char pa[1100], pb[1100], rl[1100];
+	struct dirent *e;
+	struct stat sa, sb;
+	DIR *d;
+	if (snprintf(pa, sizeof pa, "%s/%s", a, rel) >= (int)sizeof pa || !(d = opendir(pa))) return;
+	while ((e = readdir(d))) {
+		size_t l = strlen(e->d_name);
+		int there;
+		if (e->d_name[0] == '.' || strchr(e->d_name, '\n') || (l > 14 && !strcmp(e->d_name + l - 14, ".thr0wback-new"))) continue;
+		if (snprintf(rl, sizeof rl, "%s%s%s", rel, rel[0] ? "/" : "", e->d_name) >= (int)sizeof rl ||
+		    snprintf(pa, sizeof pa, "%s/%s", a, rl) >= (int)sizeof pa || snprintf(pb, sizeof pb, "%s/%s", b, rl) >= (int)sizeof pb || lstat(pa, &sa)) {
+			sh_bad++;
+			continue;
+		}
+		if (!S_ISDIR(sa.st_mode) && !S_ISREG(sa.st_mode)) continue;
+		if (++sh_n > 3 * SHARED_MAX) break;
+		there = !lstat(pb, &sb);
+		if (S_ISDIR(sa.st_mode)) {
+			if (depth > 5) { sh_bad++; continue; }
+			if (there && !S_ISDIR(sb.st_mode)) { sh_bad++; continue; } /* (a file with the folder's name: both stay) */
+			if (!there && !sh_had(rl) && (out || sh_mkdir(pb))) { sh_bad++; continue; }
+			if (!there && sh_had(rl) && !out) { /* deleted there: what's in it and wasn't changed goes, then the folder if it's empty */
+				sh_walk(a, b, rl, depth + 1, out);
+				if (lstat(pb, &sb) && !rmdir(pa)) sh_gone++;
+				continue;
+			}
+			if (out && there) fprintf(out, "%s\n", rl);
+			sh_walk(a, b, rl, depth + 1, out);
+			continue;
+		}
+		if (out) {
+			if (there && S_ISREG(sb.st_mode)) fprintf(out, "%s\n", rl);
+			continue;
+		}
+		if (!there) {
+			char *s;
+			if (sh_had(rl) && sa.st_mtime <= sh_at) { /* deleted there */
+				if (unlink(pa)) sh_bad++;
+				else sh_gone++;
+				continue;
+			}
+			for (s = pb + strlen(b) + 1; (s = strchr(s, '/')); s++) { *s = 0; (void)sh_mkdir(pb); *s = '/'; } /* (its folder was deleted there) */
+			if (sh_put(pa, pb, &sa)) sh_bad++;
+			else sh_new++;
+			continue;
+		}
+		if (!S_ISREG(sb.st_mode) || (sa.st_dev == sb.st_dev && sa.st_ino == sb.st_ino) || (sa.st_mtime == sb.st_mtime && sa.st_size == sb.st_size)) continue;
+		if (sa.st_mtime < sb.st_mtime) continue; /* (the other round does it) */
+		{ /* changed here: it takes the other's place. The other was changed too: it stays, as name.old */
+			char old[1110], nw[1120];
+			snprintf(old, sizeof old, "%s.old", pb), snprintf(nw, sizeof nw, "%s.thr0wback-new", pb);
+			(void)unlink(nw);
+			if (sh_put(pa, nw, &sa)) { sh_bad++; continue; }
+			if ((!sh_was || !sh_had(rl) || sb.st_mtime > sh_at) && rename(pb, old)) { (void)unlink(nw), sh_bad++; continue; }
+			if (rename(nw, pb)) sh_bad++;
+			else sh_new++;
+		}
+	}
+	closedir(d);
+}
+static int sh_dir(const char *p) { struct stat st; return !lstat(p, &st) && S_ISDIR(st.st_mode); }
+static void shared_sync(void) {
+	static const char *const up[] = {"/private/var/mobile", "/private/var/mobile/Media"};
+	char b[1100], lf[1100], tmp[1200], up4[1100], *s;
+	int had4 = sh_dir(shared4), had3, i;
+	struct stat st;
+	long n;
+	FILE *f;
+	sh_new = sh_gone = sh_bad = sh_n = 0, sh_note[0] = 0;
+	snprintf(up4, sizeof up4, "%s", shared4);
+	if ((s = strrchr(up4, '/'))) *s = 0;
+	if (in3(b, sizeof b, SHARED3) || in3(lf, sizeof lf, SHARED_LIST) || !sh_dir(up4)) return;
+	for (i = 0; i < 2; i++)
+		if (in3(tmp, sizeof tmp, up[i]) || (!sh_dir(tmp) && (i == 0 || sh_mkdir(tmp)))) return;
+	had3 = sh_dir(b);
+	if (sh_mkdir(shared4) || sh_mkdir(b) || !sh_dir(shared4) || !sh_dir(b)) { snprintf(sh_note, sizeof sh_note, "its folder can't be made"); return; }
+	if (!had4) { /* the first time: says what it's for */
+		static const char hi[] = "This is the shared folder.\n\nIn iOS 4: put files in /var/mobile/Media/Shared (with iFile or a computer).\n"
+		                         "In iOS 3: open the app Shared. They're there.\n\nIt works the other way too.\n";
+		int fd;
+		snprintf(tmp, sizeof tmp, "%s/Read me.txt", shared4);
+		if ((fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL, 0644)) >= 0) {
+			(void)write_all(fd, hi, sizeof hi - 1);
+			if (fchown(fd, 501, 501)) { /* (root's then) */ }
+			close(fd);
+		}
+	}
+	/* one of the two is new: nothing was deleted, it's only empty */
+	if (had4 && had3 && !stat(lf, &st) && st.st_size < (4 << 20) && (sh_was = malloc((size_t)st.st_size + 2))) {
+		sh_was[0] = '\n', n = read_file(lf, sh_was + 1, (size_t)st.st_size + 1);
+		if (n < 0) free(sh_was), sh_was = NULL;
+		sh_at = st.st_mtime;
+	}
+	sh_walk(shared4, b, "", 0, NULL);
+	if (sh_n <= 3 * SHARED_MAX) sh_n = 0, sh_walk(b, shared4, "", 0, NULL);
+	free(sh_was), sh_was = NULL;
+	(void)unlink(lf);
+	if (sh_n > 3 * SHARED_MAX) { snprintf(sh_note, sizeof sh_note, "too many files (more than %d)", SHARED_MAX); return; }
+	sh_n = 0;
+	if (in3(tmp, sizeof tmp, "/Thr0wback") || (!sh_dir(tmp) && mkdir(tmp, 0755))) return;
+	snprintf(tmp, sizeof tmp, "%s.new", lf);
+	if ((f = fopen(tmp, "w"))) {
+		int e;
+		sh_walk(shared4, b, "", 0, f);
+		e = fflush(f) || fsync(fileno(f)) || ferror(f);
+		if (fclose(f) || e || rename(tmp, lf)) (void)unlink(tmp);
+	}
+	snprintf(sh_note, sizeof sh_note, "%d in it, %d new, %d deleted%s", sh_n, sh_new, sh_gone, sh_bad ? ", some couldn't be shared" : "");
+}
+/* the app Shared into iOS 3 (again when it's a newer one). 1: there */
+static int shared_app(void) {
+	static const char *const fs[] = {"Info.plist", "Icon.png", "Shared", NULL};
+	static char x[262144], y[262144];
+	char a[1100], b[1100];
+	struct stat st;
+	long n, m;
+	int i, nw = 0;
+	if (in3(b, sizeof b, "/Applications/Shared.app")) return 0;
+	if (!lstat(b, &st)) { /* another app with this name: never touched */
+		if (!S_ISDIR(st.st_mode) || in3(b, sizeof b, "/Applications/Shared.app/Info.plist") ||
+		    (read_file(b, x, sizeof x) > 0 && !strstr(x, "com.thr0wback.shared"))) return 0;
+	} else if (stat(shared_src, &st) || mkdir(b, 0755)) return 0;
+	for (i = 0; fs[i]; i++) {
+		int fa, fb, same = 0;
+		char rel[100];
+		snprintf(a, sizeof a, "%s/%s", shared_src, fs[i]), snprintf(rel, sizeof rel, "/Applications/Shared.app/%s", fs[i]);
+		if (in3(b, sizeof b, rel)) return 0;
+		if ((fa = open(a, O_RDONLY)) < 0) return 0;
+		n = read(fa, x, sizeof x), close(fa);
+		if ((fb = open(b, O_RDONLY)) >= 0) m = read(fb, y, sizeof y), close(fb), same = n > 0 && n == m && !memcmp(x, y, (size_t)n);
+		if (same) continue;
+		if (copy_file(a, b, i == 2 ? 0755 : 0644, 0, 0)) return 0;
+		nw = 1;
+	}
+	if (nw) ipa_fresh();
+	return 1;
+}
+static void shared_go(void) { /* at iOS 3's start: never stops it */
+	int app = shared_app();
+	shared_sync();
+	printf("Shared folder: %s\n", sh_note[0] ? sh_note : "not there");
+	(void)app;
 }
 static int ipa_ok_cmd(const char *c) { /* ipa-<0 to 39>-<3, 2, b or r> */
 	int n = 0;
@@ -12131,6 +12318,11 @@ int main(int argc, char **argv) {
 			snprintf(tu, sizeof tu, "%s/t_unpack", argv[1]), t_unpack = tu;
 			snprintf(tk, sizeof tk, "%s/t_disk", argv[1]), t_disk = tk;
 			inst_var = argv[1];
+			{
+				static char s4[1024], ss[1024];
+				snprintf(s4, sizeof s4, "%s/Media/Shared", argv[1]), shared4 = s4;
+				snprintf(ss, sizeof ss, "%s/Shared.app", argv[1]), shared_src = ss;
+			}
 			if (getenv("TEST_HOST")) inst_host = getenv("TEST_HOST");
 			if (getenv("TEST_PORT")) inst_port = getenv("TEST_PORT");
 			if (getenv("TEST_IPSW_SIZE")) inst_size = strtoull(getenv("TEST_IPSW_SIZE"), NULL, 10);

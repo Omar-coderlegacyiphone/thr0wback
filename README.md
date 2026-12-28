@@ -5,7 +5,7 @@
 Apple never made these for the iPhone 4. Thr0wback starts them anyway: pick one, then slide to start. To go back
 to iOS 4, hold Power and Home for 10 seconds.
 
-Made by Omar. Free, and still a beta. This page is about version **2.87**
+Made by Omar. Free, and still a beta. This page is about version **2.88**
 ([what's new](https://omar-coderlegacyiphone.github.io/Cydia-repo/thr0wback.html)).
 
 ## What you need
@@ -41,6 +41,12 @@ it's on the phone already, there's no download. This is new in 2.84 and not test
 | iOS 1 | 1.0, 1.0.1, 1.0.2, 1.1.1, 1.1.2, 1.1.3, 1.1.4 | 1.0: lock screen |
 
 The others can be installed, but nobody has started them on a phone yet. They may not work.
+
+## The shared folder
+
+New in 2.88 and not tried on a phone yet. `/var/mobile/Media/Shared` is the same folder in iOS 4 and in iOS 3. Put a file there
+in iOS 4 (with iFile or a computer), start iOS 3, and open the app **Shared**. For files from iOS 3, open Thr0wback again in
+iOS 4. Delete a file on one side and it's gone on both. For iOS 3 only.
 
 ## What works
 
@@ -85,6 +91,7 @@ The startup files, the kernel and the baseband aren't changed.
   - `gpuprobe.c`: shows iOS 1's picture on the screen, and tests the screen
   - `ios2glue/`: builds the helpers for iOS 2, iOS 1 and iOS 3.0
 - `app/`: the Thr0wback app
+- `shared/`: Shared, the iOS 3 app that shows the shared folder
 - `hfs_resize/`, `serve_file/`: small extra tools
 
 ## Build
