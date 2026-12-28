@@ -315,7 +315,7 @@ extern launch_data_t launch_msg(const launch_data_t);
 extern int proc_kmsgbuf(void *buffer, uint32_t buffersize) __attribute__((weak_import));
 #endif
 
-#define VERSION   "0.1.166"
+#define VERSION   "0.1.167"
 #define PAGE      18                          /* report lines per screen */
 #define W         40                          /* screen width */
 #define SHIM_IN   "/usr/lib/thr0wback-pid1.dylib" /* in iOS 3 */
@@ -370,7 +370,7 @@ static int calm_get(void) {
  * about 60. 62 a second (0.1.162), 60 (0.1.163) and the screen's own clock (0.1.164) blinked too, and 2 a second (0.1.165) was black
  * with short blinks of the picture: that report counted 45 swaps a second that weren't ours, whose take the picture off.
  * So (0.1.166) with this on, gpuprobe ("pace", an iOS 4 program) does the usual 55 a second and finds out whose the others
- * are; iOS 3's helper, the same one as always, only draws (its mark says "noswap" from the start). A test: off, unless it
+ * are (0.1.166: only SpringBoard and gpuprobe have the screen open; 0.1.167: SpringBoard first, then which of its threads); iOS 3's helper, the same one as always, only draws (its mark says "noswap" from the start). A test: off, unless it
  * was turned on (fast1), for iOS 3.1 to 3.1.3 on the iPhone 4 only */
 static const char *fast_file = "/private/var/root/thr0wback-fast.txt";
 static int fast_get(void) {
@@ -8646,6 +8646,38 @@ static int W_notes(const char *buf, const char *key, int cap) {
 	return n;
 }
 
+/* (0.1.167) gpuprobe pace's lines, the functions' names after the addresses */
+static void W_pace(char *s) {
+	uint32_t a[12];
+	char fn[400];
+	size_t tl;
+	int j, n;
+	while (*s) {
+		char *nl = strchr(s, '\n');
+		if (nl) *nl = 0;
+		n = hl_frames(s, &tl, a, 12);
+		WF("%s\n", s);
+		for (j = 0; j < n; j++) {
+			frame_name(a[j], fn, sizeof fn);
+			WF("       ^ %s\n", fn);
+		}
+		if (!nl) break;
+		s = nl + 1;
+	}
+}
+
+static void W_paces(void) {
+	{ /* (0.1.164) */
+		static char pb[24001];
+		int pn = read_file(pacelog, pb, sizeof pb);
+		if (pn > 0) {
+			WF("\n== iOS 3's redraws, and who else redraws, last start (0.1.167) ==\n");
+			WF("(gpuprobe did them. So the helper's notes say \"not swapped\": that's meant to be, nothing stopped)\n");
+			W_pace(pb);
+		}
+	}
+}
+
 static void W_gpu(int inside) {
 	static char buf[1 << 20];
 	static char probe[96 << 10];
@@ -8662,15 +8694,6 @@ static void W_gpu(int inside) {
 	if (inside && !in3(p, sizeof p, OUT3) && read_file(p, buf, sizeof buf) >= 0) got = 1;
 	if (!got) WF("(none)\n");
 	else if (!W_notes(buf, ": gpu ", 240)) WF("(none: the helper wrote none, or it was before 0.1.29)\n");
-	{ /* (0.1.164) */
-		static char pb[12001];
-		int pn = read_file(pacelog, pb, sizeof pb);
-		if (pn > 0) {
-			WF("\n== iOS 3's redraws, and who else redraws, last start (0.1.166) ==\n");
-			WF("(gpuprobe did them. So the helper's notes say \"not swapped\": that's meant to be, nothing stopped)\n");
-			WA(pb, strlen(pb));
-		}
-	}
 	/* 0.1.32 (2): the helper's own drawing of the screen, in a section of its own (the all in 1 keeps it) */
 	WF("\n== the screen, drawn by the helper with the main chip (last start) ==\n");
 	WF("(0.1.32: when nothing has opened the screen 25 s after SpringBoard started, the helper draws SpringBoard's windows itself, with the main chip, not the graphics chip. 0.1.33: it draws in the screen's own picture memory, found the iOS 4 way, and shows it with iOS 4's own swap, recorded at go. 0.1.34: then it turns the screen's light on, to iOS 4's level at go, and checks it at pictures 5, 10, 20 and 40; it looks at its own picture (how much of it isn't black, and whether it got to the screen's memory), and while SpringBoard's windows draw nothing it shows color bars instead. Its mark in iOS 3 (%s): \"drawing\" while it starts and draws its first pictures, \"swap\" while it puts one on the screen, \"light\" while it sets the light, \"ok\" after them; \"drawing\" at a start: SpringBoard stopped while it drew, so it doesn't draw again until the next go, which empties it; \" noswap\": SpringBoard stopped in a swap, so it doesn't swap again in that start; \" nolight\": it stopped while the helper set the light, so the helper leaves the light alone in that start)\n", SCR_MARK);
@@ -8779,6 +8802,7 @@ static void web_text(const char *head, int inside) {
 		W_helper();
 		W_crashes();
 	}
+	W_paces(); /* (after SpringBoard's part, which opens the libraries the names are in) */
 	W_display();
 	if (inside) W_ways();
 	WF("\n========== the logs ==========\n");

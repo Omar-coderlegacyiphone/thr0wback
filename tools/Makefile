@@ -37,6 +37,8 @@ ios3_boot_CODESIGN_FLAGS = -Sios3_boot.ent
 # runs on iOS 4 (ios3_boot web): its own OpenGL ES once, its messages to the graphics chip written down (0.1.29)
 gpuprobe_FILES = gpuprobe.c
 gpuprobe_CFLAGS = -D_FORTIFY_SOURCE=0 -Werror=unguarded-availability -Wall -Wextra
+# (0.1.167) task_for_pid on iOS 3's SpringBoard (which of its threads redraws)
+gpuprobe_CODESIGN_FLAGS = -Sios3_boot.ent
 gpuprobe_INSTALL_PATH = /usr/libexec/thr0wback
 # these two run in iOS 3 (its dyld and libSystem): nothing newer than libSystem calls
 pidtest_FILES = pidtest.c

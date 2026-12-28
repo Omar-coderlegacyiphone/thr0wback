@@ -59,7 +59,7 @@
 #include <mach-o/nlist.h>
 #include <mach-o/dyld.h>
 
-#define VERSION   "0.1.166"
+#define VERSION   "0.1.167"
 #define MAX_LINES 240 /* (0.1.72: 140 before; the 32x8 picture and the memories too) */
 #define WORDS     96
 
@@ -1298,6 +1298,8 @@ static int gputest(void *objc) {
 #include <sys/wait.h>
 #include <poll.h>
 #include <sys/param.h>
+#include <sys/stat.h>
+#include <time.h>
 #include <sys/sysctl.h>
 #ifndef SHOW_TEST
 static volatile int show_end;
@@ -1693,17 +1695,17 @@ static int show(const char *file, int secs, void *io, const char *pipe_, int cal
 	out("show: done: %d swaps, %d pictures, %d errors; touch: %d events, %d sent, %d lost", sw, pics, bad, tc.n, tc.sent, tc.lost);
 	return 0;
 }
-/* ---------- 0.1.166: "gpuprobe pace <mark file>": who else puts pictures on iOS 3's screen? ----------
+/* ---------- 0.1.167: "gpuprobe pace <mark file>": who else puts pictures on iOS 3's screen? ----------
  * 0.1.165 did 2 redraws a second. The screen was black and the picture blinked on for one or two of a video's pictures
- * each time, though iOS 1's picture stays on with as many (show, above). And its report counted the kernel's swap
- * numbers: in 60 s 120 were ours and 2583 weren't: about 45 a second, all the time, from 2 or 3 s after the first of ours.
- * So something else swaps too, and its swap takes our picture off. That fits the rest: at 55 to 62 of ours a second the
- * kernel has no place left for most of the others' ("fCommandPool->getCommand(false) returned NULL", over and over in those
- * reports, not in 0.1.165's), and the few that get one are the single black pictures. iOS 4's programs are all stopped
- * then, SpringBoard's helper did none, and iOS 3 starts its Phone app by itself at about that time. That's a guess, so
- * this one asks: with the usual 55 redraws a second it lets iOS 3's programs sleep (SIGSTOP), one at a time for 4 s, and
- * counts the others' swaps. If they stop with one, twice, it's that one. The Phone app then sleeps 2 minutes more (not
- * while it's in front): the blinks should be gone for that long. Only iOS 3's programs, by name; never a launchd.
+ * each time, and its report counted the kernel's swap numbers: about 45 a second weren't ours. So something else swaps
+ * too, and its swap takes our picture off. 0.1.166 let iOS 3's programs sleep, one at a time: it wasn't MobilePhone,
+ * mediaserverd, accessoryd, ptpd, fairplayd or lockdownd (the phone was restarted before SpringBoard's turn), and only
+ * SpringBoard and this program have the screen open, SpringBoard twice (once is the helper's). At 55.6 redraws a second
+ * the others' were 4.5: all of the screen's 60, so it takes every place that's free. So this one, with the usual 55:
+ * SpringBoard asleep (SIGSTOP) for 3 s, the others' swaps counted; then its threads, one at a time (thread_suspend). If
+ * they stop with one, twice, it's that one: where it was is written down 100 times (the report names the functions), and
+ * it sleeps 2 minutes more, but not if it's the main thread, nor if SpringBoard stops too (its helper writes who's in
+ * front all the time). The blinks should be gone for that long.
  * The program that ios3_boot starts only looks after a second one, which does it: if that one stops or hangs, it's
  * started again, and whoever slept is woken: the picture must never stay away */
 #define PACE_US 18000 /* between two redraws: the helper's usual 55 a second */
@@ -1767,6 +1769,62 @@ static int pace_pid(const char *name) { /* iOS 3's program of that name (iOS 4's
 static void pace_sig(int pid, int s) {
 	if (pid > 1) (void)kill(pid, s);
 }
+/* SpringBoard's threads (0.1.167) */
+static mach_port_t pt_task;
+static thread_act_array_t pt_th;
+static int pt_n;
+static int pace_threads(int pid) { /* how many; 0: can't look */
+	mach_msg_type_number_t n = 0;
+	kern_return_t r = task_for_pid(mach_task_self(), pid, &pt_task);
+	if (r || (r = task_threads(pt_task, &pt_th, &n))) return out("pace: can't look at its threads (%x)", (unsigned)r), 0;
+	return pt_n = (int)n;
+}
+static int pace_th(int i, int asleep) { return i >= 0 && i < pt_n ? (int)(asleep ? thread_suspend(pt_th[i]) : thread_resume(pt_th[i])) : -1; }
+/* where thread i is: its pc, lr and the callers after it (asleep while it's read) */
+static int pace_at(int i, uint32_t *a, int max) {
+	arm_thread_state_t st;
+	mach_msg_type_number_t n = ARM_THREAD_STATE_COUNT;
+	int k, c = 0;
+	uint32_t fp;
+	if (i < 0 || i >= pt_n || max < 2 || thread_suspend(pt_th[i])) return 0;
+	if (!thread_get_state(pt_th[i], ARM_THREAD_STATE, (thread_state_t)&st, &n)) {
+		a[c++] = st.__pc, a[c++] = st.__lr;
+		for (fp = st.__r[7], k = 0; fp && !(fp & 3) && k < 12 && c < max; k++) {
+			uint32_t f[2];
+			vm_size_t got = 0;
+			if (fp < st.__sp || fp - st.__sp > (1u << 20)) break;
+			if (vm_read_overwrite(pt_task, fp, 8, (vm_address_t)f, &got) || got != 8 || f[0] <= fp) break;
+			a[c++] = f[1], fp = f[0];
+		}
+	}
+	(void)thread_resume(pt_th[i]);
+	return c;
+}
+/* an address that isn't in iOS 3's shared libraries: what it's in starts where? (the helper is loaded on its own) */
+static void pace_own(uint32_t a) {
+	vm_address_t at = a & ~1u;
+	vm_size_t sz = 0;
+	vm_region_basic_info_data_64_t bi;
+	mach_msg_type_number_t c = VM_REGION_BASIC_INFO_COUNT_64;
+	mach_port_t o = 0;
+	if (a >= 0x30000000u && a < 0x40000000u) return;
+	if (vm_region_64(pt_task, &at, &sz, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&bi, &c, &o) || at > a) return;
+	out("pace: (0x%x is 0x%x into a part of 0x%x bytes at 0x%x)", (unsigned)a, (unsigned)(a - (uint32_t)at), (unsigned)sz, (unsigned)at);
+}
+static void pace_th_wake(int pid) { /* (a second one that stopped may have left a thread asleep) */
+	mach_port_t t;
+	thread_act_array_t th;
+	mach_msg_type_number_t n = 0, i;
+	if (pid <= 1 || task_for_pid(mach_task_self(), pid, &t) || task_threads(t, &th, &n)) return;
+	for (i = 0; i < n; i++) {
+		struct thread_basic_info bi;
+		mach_msg_type_number_t c = THREAD_BASIC_INFO_COUNT;
+		int k;
+		memset(&bi, 0, sizeof bi);
+		if (thread_info(th[i], THREAD_BASIC_INFO, (thread_info_t)&bi, &c)) continue;
+		for (k = 0; k < bi.suspend_count && k < 4; k++) (void)thread_resume(th[i]);
+	}
+}
 /* who has the screen open: the programs' names the kernel keeps with each connection to it, if it does (only read) */
 static void pace_who(void) {
 	void *io = dlopen("/System/Library/Frameworks/IOKit.framework/IOKit", RTLD_NOW),
@@ -1803,73 +1861,146 @@ static void pace_who(void) {
 	(void)rel(it), (void)rel(e);
 }
 #endif
-static const char *const pace_all[] = {"MobilePhone", "mediaserverd", "voiced", "accessoryd", "ptpd", "fairplayd", "lockdownd", "configd", "SpringBoard"};
+static const char *const pace_all[] = {"SpringBoard", "configd", "MobilePhone"};
 #define N_PACE_ALL (sizeof pace_all / sizeof *pace_all)
 static void pace_wake(void) { /* (a second one that stopped may have left one asleep) */
 	unsigned i;
 	for (i = 0; i < N_PACE_ALL; i++) pace_sig(pace_pid(pace_all[i]), SIGCONT);
+	pace_th_wake(pace_pid(pace_all[0]));
 }
-static int pace_front(const char *mark) { /* the pid SpringBoard's helper says is in front; 0: none (the home or lock screen) */
-	char p[256], b[32];
+/* 1: SpringBoard's helper hasn't written who's in front for a while (it does 10 times a second): SpringBoard stands still */
+static int pace_stuck(const char *mark) {
+	char p[256];
 	size_t n = strlen(mark);
-	int fd, r;
+	struct stat st;
+	long d;
 	if (n < 10 || n >= sizeof p || strcmp(mark + n - 10, "screen.txt")) return 0;
 	memcpy(p, mark, n - 10), memcpy(p + n - 10, "front.txt", 10);
-	if ((fd = open(p, O_RDONLY)) < 0) return 0;
-	r = (int)read(fd, b, sizeof b - 1);
-	close(fd);
-	b[r > 0 ? r : 0] = 0;
-	return atoi(b);
+	if (stat(p, &st)) return 0;
+	d = (long)time(NULL) - (long)st.st_mtime;
+	return d > 4 && d < 3600;
 }
 #define PACE_MS(x) ((x) * 1000u)
+#define PACE_FR 12
 /* one step of the question, after each redraw. st: 0 wait, 1 count with all awake, 2 one asleep (settles), 3 count with it
- * asleep, 4 all awake again (settles), 5 the guilty one sleeps on, 6 done */
-static struct { int st, pid, twice, tries; unsigned k, from, base; uint32_t at; } pq;
+ * asleep, 4 awake again (settles), 5 the guilty thread sleeps on, 6 done, 7 where the guilty thread is, 100 times.
+ * th: -1: whole programs (pace_all[k]); else SpringBoard's thread th of n */
+static struct { int st, pid, th, n, twice, tries, looks, nat; unsigned k, base; unsigned from; uint32_t at; uint32_t seen[16][PACE_FR + 1]; int times[16]; } pq = {.th = -1};
 static void pace_to(int st, uint32_t now) { pq.st = st, pq.at = now, pq.from = pc.others; }
+static void pace_frames(const char *what, const uint32_t *a, int n) {
+	char t[300];
+	size_t l = 0;
+	int i;
+	t[0] = 0;
+	for (i = 0; i < n && l + 12 < sizeof t; i++) l += (size_t)snprintf(t + l, sizeof t - l, "%s 0x%x", i ? "" : " from", (unsigned)a[i]);
+	out("%s%s", what, t);
+}
+static void pace_look(void) { /* where it is now, each place once */
+	uint32_t a[PACE_FR + 1];
+	int i, n;
+	memset(a, 0, sizeof a);
+	n = pace_at(pq.th, a + 1, PACE_FR), a[0] = (uint32_t)n;
+	if (n <= 0) return;
+	for (i = 0; i < pq.nat && memcmp(pq.seen[i], a, sizeof a); i++)
+		;
+	if (i == 16) return;
+	if (i == pq.nat) memcpy(pq.seen[pq.nat++], a, sizeof a);
+	pq.times[i]++;
+}
 static void pace_ask(const char *mark) {
 	uint32_t now = pace_us(), ago = now - pq.at;
 	unsigned n = pc.others - pq.from;
+	char w[120];
+	int i;
 	if (pq.st == 6) return;
 	if (!pq.at) {
 		pace_to(0, now);
 		return;
 	}
-	if (pq.st == 0 && ago > PACE_MS(12000)) pace_who(), pace_to(1, pace_us());
-	else if (pq.st == 1 && ago > PACE_MS(4000)) {
+	if (pq.st == 0 && ago > PACE_MS(6000)) pace_who(), pace_to(1, pace_us());
+	else if (pq.st == 1 && ago > PACE_MS(3000)) {
 		pq.base = n;
 		if (n < 5) { /* too few to tell */
-			out("pace: others' redraws in 4 s: %u: too few to look for whose", n);
-			pace_to(++pq.tries < 8 ? 0 : 6, now);
+			out("pace: others' redraws in 3 s: %u: too few to look for whose", n);
+			pace_to(++pq.tries < 12 ? 0 : 6, now);
 			return;
 		}
-		for (pq.pid = 0; pq.k < N_PACE_ALL; pq.k++) { /* the next one that runs and isn't in front */
-			pq.pid = pace_pid(pace_all[pq.k]);
-			if (pq.pid > 1 && pace_front(mark) != pq.pid) break;
-			pq.pid = 0;
-		}
+		pace_to(2, now);
+		if (pq.th >= 0) goto thread;
+		for (pq.pid = 0; pq.k < N_PACE_ALL && !(pq.pid = pace_pid(pace_all[pq.k])); pq.k++)
+			;
 		if (!pq.pid) {
-			out("pace: others' redraws in 4 s: %u, but they stopped with none of iOS 3's programs", n);
+			out("pace: others' redraws in 3 s: %u, and they stopped with none of these programs asleep", n);
 			pq.st = 6;
 			return;
 		}
-		pace_sig(pq.pid, SIGSTOP), pace_to(2, now);
-	} else if (pq.st == 2 && ago > PACE_MS(500)) pace_to(3, now);
-	else if (pq.st == 3 && ago > PACE_MS(4000)) {
+		pace_sig(pq.pid, SIGSTOP);
+	} else if (pq.st == 2 && ago > PACE_MS(300)) pace_to(3, now);
+	else if (pq.st == 3 && ago > PACE_MS(3000)) {
 		int it = n * 4 <= pq.base;
-		out("pace: others' redraws in 4 s: %u; with %s asleep: %u%s", pq.base, pace_all[pq.k], n, !it ? "" : pq.twice ? ": IT'S THAT ONE (twice)" : ": it could be that one");
-		if (it && pq.twice && !pq.k) {
-			out("pace: %s sleeps 2 minutes more: no blinks now?", pace_all[pq.k]);
-			pace_to(5, now);
+		if (pq.th < 0) {
+			pace_sig(pq.pid, SIGCONT);
+			out("pace: others' redraws in 3 s: %u; with %s asleep: %u%s", pq.base, pace_all[pq.k], n, it ? ": IT'S IN THERE" : "");
+			if (it && !pq.k) {
+				if (!(pq.n = pace_threads(pq.pid))) {
+					pq.st = 6;
+					return;
+				}
+				out("pace: its %d threads now, one at a time", pq.n);
+				pq.th = 0;
+			} else if (it) pq.k = N_PACE_ALL;
+			else pq.k++;
+			pace_to(4, now);
 			return;
 		}
-		pace_sig(pq.pid, SIGCONT);
-		if (it && pq.twice) pq.st = 6;
-		else pq.twice = it, pq.k += !it, pace_to(4, now);
-	} else if (pq.st == 4 && ago > PACE_MS(1500)) pace_to(1, now);
-	else if (pq.st == 5 && (ago > PACE_MS(120000) || pace_front(mark) == pq.pid)) {
-		pace_sig(pq.pid, SIGCONT), pq.st = 6;
-		out("pace: %s awake again after %u s: others' redraws while it slept: %u", pace_all[pq.k], (unsigned)((double)ago / 1e6), n);
+		(void)pace_th(pq.th, 0);
+		snprintf(w, sizeof w, "pace: thread %d of %d asleep: others' redraws in 3 s: %u, not %u%s", pq.th + 1, pq.n, n, pq.base,
+		         !it ? "" : pq.twice ? ": IT'S THAT ONE (twice)" : ": it could be that one");
+		out("%s", w);
+		if (it && pq.twice) {
+			pace_to(7, now);
+			return;
+		}
+		if (it) {
+			pq.twice = 1, pace_to(4, now); /* (all awake, counted again, then the same one again) */
+			return;
+		}
+		pq.twice = 0, pq.th++;
+		pace_to(2, now);
+		goto thread;
+	} else if (pq.st == 4 && ago > PACE_MS(1000)) pace_to(1, now);
+	else if (pq.st == 7) {
+		pace_look();
+		if (++pq.looks < 100) return;
+		for (i = 0; i < pq.nat; i++) {
+			snprintf(w, sizeof w, "pace: thread %d, %d times of 100, was here", pq.th + 1, pq.times[i]);
+			pace_frames(w, pq.seen[i] + 1, (int)pq.seen[i][0]);
+			if (i < 4)
+				for (n = 1; n <= pq.seen[i][0]; n++) pace_own(pq.seen[i][n]);
+		}
+		if (!pq.th) {
+			out("pace: it's SpringBoard's main thread: it can't sleep on");
+			pq.st = 6;
+		} else if (pace_th(pq.th, 1)) pq.st = 6;
+		else {
+			out("pace: that thread sleeps 2 minutes more: no blinks now?");
+			pace_to(5, now);
+		}
+	} else if (pq.st == 5 && (ago > PACE_MS(120000) || (ago > PACE_MS(6000) && pace_stuck(mark)))) {
+		(void)pace_th(pq.th, 0), pq.st = 6;
+		out("pace: that thread awake again after %u s%s: others' redraws while it slept: %u", (unsigned)((double)ago / 1e6),
+		    ago > PACE_MS(120000) ? "" : " (SpringBoard stood still without it)", n);
 	}
+	return;
+thread:
+	for (; pq.th < pq.n; pq.th++) { /* the next one that's still there */
+		uint32_t a[PACE_FR];
+		i = pace_at(pq.th, a, PACE_FR);
+		if (!pq.twice) snprintf(w, sizeof w, "pace: thread %d is", pq.th + 1), pace_frames(w, a, i);
+		if (!pace_th(pq.th, 1)) return;
+	}
+	out("pace: the others' redraws stopped with none of its threads alone");
+	pq.st = 6;
 }
 static void pace_say(unsigned s) {
 	out("pace: %u s: %u redraws, %u late (over 34 ms), %u with no place left, %u errors (%x); others' redraws %u", s, pc.went, pc.late, pc.none, pc.bad,
