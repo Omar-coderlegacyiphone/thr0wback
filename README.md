@@ -5,7 +5,7 @@
 Apple never made these for the iPhone 4. Thr0wback starts them anyway: pick one, then slide to start. To go back
 to iOS 4, hold Power and Home for 10 seconds.
 
-Made by Omar. Free, and still a beta. This page is about version **2.99.1**
+Made by Omar. Free, and still a beta. This page is about version **3.0**
 ([what's new](https://omar-coderlegacyiphone.github.io/Cydia-repo/thr0wback.html)).
 
 ## Warning: the screen can flash
@@ -58,8 +58,8 @@ it's on the phone already, there's no download. This is new in 2.84 and not test
 
 The others can be installed, but nobody has started them on a phone yet. They may not work.
 
-New in 2.98, a first test: a real iPod's own software (3.1.1, 2004's black and white iPod), in a folder too. On an iPhone 4 the click wheel shows,
-but the iPod's screen stays empty: its software starts, then asks for a restart. Since 2.99 its code runs on the iPhone's own chip, if iOS 4 lets it (that stopped at once, a fix in 2.99.1, not tried yet). If not, a pretend chip does it.
+**A real iPod's own software** (3.1.1, 2004's black and white iPod) goes in a folder too. On an iPhone 4 it starts and shows its first menu, Language.
+Its code runs on the iPhone's own chip. Only the parts an iPhone doesn't have are pretend. The click wheel didn't move the menu yet: 3.0 should fix that, it isn't tried on a phone yet.
 
 ## Styles and Settings
 
@@ -86,6 +86,7 @@ iOS 4. Delete a file on one side and it's gone on both. For iOS 3 only.
 
 Also good to know:
 
+- The iPod: its first menu shows. Its click wheel, sound and music aren't tested or don't work yet.
 - The screen can flash black in every old iOS (see the warning at the top).
 - The main chip draws the screen, not the graphics chip, so it's slower than iOS 4.
 - The phone doesn't really sleep in the old iOS, so it uses more battery.

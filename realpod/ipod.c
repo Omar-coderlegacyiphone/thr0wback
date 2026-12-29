@@ -53,7 +53,7 @@ static void lines(ipod_t *p) {
 	if (p->ide.irq) lo |= 1u << IRQ_IDE;
 	if (p->dma_irq) lo |= 1u << IRQ_DMA;
 	for (int i = 0; i < 12; i++) if (p->gpio[i].st & p->gpio[i].ie) hi |= 1u << (i / 4);
-	if (p->wheel.has) hi |= 1u << IRQ_WHEEL;
+	if (p->wheel.has) { int w = p->wheel.line ? p->wheel.line : 32 + IRQ_WHEEL; if (w > 31) hi |= 1u << (w - 32); else lo |= 1u << w; }
 	p->line[0] = lo; p->line[1] = hi;
 	for (int c = 0; c < 2; c++) {
 		uint32_t l = (lo | (p->mbox_irq[c] ? 1u << IRQ_MBOX : 0) | p->force[0]) & p->on[c][0];
@@ -378,17 +378,25 @@ static void dma_write(ipod_t *p, uint32_t o, uint32_t v) {
 }
 
 /* ---- the wheel ---- */
+static void wheel_news(ipod_t *p) { p->wheel.has = 1, p->wheel.st |= 0x04000000, p->wheel.rings++; p->wheel.off = p->wheel.line ? p->t + 3000 : 0; /* (a line that may be another part's: only a short ring) */ }
+int ipod_ring(ipod_t *p, int w) { int l = w ? w : 32 + IRQ_WHEEL; p->wheel.line = w, p->wheel.has = 0; lines(p); return l > 31 ? BIT(p->on[0][0], IRQ_HI) && BIT(p->on[0][1], l - 32) : BIT(p->on[0][0], l); }
+static void wheel_log(ipod_t *p, arm7_t *s, uint32_t a, uint32_t v, int wr) {
+	uint32_t pc = s->r[15] - (s->t ? 2 : 4), i, n = p->wlogs; int c = s == &p->cpu[1];
+	for (i = 1; i <= 6 && i <= n; i++) { uint32_t k = n - i; pod_wlog_t *q = &p->wlog[k < 50 ? k : 50 + (k - 50) % 40]; if (q->pc == pc && q->at == a && q->v == v && q->wr == wr) { q->n++; return; } }
+	pod_wlog_t *q = &p->wlog[n < 50 ? n : 50 + (n - 50) % 40]; p->wlogs++;
+	q->us = (uint32_t)p->t, q->pc = pc, q->at = a, q->v = v, q->n = 1, q->wr = (uint8_t)wr, q->cpu = (uint8_t)c;
+}
 static uint32_t wheel_read(ipod_t *p) {
 	uint32_t c = p->wheel.cmd, w = p->wheel.keys; int off = !p->wheel.hold;
-	p->wheel.cmd = 0;
-	if ((c & 0x8000ffff) == 0x8000023a) return 0x8000023a | w << 16;
+	p->wheel.cmd = 0, p->wheel.heard = p->wheel.told;
+	if ((c & 0x8000ffff) == 0x8000023a && !(p->way & WAY_PLAIN)) return 0x8000023a | w << 16;
 	return (off ? 0x8000001a : 0) | w << 8 | (uint32_t)p->wheel.pos << 16 | (p->wheel.touch ? 0x40000000 : 0);
 }
 void ipod_keys(ipod_t *p, int keys, int touch, int pos) {
 	if (p->wheel.keys == keys && p->wheel.touch == touch && p->wheel.pos == pos) return;
-	p->wheel.keys = keys & 31; p->wheel.touch = !!touch; p->wheel.pos = (uint8_t)(((pos % 96) + 96) % 96); p->wheel.has = 1; lines(p);
+	p->wheel.keys = keys & 31; p->wheel.touch = !!touch; p->wheel.pos = (uint8_t)(((pos % 96) + 96) % 96); p->wheel.told++, wheel_news(p); lines(p);
 }
-void ipod_hold(ipod_t *p, int on) { p->wheel.hold = !!on; gpio_up(p, 0); p->wheel.has = 1; lines(p); }
+void ipod_hold(ipod_t *p, int on) { p->wheel.hold = !!on; gpio_up(p, 0); wheel_news(p); lines(p); }
 
 /* ---- who lives where ---- */
 static uint32_t in32(ipod_t *p, uint32_t a) {
@@ -429,7 +437,8 @@ static uint32_t in32(ipod_t *p, uint32_t a) {
 		case 0xc000: return p->d7[o / 4] & 0x7f; case 0xc004: return p->i2c.a[0]; case 0xc008: return p->i2c.a[1];
 		case 0xc00c: case 0xc010: case 0xc014: case 0xc018: return p->i2c.data[(o - 0xc00c) / 4];
 		case 0xc01c: return 0;
-		case 0xc104: return p->d7[o / 4] | 0x04000000; case 0xc140: return wheel_read(p);
+		case 0xc100: return p->d7[o / 4] & 0x7fffffff; /* bit 31: go. It's done at once */
+		case 0xc104: return p->way & WAY_LATCH ? (p->d7[o / 4] & ~0x0c000000u) | p->wheel.st : p->d7[o / 4] | 0x04000000; case 0xc140: return wheel_read(p);
 		}
 		return p->d7[o / 4];
 	case 0xc300: return ide_read(p, o);
@@ -475,7 +484,8 @@ static void out32(ipod_t *p, uint32_t a, uint32_t v) {
 		case 0xc004: case 0xc008: p->i2c.a[o == 0xc008] = (uint8_t)v; break;
 		case 0xc00c: case 0xc010: case 0xc014: case 0xc018: p->i2c.data[(o - 0xc00c) / 4] = (uint8_t)v; break;
 		case 0xc100: p->wheel.has = 0; break;
-		case 0xc120: if (BIT(v, 31)) p->wheel.cmd = v, p->wheel.has = 1; break;
+		case 0xc104: p->wheel.st &= ~v; if ((p->way & WAY_LATCH) && BIT(v, 26)) p->wheel.has = 0; break;
+		case 0xc120: if (BIT(v, 31)) p->wheel.cmd = v, wheel_news(p), p->wheel.st |= 0x08000000; break;
 		case 0xc140: p->wheel.cmd = 0; p->wheel.has = 0; break;
 		}
 		return;
@@ -526,11 +536,13 @@ static uint32_t dev_in(arm7_t *s, uint32_t a, int size) {
 	ipod_t *p = s->user; p->cur = s == &p->cpu[1];
 	uint32_t v = in32(p, a & ~3u) >> (8 * (a & 3));
 	if (p->trace) tr_io(p, s, a, v, 0);
+	if ((a & ~0xffu) == 0x7000c100) wheel_log(p, s, a, v, 0);
 	lines(p); return size == 1 ? v & 0xff : size == 2 ? v & 0xffff : v;
 }
 static void dev_out(arm7_t *s, uint32_t a, uint32_t v, int size) {
 	ipod_t *p = s->user; p->cur = s == &p->cpu[1];
 	if (p->trace) tr_io(p, s, a, v, 1);
+	if ((a & ~0xffu) == 0x7000c100 || ((a & ~0x4000000u) - 0x60004124 < 8 && BIT(v, IRQ_WHEEL))) wheel_log(p, s, a, v, 1); /* (and its interrupt: on, off) */
 	out32(p, a & ~3u, (size == 1 ? v & 0xff : size == 2 ? v & 0xffff : v) << (8 * (a & 3)));
 	lines(p);
 }
@@ -542,7 +554,7 @@ void ipod_run(ipod_t *p, uint32_t us) {
 	while (p->t < end && !p->stop) {
 		int ran = 0, far = p->quick && (p->cpu[0].halt || p->cpu[1].halt) ? p->quick : 1;
 		for (int c = 0; c < 2; c++) if (!p->cpu[c].halt) {
-			ran += p->trace ? tr_run(p, c, p->slice * far) : fast_run(&p->cpu[c], p->slice * far);
+			ran += p->trace && !p->quick ? tr_run(p, c, p->slice * far) : fast_run(&p->cpu[c], p->slice * far);
 			if (p->cpu[c].bad) { p->cur = c; stop(p, p->cpu[c].bad, p->cpu[c].bad_pc); return; }
 		}
 		if (p->now) { uint64_t n = p->now(p); if (n > p->t) p->t = n; }
@@ -553,6 +565,7 @@ void ipod_run(ipod_t *p, uint32_t us) {
 			for (int i = 0; i < 4; i++) if (BIT(p->dma[i].ctl, 31)) n = first(n, p->t + 1000);
 			if (n > p->t) { if (p->rest) p->rest(p, (uint32_t)(n - p->t)); if (p->now) { uint64_t k = p->now(p); if (k > p->t) p->t = k; } else p->t = n; }
 		}
+		if (p->wheel.off && p->t >= p->wheel.off) p->wheel.off = 0, p->wheel.has = 0;
 		tim_tick(p); ide_tick(p); dma_tick(p); lines(p);
 	}
 }
@@ -596,6 +609,7 @@ const char *ipod_load(ipod_t *p, int fd) {
 		for (i = 0; i < 7; i++) memcpy(p->rom + 0x2018 + 20 * i, n[i], 4);
 	}
 	uint8_t *s = p->iram + 0xff18;
+	if (p->way & WAY_FIRST) wheel_news(p);
 	put(p->iram + 0x17f1c, 0x4000ff18); memcpy(s, "IsyS", 4); put(s + 4, 0x184); put(s + 0x128, hw);
 	put(s + 0x48, hw), put(s + 0x68, 0), put(s + 0x6c, POD_ROM), put(s + 0x7c, 0x10000000), put(s + 0x80, POD_RAM), put(s + 0xa4, 0x40000000), put(s + 0xa8, 96 << 10); /* where its memories are */
 	memcpy(s + 0x60, "hslF", 4), memcpy(s + 0x74, "mrdS", 4), memcpy(s + 0x9c, "marI", 4);

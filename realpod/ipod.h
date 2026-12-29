@@ -24,7 +24,9 @@ typedef struct { uint32_t pc; char s[60]; } pod_text_t;
 #define POD_TEXTS 80
 typedef struct { pod_io_t io[POD_IO]; int ios; pod_jump_t j[POD_JUMPS]; uint32_t js; pod_text_t s[POD_TEXTS]; int ss; uint32_t pc, lr, r[2][16]; } pod_trace_t; /* what it did, step by step */
 
-enum { WAY_TIME = 1, WAY_GOON = 2, WAY_HW13 = 4, WAY_ROM = 8 }; /* its time goes slower; a restart is ignored; the other model number; a full list in its start chip */
+enum { WAY_TIME = 1, WAY_GOON = 2, WAY_HW13 = 4, WAY_ROM = 8, WAY_LATCH = 16, WAY_PLAIN = 32, WAY_FIRST = 64 }; /* its time goes slower; a restart is ignored; the other model number; a full list in its start chip; the wheel: its "ready" goes off when told; an order gets a normal answer; it speaks first */
+#define POD_WLOG 90
+typedef struct { uint32_t us, pc, at, v, n; uint8_t wr, cpu; } pod_wlog_t;
 typedef struct ipod {
 	arm7_t cpu[2];
 	uint8_t *ram, *iram, *rom;
@@ -43,7 +45,8 @@ typedef struct ipod {
 	uint32_t rtc; uint64_t rtc_at;
 	struct { uint8_t en, oe, ov, iv, st, ie, lv; } gpio[12];
 	struct { uint8_t data[4], a[2], reg, pick, r[256]; } i2c;
-	struct { uint32_t cmd; int has; uint8_t keys, touch, pos, hold; } wheel;
+	struct { uint32_t cmd, st, told, heard, rings; int has, line; uint64_t off; uint8_t keys, touch, pos, hold; } wheel; /* told: changes; heard: it read them after; line: 0: its own (40), or another one to try */
+	pod_wlog_t wlog[POD_WLOG]; uint32_t wlogs; /* what it asks the wheel: the first 50, then the last 40 */
 	struct { uint16_t ir, ac, r[0x20], px[0x1080]; int hi, rhi; uint64_t writes; } lcd;
 	struct {
 		int fd; uint32_t sectors;
@@ -70,5 +73,6 @@ const char *ipod_load(ipod_t *, int fd);   /* an iPod software file ("[hi]"); NU
 void ipod_run(ipod_t *, uint32_t us);
 void ipod_keys(ipod_t *, int keys, int touch, int pos); /* pos 0..95, clockwise */
 void ipod_hold(ipod_t *, int on);
+int ipod_ring(ipod_t *, int line);           /* the wheel rings on this interrupt (0: its own); 1: it listens there */
 void ipod_screen(ipod_t *, uint8_t *shade);  /* POD_W * POD_H, 0 black .. 3 white */
 #endif
