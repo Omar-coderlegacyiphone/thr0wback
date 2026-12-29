@@ -114,6 +114,7 @@ The startup files, the kernel and the baseband aren't changed.
 - `app/`: the Thr0wback app
   - `styles/draw.js`: draws the styles' pictures and backgrounds
 - `shared/`: Shared, the iOS 3 app that shows the shared folder
+- `podos/`: PodOS, our own small iPod-style system (menu, click wheel, Brick). Not in the app yet, not tested on a phone
 - `hfs_resize/`, `serve_file/`: small extra tools
 
 ## Build
