@@ -30,14 +30,15 @@ void arm7_map(arm7_t *s, uint32_t at, uint32_t size, uint8_t *mem, int w) {
 	uint32_t k;
 	for (k = 0; k < size >> PG; k++) s->rd[(at >> PG) + k] = mem ? mem + ((size_t)k << PG) : 0, s->wr[(at >> PG) + k] = mem && w ? mem + ((size_t)k << PG) : 0;
 }
+#define TOUCH(q, n) do { if (unlikely(s->mark != 0) && s->mark[(uintptr_t)(q) >> 8]) s->touch(s, (q), (n)); } while (0)
 #define OFF(a) ((a) & ((1u << PG) - 1))
 static inline uint32_t rd32(arm7_t *s, uint32_t a) { uint8_t *p = s->rd[a >> PG]; uint32_t v; a &= ~3u; if (likely(p)) { memcpy(&v, p + OFF(a), 4); return v; } return s->in(s, a, 4); }
 static inline uint32_t rd32r(arm7_t *s, uint32_t a) { uint32_t v = rd32(s, a), k = (a & 3) * 8; return k ? v >> k | v << (32 - k) : v; } /* (not on a 4: turned round) */
 static inline uint32_t rd16(arm7_t *s, uint32_t a) { uint8_t *p = s->rd[a >> PG]; uint16_t v; a &= ~1u; if (likely(p)) { memcpy(&v, p + OFF(a), 2); return v; } return s->in(s, a, 2) & 0xffff; }
 static inline uint32_t rd8(arm7_t *s, uint32_t a) { uint8_t *p = s->rd[a >> PG]; if (likely(p)) return p[OFF(a)]; return s->in(s, a, 1) & 0xff; }
-static inline void wr32(arm7_t *s, uint32_t a, uint32_t v) { uint8_t *p = s->wr[a >> PG]; a &= ~3u; if (likely(p)) memcpy(p + OFF(a), &v, 4); else s->out(s, a, v, 4); }
-static inline void wr16(arm7_t *s, uint32_t a, uint32_t v) { uint8_t *p = s->wr[a >> PG]; uint16_t h = (uint16_t)v; a &= ~1u; if (likely(p)) memcpy(p + OFF(a), &h, 2); else s->out(s, a, h, 2); }
-static inline void wr8(arm7_t *s, uint32_t a, uint32_t v) { uint8_t *p = s->wr[a >> PG]; if (likely(p)) p[OFF(a)] = (uint8_t)v; else s->out(s, a, v & 0xff, 1); }
+static inline void wr32(arm7_t *s, uint32_t a, uint32_t v) { uint8_t *p = s->wr[a >> PG]; a &= ~3u; if (likely(p)) { memcpy(p + OFF(a), &v, 4); TOUCH(p + OFF(a), 4); } else s->out(s, a, v, 4); }
+static inline void wr16(arm7_t *s, uint32_t a, uint32_t v) { uint8_t *p = s->wr[a >> PG]; uint16_t h = (uint16_t)v; a &= ~1u; if (likely(p)) { memcpy(p + OFF(a), &h, 2); TOUCH(p + OFF(a), 2); } else s->out(s, a, h, 2); }
+static inline void wr8(arm7_t *s, uint32_t a, uint32_t v) { uint8_t *p = s->wr[a >> PG]; if (likely(p)) { p[OFF(a)] = (uint8_t)v; TOUCH(p + OFF(a), 1); } else s->out(s, a, v & 0xff, 1); }
 
 static inline uint32_t adc(arm7_t *s, uint32_t a, uint32_t b, uint32_t c, int fl) { /* a + b + c; a - b is a + ~b + 1 */
 	uint64_t w = (uint64_t)a + b + c;

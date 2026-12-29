@@ -315,7 +315,7 @@ extern launch_data_t launch_msg(const launch_data_t);
 extern int proc_kmsgbuf(void *buffer, uint32_t buffersize) __attribute__((weak_import));
 #endif
 
-#define VERSION   "0.1.169"
+#define VERSION   "0.1.170"
 #define PAGE      18                          /* report lines per screen */
 #define W         40                          /* screen width */
 #define SHIM_IN   "/usr/lib/thr0wback-pid1.dylib" /* in iOS 3 */
@@ -8777,7 +8777,7 @@ static void W_gpu(int inside) {
 
 static void W_pod(void) { /* (0.1.169) the iPod: its tests, and its last start */
 	static const char *const f[4][2] = {{"test.txt", "its tests"}, {"boot.txt", "its last start"}, {"run.txt", "what it did, last start"}, {"show.txt", "its screen, last start"}};
-	static char t[16001];
+	static char t[40001];
 	char q[1100];
 	int i;
 	for (i = 0; i < 4; i++) {
@@ -12446,16 +12446,16 @@ static int pod_status(void) {
 	return 0;
 }
 static int pod_test(void) { /* what its two tests say goes to test.txt (the report) and, in short, on the screen */
-	static char o[24000], t[12001];
+	static char o[40000], t[24001]; /* (0.1.170: two tries, on the real chip and on the pretend one) */
 	const char *a1[] = {POD_BIN, "direct", NULL}, *a2[] = {POD_BIN, "try", pod_p(1, ""), "20", NULL};
 	char *l, *e;
 	int fd, st, n;
 	printf("4. testing its kind of code on the chip...\n");
 	o[0] = 0, st = run_capture(a1, 70, t, sizeof t), n = snprintf(o, sizeof o, "ios3_boot %s\n%s(exit %d)\n", VERSION, t, st);
 	for (l = t; *l; l = *e ? e + 1 : e) { e = l + strcspn(l, "\n"); if (!strncmp(l, "direct ", 7)) printf(" %.*s\n", (int)(e - l), l); }
-	printf("5. starting it for 20 s, no picture...\n");
-	t[0] = 0, st = run_capture(a2, 60, t, sizeof t), n += snprintf(o + n, sizeof o - (size_t)n, "%s(exit %d)\n", t, st);
-	for (l = t; *l; l = *e ? e + 1 : e) { e = l + strcspn(l, "\n"); if (strstr(l, " million steps") && strstr(l, " million steps") < e) printf(" %.*s\n", (int)(e - l) > 90 ? 90 : (int)(e - l), l); }
+	printf("5. starting it twice, 20 s each: on this\n   chip, then on the pretend chip...\n");
+	t[0] = 0, st = run_capture(a2, 80, t, sizeof t), n += snprintf(o + n, sizeof o - (size_t)n, "%s(exit %d)\n", t, st);
+	for (l = t; *l; l = *e ? e + 1 : e) { e = l + strcspn(l, "\n"); if ((strstr(l, " million steps (") && strstr(l, " million steps (") < e) || !strncmp(l, "may memory", 10) || !strncmp(l, "CRASH", 5) || !strncmp(l, "now the", 7)) printf(" %.*s\n", (int)(e - l) > 90 ? 90 : (int)(e - l), l); }
 	if ((fd = open(pod_p(2, "test.txt"), O_WRONLY | O_CREAT | O_TRUNC, 0644)) >= 0) (void)write_all(fd, o, strlen(o)), (void)fsync(fd), close(fd);
 	return 0;
 }

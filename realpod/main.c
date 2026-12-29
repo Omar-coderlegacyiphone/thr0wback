@@ -1,11 +1,12 @@
 /* realpod: an iPod's own software in a folder, on iOS 4's kernel:
  *   realpod make <folder>                                 its disk, from <folder>/software.bin
  *   realpod run <folder> <picture file> <pipe> <log>      till it's stopped ("gpuprobe show" puts the picture on the screen)
- *   realpod try <folder> <seconds>                        without a screen: how fast, how far
+ *   realpod try <folder> <seconds>                        without a screen: how fast, how far (on the real chip, then the pretend one)
  *   realpod direct                                        can its kind of code run straight on this chip? */
 #include "ipod.h"
 #include "disk.h"
 #include "direct.h"
+#include "fast.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <math.h>
@@ -15,10 +16,11 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/time.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 #include "../podos/body.h"
-#define REALPOD_VERSION "0.1"
+#define REALPOD_VERSION "0.2"
 #define LX (SX + (SW - 3 * POD_W) / 2) /* its dots, three times as big, in the middle of the glass */
 #define LY (SY + (SH - 3 * POD_H) / 2)
 static const uint32_t shades[4] = {0xff161c20, 0xff5a686a, 0xff94a4a2, 0xffc6d6d0};
@@ -42,6 +44,7 @@ static void state(uint64_t us) {
 	say("%u s: iPod time %u ms; %u million steps (%u.%u a second); disk %u read, %u written; screen %u words, %d dark dots; lcd r1 %x r7 %x\n", (unsigned)(us / 1000000), (unsigned)(pod->t / 1000), (unsigned)(n / 1000000),
 	    (unsigned)(d ? (n - was_n) / d : 0), (unsigned)(d ? (n - was_n) * 10 / d % 10 : 0), (unsigned)pod->ide.reads, (unsigned)pod->ide.wrote, (unsigned)pod->lcd.writes, dark, pod->lcd.r[1], pod->lcd.r[7]);
 	for (i = 0; i < 2; i++) say("  chip %d: at %x (from %x), status %x, asleep %x, irqs on %x %x\n", i, pod->cpu[i].r[15], pod->cpu[i].r[14], arm7_cpsr(&pod->cpu[i]), pod->ctl[i], pod->on[i][0], pod->on[i][1]);
+	{ char q[300]; fast_say(q, sizeof q); say("  %s\n", q); }
 	was_us = us, was_n = n;
 }
 static void unknown(void) {
@@ -115,32 +118,53 @@ static void words(int fd, const char *a, const char *b) {
 	(void)put(fd, 0, H); have_px = 0;
 }
 
-static char soft[1100], dsk[1100];
+static char soft[1100], dsk[1100]; static int how; /* fast_can's */
 static const char *start(int *disk) { /* a whole iPod, switched on */
 	struct stat st; const char *bad; int f = open(soft, O_RDONLY);
 	if (f < 0) return "its software isn't in the folder";
 	if (*disk < 0 && (*disk = open(dsk, O_RDWR)) < 0) { close(f); return "its disk isn't in the folder"; }
 	if (fstat(*disk, &st) || !(pod = ipod_new(*disk, (uint32_t)(st.st_size / 512)))) { close(f); return "no memory for it"; }
-	pod->epoch = (uint64_t)time(NULL); pod->tick = 2; /* 20 steps a microsecond: the phone's chip can't do more */
+	pod->epoch = (uint64_t)time(NULL); pod->tick = 2; /* the pretend chip: 20 steps a microsecond, the phone can't do more */
+	if (how && fast_on(how, pod->ram, POD_ALL)) pod->slice = 80, pod->tick = 1, pod->quick = 5;
 	bad = ipod_load(pod, f); close(f);
 	return bad;
 }
-int main(int argc, char **argv) {
+/* ---------- a crash: where, then the pretend chip does it ---------- */
+#if defined __arm__ && defined __APPLE__
+#include <sys/ucontext.h>
+#define REG(u) ((uint32_t *)&((ucontext_t *)(u))->uc_mcontext->__ss)
+#elif defined __arm__
+#include <ucontext.h>
+#define REG(u) ((uint32_t *)&((ucontext_t *)(u))->uc_mcontext.arm_r0)
+#endif
+static void on_crash(int sig, siginfo_t *si, void *u) {
+	int i;
+#ifdef __arm__
+	uint32_t key = 0; int k;
+#else
+	(void)u;
+#endif
+	signal(sig, SIG_DFL);
+	say("CRASH: signal %d (code %d), address %x\n", sig, si->si_code, (unsigned)(uintptr_t)si->si_addr);
+#ifdef __arm__
+	{ const uint32_t *r = REG(u); say("  r0-r15:"); for (i = 0; i < 16; i++) say(" %x", (unsigned)r[i]); k = fast_where(r[15], &key); if (k >= 0) { say("\n  in the piece of %x, at +%x:", (unsigned)key, (unsigned)k); for (i = -4; i < 3; i++) say(" %x", (unsigned)((const uint32_t *)(uintptr_t)r[15])[i]); } say("\n"); }
+#endif
+	if (pod) for (i = 0; i < 2; i++) say("  chip %d: at %x\n", i, (unsigned)pod->cpu[i].r[15]);
+	log_save(); fflush(stdout); _exit(99);
+}
+static int work(char **argv) {
 	typedef struct { uint32_t sign; int kind; float x, y; uint32_t ms; } rec_t; /* (gpuprobe.c's trec_t) */
 	const char *bad; int pic = -1, in = -1, disk = -1, starts = 1, k = 0; uint64_t us, base, home = 0, next = 0; static const int when[] = {2, 5, 10, 20, 40, 60, 90, 120, 180, 300, 600, 1200, 3600};
-	int run = argc > 5 && !strcmp(argv[1], "run"), test = argc > 3 && !strcmp(argv[1], "try");
-	if (argc == 2 && !strcmp(argv[1], "direct")) return pod_direct(), 0;
-	if (argc < 3 || (!run && !test && strcmp(argv[1], "make"))) return printf("realpod make <folder> | run <folder> <picture> <pipe> <log> | try <folder> <seconds> | direct\n"), 2;
-	snprintf(soft, sizeof soft, "%s/software.bin", argv[2]), snprintf(dsk, sizeof dsk, "%s/disk.img", argv[2]);
-	if (!run && !test) { if ((bad = pod_disk(soft, dsk))) return printf("FAILED: %s (%s)\n", bad, strerror(errno)), 1; printf("its disk: made\n"); return 0; }
+	int run = !strcmp(argv[1], "run"), test = !run;
+	{ static const int sg[] = {SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGTRAP, SIGABRT, SIGSYS}; struct sigaction sa; int i; memset(&sa, 0, sizeof sa); sa.sa_sigaction = on_crash, sa.sa_flags = SA_SIGINFO; for (i = 0; i < 7; i++) (void)sigaction(sg[i], &sa, NULL); }
 	signal(SIGTERM, on_term), signal(SIGPIPE, SIG_IGN);
 	if (run) {
-		log_file = argv[5]; pic = open(argv[3], O_RDWR | O_CREAT | O_TRUNC, 0644), in = open(argv[4], O_RDWR | O_NONBLOCK);
+		log_file = argv[5]; pic = open(argv[3], O_RDWR | O_CREAT, 0644), in = open(argv[4], O_RDWR | O_NONBLOCK);
 		color = 0; make_body(); rect(SX, SY, SW, SH, shades[3], shades[3]); memcpy(body, fb, sizeof fb);
 	}
-	say("realpod %s: the iPod's own software, in its folder\n", REALPOD_VERSION);
+	say("realpod %s, %s: the iPod's own software, in its folder\n", REALPOD_VERSION, how ? "on the real chip" : "on the pretend chip");
 	if (run && (pic < 0 || in < 0)) { say("can't open the %s: %s\n", pic < 0 ? "picture" : "pipe", strerror(errno)); log_save(); return 1; }
-	if (run) (void)put(pic, 0, H);
+	if (run) { uint32_t o[16]; if (pread(pic, o, 64, 0) == 64 && o[0] == hd[0]) hd[1] = o[1]; (void)put(pic, 0, H); } /* (its number goes on: gpuprobe sees a new one) */
 	if ((bad = start(&disk))) { say("can't start: %s\n", bad); log_save(); if (run) words(pic, "The iPod can't start", bad), sleep(8); return 1; }
 	say("switched on\n"); log_save();
 	(void)real_us(); base = real_us();
@@ -163,7 +187,7 @@ int main(int argc, char **argv) {
 		if (test && us >= (uint64_t)atoi(argv[3]) * 1000000u) break;
 		if (!pod->stop) continue;
 		say("%u s: it stopped: %s\n", (unsigned)(us / 1000000), pod->why); state(us), unknown(), log_save();
-		if (pod->reset && ++starts <= 4) { ipod_free(pod), pod = NULL; if ((bad = start(&disk))) break; memset(&fg, 0, sizeof fg); say("switched on again (%d)\n", starts); base = us; continue; }
+		if (pod->reset && ++starts <= 4) { fast_off(), ipod_free(pod), pod = NULL; if ((bad = start(&disk))) break; memset(&fg, 0, sizeof fg); say("switched on again (%d)\n", starts); base = us; continue; }
 		if (run) words(pic, "The iPod stopped", "Back to iOS 4 in a moment..."), sleep(8);
 		break;
 	}
@@ -171,4 +195,28 @@ int main(int argc, char **argv) {
 	log_save();
 	if (disk >= 0) (void)fsync(disk), close(disk);
 	return 0;
+}
+static pid_t kid;
+static void on_term2(int s) { (void)s; quit = 1; if (kid > 0) (void)kill(kid, SIGTERM); }
+int main(int argc, char **argv) {
+	int run = argc > 5 && !strcmp(argv[1], "run"), test = argc > 3 && !strcmp(argv[1], "try"), st = 0, k; const char *bad;
+	if (argc == 2 && !strcmp(argv[1], "direct")) return pod_direct(), 0;
+	if (argc < 3 || (!run && !test && strcmp(argv[1], "make"))) return printf("realpod make <folder> | run <folder> <picture> <pipe> <log> | try <folder> <seconds> | direct\n"), 2;
+	snprintf(soft, sizeof soft, "%s/software.bin", argv[2]), snprintf(dsk, sizeof dsk, "%s/disk.img", argv[2]);
+	if (!run && !test) { if ((bad = pod_disk(soft, dsk))) return printf("FAILED: %s (%s)\n", bad, strerror(errno)), 1; printf("its disk: made\n"); return 0; }
+	how = fast_can();
+	say("may memory be code here? %s\n", how == 2 ? "yes, and written any time" : how ? "yes, after it's written" : "no: the pretend chip does it");
+	signal(SIGTERM, on_term2);
+	for (;;) { /* on the real chip first. It crashed (or: a test): then on the pretend one */
+		fflush(stdout);
+		if ((kid = fork()) < 0) return work(argv);
+		if (!kid) { if (test) (void)alarm((unsigned)atoi(argv[3]) + 12); /* (stuck: stopped) */ st = work(argv); fflush(stdout); _exit(st); }
+		while (waitpid(kid, &st, 0) < 0 && errno == EINTR) ;
+		kid = -1; lgn = 0, lg[0] = 0;
+		if (run && (k = open(argv[5], O_RDONLY)) >= 0) { ssize_t n = read(k, lg, sizeof lg / 2); lgn = n > 0 ? (int)n : 0, lg[lgn] = 0; close(k); }
+		if (WIFSIGNALED(st)) say("STOPPED by signal %d\n", WTERMSIG(st));
+		if (!how || quit || (run && !WIFSIGNALED(st) && WEXITSTATUS(st) != 99)) { if (WIFSIGNALED(st)) { log_file = run ? argv[5] : NULL; log_save(); } break; }
+		how = 0; say("\nnow the pretend chip:\n");
+	}
+	return WIFEXITED(st) ? WEXITSTATUS(st) : 1;
 }

@@ -1,5 +1,6 @@
 /* A pretend iPod (4th generation). Our own code. See ipod.h. */
 #include "ipod.h"
+#include "fast.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -30,13 +31,14 @@ static uint32_t phys(ipod_t *p, int c, uint32_t a, int wr) {
 	}
 	return (a & 0x70000000) == 0x10000000 ? 0x10000000 | (a & (POD_RAM - 1)) : a;
 }
+static void touched(ipod_t *p, uint8_t *at, uint32_t n) { arm7_t *s = &p->cpu[0]; if (s->mark && (s->mark[(uintptr_t)at >> 8] || s->mark[(uintptr_t)(at + n - 1) >> 8] || n > 256)) s->touch(s, at, n); }
 static uint8_t *real(ipod_t *p, uint32_t f, int wr) {
 	if (f - 0x10000000 < POD_RAM) return p->ram + (f - 0x10000000);
 	if (f - 0x40000000 < POD_IRAM) return p->iram + (f - 0x40000000);
 	return f < POD_ROM && !wr ? p->rom + f : NULL;
 }
 static void remap(ipod_t *p, int c) {
-	arm7_t *s = &p->cpu[c];
+	arm7_t *s = &p->cpu[c]; s->flush = 1;
 	for (uint32_t g = 0; g < 1u << (32 - PG); g++) {
 		uint32_t a = g << PG;
 		s->rd[g] = real(p, phys(p, c, a, 0), 0); s->wr[g] = real(p, phys(p, c, a, 1), 1);
@@ -104,6 +106,7 @@ static void cpu_ctl(ipod_t *p, int c, uint32_t v) {
 		if (us) p->wake[c] = p->t + us; else if (v & 0x0f800000) p->ctl[c] = v & 0x1fffffff;
 	}
 	p->cpu[c].halt = p->stop || p->ctl[c] >> 29;
+	if (c != p->cur) p->cpu[p->cur].brk = 1; /* (its turn now) */
 }
 static void tim_write(ipod_t *p, int i, uint32_t v) {
 	uint32_t old = p->tim[i].cfg;
@@ -289,7 +292,7 @@ static void ide_tick(ipod_t *p) {
 		uint8_t *m = rd ? p->cpu[0].wr[p->ide.dcur >> PG] : p->cpu[0].rd[p->ide.dcur >> PG]; uint32_t o = p->ide.dcur & ((1u << PG) - 1);
 		if (!m) { note(p, p->ide.dcur, 0, rd); p->ide.dctl &= ~1u; break; }
 		if (o + (uint32_t)n > 1u << PG) n = (int)((1u << PG) - o);
-		if (rd) memcpy(m + o, p->ide.buf + p->ide.idx, (size_t)n); else memcpy(p->ide.buf + p->ide.idx, m + o, (size_t)n);
+		if (rd) memcpy(m + o, p->ide.buf + p->ide.idx, (size_t)n), touched(p, m + o, (uint32_t)n); else memcpy(p->ide.buf + p->ide.idx, m + o, (size_t)n);
 		p->ide.idx += n; p->ide.dcur += (uint32_t)n; p->ide.dleft -= (uint32_t)n;
 		if (!p->ide.dleft) p->ide.dctl = (p->ide.dctl & ~1u) | 0x80000000;
 		if (p->ide.idx == 512) ide_next(p);
@@ -347,7 +350,7 @@ static void dma_tick(ipod_t *p) {
 			arm7_t *s = &p->cpu[0]; int out = BIT(d->ctl, 27); uint32_t from = out ? d->a : d->b, to = out ? d->b : d->a, v = 0, off = (1u << PG) - 1;
 			uint8_t *m = s->rd[from >> PG], *k = s->wr[to >> PG];
 			if (m) memcpy(&v, m + (from & off), step); else v = dev_in(s, from, (int)step);
-			if (k) memcpy(k + (to & off), &v, step); else dev_out(s, to, v, (int)step);
+			if (k) memcpy(k + (to & off), &v, step), touched(p, k + (to & off), step); else dev_out(s, to, v, (int)step);
 			d->a = wrapped(d->ahb, d->a, step, hw ? 16u << hw : 0); d->b = wrapped(d->apb, d->b, step, bw ? 1u << (bw - 1) : 0);
 			if (d->left > step) { d->left -= step; continue; }
 			if (BIT(d->ctl, 26)) d->ctl &= 0x7fffffff, d->left = 0; else d->a = d->ahb, d->b = d->apb, d->left = (d->ctl & 0xfffc) + 4;
@@ -508,13 +511,13 @@ static uint64_t first(uint64_t a, uint64_t b) { return b && b < a ? b : a; }
 void ipod_run(ipod_t *p, uint32_t us) {
 	uint64_t end = p->t + us;
 	while (p->t < end && !p->stop) {
-		int ran = 0;
+		int ran = 0, far = p->quick && (p->cpu[0].halt || p->cpu[1].halt) ? p->quick : 1;
 		for (int c = 0; c < 2; c++) if (!p->cpu[c].halt) {
-			ran += arm7_run(&p->cpu[c], p->slice);
+			ran += fast_run(&p->cpu[c], p->slice * far);
 			if (p->cpu[c].bad) { p->cur = c; stop(p, p->cpu[c].bad, p->cpu[c].bad_pc); return; }
 		}
 		if (p->now) { uint64_t n = p->now(p); if (n > p->t) p->t = n; }
-		else if (ran) p->t += (uint64_t)p->tick;
+		else if (ran) p->t += (uint64_t)(p->tick * far);
 		if (!ran) { /* both asleep: on to the next thing that can wake them */
 			uint64_t n = first(first(first(first(end, p->tim[0].due), p->tim[1].due), p->wake[0]), p->wake[1]);
 			if (p->ide.mode == ID_BUSY) n = first(n, p->ide.due);
@@ -527,14 +530,15 @@ void ipod_run(ipod_t *p, uint32_t us) {
 ipod_t *ipod_new(int fd, uint32_t sectors) {
 	ipod_t *p = calloc(1, sizeof *p);
 	if (!p) return NULL;
-	p->ram = calloc(1, POD_RAM); p->iram = calloc(1, POD_IRAM); p->rom = calloc(1, POD_ROM);
-	if (!p->ram || !p->iram || !p->rom) { ipod_free(p); return NULL; }
+	if (!(p->ram = valloc(POD_ALL))) { ipod_free(p); return NULL; } /* (at a page's start: fast.c) */
+	memset(p->ram, 0, POD_ALL);
+	p->iram = p->ram + POD_RAM; p->rom = p->iram + POD_IRAM;
 	p->slice = 40; p->tick = 1; p->ide.fd = fd; p->ide.sectors = sectors; p->ide.st = DRDY | DSC; p->lcd.hi = p->lcd.rhi = -1; p->i2c.r[0x38] = 4;
 	for (int i = 0; i < 8; i++) p->d6[0xf000 / 4 + i] = (uint32_t)i * 4;
-	for (int c = 0; c < 2; c++) { arm7_reset(&p->cpu[c]); p->cpu[c].in = dev_in; p->cpu[c].out = dev_out; p->cpu[c].user = p; remap(p, c); }
+	for (int c = 0; c < 2; c++) { arm7_reset(&p->cpu[c]); p->cpu[c].in = dev_in; p->cpu[c].out = dev_out; p->cpu[c].user = p; p->cpu[c].who = c; remap(p, c); }
 	return p;
 }
-void ipod_free(ipod_t *p) { if (p) { free(p->ram); free(p->iram); free(p->rom); free(p); } }
+void ipod_free(ipod_t *p) { if (p) { free(p->ram); free(p); } }
 
 static uint32_t le(const uint8_t *b) { return (uint32_t)b[0] | (uint32_t)b[1] << 8 | (uint32_t)b[2] << 16 | (uint32_t)b[3] << 24; }
 static void put(uint8_t *b, uint32_t v) { b[0] = v; b[1] = v >> 8; b[2] = v >> 16; b[3] = v >> 24; }

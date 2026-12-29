@@ -10,6 +10,10 @@ typedef struct arm7 {
 	uint32_t bank[6][2], fiq[5], usr[5], spsr[6];
 	uint32_t irq, firq, halt;   /* the lines from outside */
 	uint64_t count;
+	/* for fast.c: the iPod's code on the real chip */
+	int32_t left; uint32_t key, apsr, done, fl; void *slot, *next, *miss, *side, *res, *tab, *go; const uint8_t *mark; /* mark[its address / 256]: code is there */
+	void (*touch)(struct arm7 *, uint8_t *at, uint32_t n); /* that was written to */
+	int flush, who, brk;
 	uint8_t *rd[1 << (32 - PG)], *wr[1 << (32 - PG)]; /* fast memory, or NULL: ask */
 	uint32_t (*in)(struct arm7 *, uint32_t a, int size);
 	void (*out)(struct arm7 *, uint32_t a, uint32_t v, int size);

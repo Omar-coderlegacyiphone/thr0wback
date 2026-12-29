@@ -8,6 +8,7 @@
 #define POD_RAM (32 << 20)
 #define POD_IRAM (128 << 10)
 #define POD_ROM (1 << 20)
+#define POD_ALL (POD_RAM + POD_IRAM + POD_ROM) /* one piece */
 #define POD_NOTES 96
 #define POD_SOUND 16384
 enum { POD_ACTION = 1, POD_RIGHT = 2, POD_LEFT = 4, POD_PLAY = 8, POD_MENU = 16 };
@@ -21,6 +22,7 @@ typedef struct ipod {
 	uint32_t d6[0x4000], d7[0x4000], usb[0x80], fw[0x80], eide[0x110]; /* what was written, for the simple parts */
 	uint64_t t, epoch;                  /* microseconds since the start; the date then (seconds) */
 	int slice, tick;                    /* steps in one go, and how many microseconds they take */
+	int quick;                          /* one chip asleep: the other goes this many times as far in one go (0: not) */
 	uint32_t (*now)(struct ipod *);     /* real microseconds since the start, or NULL: counted from the steps */
 	void (*rest)(struct ipod *, uint32_t us); /* both chips sleep */
 	/* chips asleep, and until when (0: only an interrupt) */
