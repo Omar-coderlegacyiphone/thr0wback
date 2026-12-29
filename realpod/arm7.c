@@ -19,7 +19,7 @@ static void set_flags(arm7_t *s, uint32_t v) { s->n = v, s->z = !(v >> 30 & 1), 
 static void set_cpsr(arm7_t *s, uint32_t v) { set_flags(s, v), s->i = v >> 7 & 1, s->f = v >> 6 & 1, s->t = v >> 5 & 1, set_mode(s, (v & 31) | 16); }
 static void enter(arm7_t *s, uint32_t m, uint32_t at, uint32_t back) { /* an interrupt, a call to the system... */
 	uint32_t was = arm7_cpsr(s);
-	set_mode(s, m), s->spsr[bank_of(m)] = was, s->r[14] = back, s->r[15] = at, s->t = 0, s->i = 1;
+	set_mode(s, m), s->spsr[bank_of(m)] = was, s->r[14] = back, s->r[15] = s->vec ? s->vec[at / 4] : at, s->t = 0, s->i = 1;
 	if (m == FIQ) s->f = 1;
 }
 void arm7_reset(arm7_t *s) {

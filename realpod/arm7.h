@@ -14,6 +14,7 @@ typedef struct arm7 {
 	uint32_t (*in)(struct arm7 *, uint32_t a, int size);
 	void (*out)(struct arm7 *, uint32_t a, uint32_t v, int size);
 	void *user;
+	const uint32_t *vec;        /* where the eight exceptions go, or NULL: 0x00..0x1c */
 	const char *bad; uint32_t bad_pc, bad_op;
 } arm7_t;
 void arm7_reset(arm7_t *);
