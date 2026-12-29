@@ -115,6 +115,7 @@ The startup files, the kernel and the baseband aren't changed.
   - `styles/draw.js`: draws the styles' pictures and backgrounds
 - `shared/`: Shared, the iOS 3 app that shows the shared folder
 - `podos/`: PodOS, our own small iPod-style system (menu, click wheel, Brick). Not in the app yet, not tested on a phone
+- `realpod/`: the start of an iPod emulator: a pretend ARM7TDMI chip and its tests. It can't start an iPod's software yet
 - `hfs_resize/`, `serve_file/`: small extra tools
 
 ## Build
