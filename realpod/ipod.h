@@ -16,6 +16,15 @@ enum { POD_ACTION = 1, POD_RIGHT = 2, POD_LEFT = 4, POD_PLAY = 8, POD_MENU = 16 
 typedef struct { uint32_t at, pc, v; uint16_t n; uint8_t wr, cpu; } pod_note_t; /* asked for something we don't have */
 typedef struct { uint32_t ctl, apb_seq, ahb, ahb_seq, apb, a, b, left; int eoc; } pod_dma_t;
 
+typedef struct { uint32_t pc, at, v, last, n, us; uint8_t wr, cpu; } pod_io_t;
+typedef struct { uint32_t from, to, n; uint8_t cpu; } pod_jump_t;
+typedef struct { uint32_t pc; char s[60]; } pod_text_t;
+#define POD_IO 700
+#define POD_JUMPS 256
+#define POD_TEXTS 80
+typedef struct { pod_io_t io[POD_IO]; int ios; pod_jump_t j[POD_JUMPS]; uint32_t js; pod_text_t s[POD_TEXTS]; int ss; uint32_t pc, lr, r[2][16]; } pod_trace_t; /* what it did, step by step */
+
+enum { WAY_TIME = 1, WAY_GOON = 2, WAY_HW13 = 4, WAY_ROM = 8 }; /* its time goes slower; a restart is ignored; the other model number; a full list in its start chip */
 typedef struct ipod {
 	arm7_t cpu[2];
 	uint8_t *ram, *iram, *rom;
@@ -45,13 +54,18 @@ typedef struct ipod {
 	pod_dma_t dma[4]; int dma_irq;
 	uint32_t snd[POD_SOUND], snd_w, snd_r; uint64_t snd_t;
 	uint64_t clicks;                    /* the little speaker was asked to click */
-	int reset, stop; char why[96];
+	int reset, stop, way, resets; char why[96];
+	pod_trace_t *trace;
 	pod_note_t note[POD_NOTES]; int notes, cur;
 	char say[2048]; int said;
 } ipod_t;
 
 ipod_t *ipod_new(int disk_fd, uint32_t sectors);
 void ipod_free(ipod_t *);
+int ipod_peek(ipod_t *, int chip, uint32_t at, uint32_t *v); /* its memory: 1 fine */
+typedef struct { uint8_t pcf[256], note[0x18]; uint32_t rtc; int resets; } pod_kept_t; /* what a real one still knows after a restart: power chip, clock, a note */
+void ipod_keep(const ipod_t *, pod_kept_t *);
+void ipod_again(ipod_t *, const pod_kept_t *);
 const char *ipod_load(ipod_t *, int fd);   /* an iPod software file ("[hi]"); NULL: fine, or what is wrong */
 void ipod_run(ipod_t *, uint32_t us);
 void ipod_keys(ipod_t *, int keys, int touch, int pos); /* pos 0..95, clockwise */

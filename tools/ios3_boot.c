@@ -315,7 +315,7 @@ extern launch_data_t launch_msg(const launch_data_t);
 extern int proc_kmsgbuf(void *buffer, uint32_t buffersize) __attribute__((weak_import));
 #endif
 
-#define VERSION   "0.1.170"
+#define VERSION   "0.1.171"
 #define PAGE      18                          /* report lines per screen */
 #define W         40                          /* screen width */
 #define SHIM_IN   "/usr/lib/thr0wback-pid1.dylib" /* in iOS 3 */
@@ -8776,17 +8776,17 @@ static void W_gpu(int inside) {
 }
 
 static void W_pod(void) { /* (0.1.169) the iPod: its tests, and its last start */
-	static const char *const f[4][2] = {{"test.txt", "its tests"}, {"boot.txt", "its last start"}, {"run.txt", "what it did, last start"}, {"show.txt", "its screen, last start"}};
-	static char t[40001];
+	static const char *const f[5][2] = {{"test.txt", "its tests"}, {"trace.txt", "its steps"}, {"boot.txt", "its last start"}, {"run.txt", "what it did, last start"}, {"show.txt", "its screen, last start"}};
+	static char t[60001];
 	char q[1100];
 	int i;
-	for (i = 0; i < 4; i++) {
+	for (i = 0; i < 5; i++) {
 #ifdef TEST
 		snprintf(q, sizeof q, "%s/ipod/%s", inst_var ? inst_var : "/nowhere", f[i][0]);
 #else
 		snprintf(q, sizeof q, "/private/var/ipod/%s", f[i][0]);
 #endif
-		if (read_file(q, t, sizeof t) > 0) WF("\n== the iPod: %s (0.1.169) ==\n", f[i][1]), WA(t, strlen(t));
+		if (read_file(q, t, sizeof t) > 0) WF("\n== the iPod: %s (0.1.171) ==\n", f[i][1]), WA(t, strlen(t));
 	}
 }
 static void web_text(const char *head, int inside) {
@@ -8916,7 +8916,8 @@ static size_t b64(const unsigned char *in, size_t n, char *out) {
 /* the report's sections, in the order they go in (the summary, before them all, first); a title: a line's start */
 static const struct {
 	const char *pre, *name; /* name: for the list of what's left out (NULL: a title line only) */
-} all1_sec[] = {{"== the last try", "the last try"}, /* (0.1.155) */
+} all1_sec[] = {{"== the iPod", "the iPod"}, /* (0.1.171: the first) */
+                {"== the last try", "the last try"}, /* (0.1.155) */
                 {"== iOS 3's redraws", "iOS 3's redraws"}, /* (0.1.164) */
                 {"== iOS 2's crashes", "iOS 2's crashes"}, /* (0.1.157) */
                 {"== iOS 1's screen", "iOS 1's screen"}, /* (0.1.152: these were stuck to the section before them, so left out with it) */
@@ -9002,7 +9003,8 @@ static void all1_build(const char *t, size_t len) {
 		/* (0.1.157) and what its programs printed; iOS 1's parts last when the last start wasn't iOS 1 */
 		static const char *const f1[] = {"helper's notes", NULL}, *const f2[] = {"the last try", "iOS 2's crashes", "helper's notes", "what the programs printed", "boot log", NULL};
 		const char *const *f = os1 ? f1 : f2;
-		int ord[64], no = 0, j, r, w;
+		int ord[64], no = 1, j, r, w;
+		ord[0] = 0; /* the iPod */
 		for (j = 0; os2 && f[j]; j++)
 			for (k = 0; all1_sec[k].pre && no < 64; k++)
 				if (all1_sec[k].name && !strcmp(all1_sec[k].name, f[j])) ord[no++] = k;
@@ -12447,15 +12449,15 @@ static int pod_status(void) {
 }
 static int pod_test(void) { /* what its two tests say goes to test.txt (the report) and, in short, on the screen */
 	static char o[40000], t[24001]; /* (0.1.170: two tries, on the real chip and on the pretend one) */
-	const char *a1[] = {POD_BIN, "direct", NULL}, *a2[] = {POD_BIN, "try", pod_p(1, ""), "20", NULL};
+	const char *a1[] = {POD_BIN, "direct", NULL}, *a2[] = {POD_BIN, "try", pod_p(1, ""), "12", NULL};
 	char *l, *e;
 	int fd, st, n;
 	printf("4. testing its kind of code on the chip...\n");
 	o[0] = 0, st = run_capture(a1, 70, t, sizeof t), n = snprintf(o, sizeof o, "ios3_boot %s\n%s(exit %d)\n", VERSION, t, st);
 	for (l = t; *l; l = *e ? e + 1 : e) { e = l + strcspn(l, "\n"); if (!strncmp(l, "direct ", 7)) printf(" %.*s\n", (int)(e - l), l); }
-	printf("5. starting it twice, 20 s each: on this\n   chip, then on the pretend chip...\n");
-	t[0] = 0, st = run_capture(a2, 80, t, sizeof t), n += snprintf(o + n, sizeof o - (size_t)n, "%s(exit %d)\n", t, st);
-	for (l = t; *l; l = *e ? e + 1 : e) { e = l + strcspn(l, "\n"); if ((strstr(l, " million steps (") && strstr(l, " million steps (") < e) || !strncmp(l, "may memory", 10) || !strncmp(l, "CRASH", 5) || !strncmp(l, "now the", 7)) printf(" %.*s\n", (int)(e - l) > 90 ? 90 : (int)(e - l), l); }
+	printf("5. starting it a few ways, about a\n   minute...\n");
+	t[0] = 0, st = run_capture(a2, 110, t, sizeof t), n += snprintf(o + n, sizeof o - (size_t)n, "%s(exit %d)\n", t, st);
+	for (l = t; *l; l = *e ? e + 1 : e) { e = l + strcspn(l, "\n"); if ((strstr(l, " million steps (") && strstr(l, " million steps (") < e) || !strncmp(l, "may memory", 10) || !strncmp(l, "CRASH", 5) || !strncmp(l, "way ", 4) || !strncmp(l, "the best", 8) || !strncmp(l, "now the", 7)) printf(" %.*s\n", (int)(e - l) > 90 ? 90 : (int)(e - l), l); }
 	if ((fd = open(pod_p(2, "test.txt"), O_WRONLY | O_CREAT | O_TRUNC, 0644)) >= 0) (void)write_all(fd, o, strlen(o)), (void)fsync(fd), close(fd);
 	return 0;
 }

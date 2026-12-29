@@ -20,7 +20,7 @@
 #include <time.h>
 #include <unistd.h>
 #include "../podos/body.h"
-#define REALPOD_VERSION "0.2"
+#define REALPOD_VERSION "0.3"
 #define LX (SX + (SW - 3 * POD_W) / 2) /* its dots, three times as big, in the middle of the glass */
 #define LY (SY + (SH - 3 * POD_H) / 2)
 static const uint32_t shades[4] = {0xff161c20, 0xff5a686a, 0xff94a4a2, 0xffc6d6d0};
@@ -118,16 +118,66 @@ static void words(int fd, const char *a, const char *b) {
 	(void)put(fd, 0, H); have_px = 0;
 }
 
-static char soft[1100], dsk[1100]; static int how; /* fast_can's */
+static char soft[1100], dsk[1100]; static int how, way; /* fast_can's; WAY_... */
 static const char *start(int *disk) { /* a whole iPod, switched on */
 	struct stat st; const char *bad; int f = open(soft, O_RDONLY);
 	if (f < 0) return "its software isn't in the folder";
 	if (*disk < 0 && (*disk = open(dsk, O_RDWR)) < 0) { close(f); return "its disk isn't in the folder"; }
 	if (fstat(*disk, &st) || !(pod = ipod_new(*disk, (uint32_t)(st.st_size / 512)))) { close(f); return "no memory for it"; }
 	pod->epoch = (uint64_t)time(NULL); pod->tick = 2; /* the pretend chip: 20 steps a microsecond, the phone can't do more */
+	pod->way = way; if (way & WAY_TIME) pod->slice = 200;
 	if (how && fast_on(how, pod->ram, POD_ALL)) pod->slice = 80, pod->tick = 1, pod->quick = 5;
 	bad = ipod_load(pod, f); close(f);
 	return bad;
+}
+/* ---------- it stops or restarts: which way helps, and what did it do? ---------- */
+static void trace_save(const char *file) {
+	static char o[60000]; pod_trace_t *t = pod->trace; int n = 0, i, c, fd; uint32_t k, v;
+#define P(...) do { if (n < (int)sizeof o - 400) n += snprintf(o + n, 400, __VA_ARGS__); } while (0)
+	P("realpod %s, way %d; %s; iPod time %u us, restarts %d\nnote at 40017f00:", REALPOD_VERSION, pod->way, pod->stop ? pod->why : "still running", (unsigned)pod->t, pod->resets);
+	for (i = 0; i < 24; i++) P(" %x", pod->iram[0x17f00 + i]);
+	for (c = 0; c < 2; c++) { P("\nchip %d%s, status %x:", c, c == pod->cur ? " (asked last)" : "", (unsigned)arm7_cpsr(&pod->cpu[c])); for (i = 0; i < 16; i++) P(" %x", (unsigned)pod->cpu[c].r[i]); }
+	P("\npower chip:"); for (i = 0; i < 0x3d; i++) P(" %x", pod->i2c.r[i]);
+	P("\ntexts it handed around (from):\n"); for (i = 0; i < t->ss; i++) P(" %x %s\n", (unsigned)t->s[i].pc, t->s[i].s);
+	P("its last jumps (chip:from>to, how often):");
+	for (k = t->js > 200 ? t->js - 200 : 0, i = 0; k < t->js; k++, i++) { pod_jump_t *q = &t->j[k % POD_JUMPS]; P("%s%d:%x>%x", i % 6 ? " " : "\n", q->cpu, (unsigned)q->from, (unsigned)q->to); if (q->n > 1) P("*%u", (unsigned)q->n); }
+	for (c = 0; c < 2; c++) {
+		arm7_t *s = &pod->cpu[c]; uint32_t at[2]; at[0] = s->r[15], at[1] = s->r[14] & ~1u;
+		P("\nchip %d's stack:", c); for (i = 0; i < 48 && ipod_peek(pod, c, s->r[13] + 4u * (uint32_t)i, &v); i++) P(" %x", (unsigned)v);
+		for (i = 0; i < 2; i++) { int j; P("\n around %x:", (unsigned)at[i]); for (j = -20; j < 12; j++) if (ipod_peek(pod, c, (at[i] & ~3u) + 4u * (uint32_t)j, &v)) P(" %x", (unsigned)v); }
+	}
+	P("\nwhat it asked its parts (r/w chip:pc place=first..last*times @us), %d:", t->ios);
+	for (i = 0; i < t->ios; i++) { pod_io_t *q = &t->io[i]; P("%s%c%d:%x %x=%x", i % 3 ? "  " : "\n", q->wr ? 'w' : 'r', q->cpu, (unsigned)q->pc, (unsigned)q->at, (unsigned)q->v); if (q->last != q->v) P("..%x", (unsigned)q->last); if (q->n > 1) P("*%u", (unsigned)q->n); P("@%u", (unsigned)q->us); }
+	P("\n");
+#undef P
+	if ((fd = open(file, O_WRONLY | O_CREAT | O_TRUNC, 0644)) >= 0) { if (write(fd, o, (size_t)n) == n) (void)fsync(fd); close(fd); }
+}
+static void hunt(const char *dir) { /* a few ways, 2 s each; the best one is written down for the next start */
+	static const struct { int w; const char *n; } W5[] = {{0, "as it is"}, {WAY_TIME, "its time slower"}, {WAY_HW13, "model 50013"}, {WAY_ROM, "a full start chip"}, {WAY_TIME | WAY_ROM | WAY_HW13, "all three"}, {WAY_GOON, "no restart, go on"}, {WAY_GOON | WAY_TIME, "go on, slower"}};
+	char f[1100]; int i, disk = -1, best = 0, fd; uint64_t top = 0, us, sc; const char *bad; pod_kept_t k;
+	how = 0;
+	for (i = 0; i < (int)(sizeof W5 / sizeof *W5); i++) {
+		int again = 0; way = W5[i].w; us = real_us();
+		if ((bad = start(&disk))) { say("ways: %s\n", bad); return; }
+		while (real_us() - us < 2000000) {
+			ipod_run(pod, 1000); if (!pod->stop) continue;
+			if (!pod->reset || ++again > 2) break;
+			ipod_keep(pod, &k), ipod_free(pod), pod = NULL; if ((bad = start(&disk))) break; ipod_again(pod, &k);
+		}
+		if (bad) { say("ways: %s\n", bad); return; }
+		sc = (pod->lcd.writes > 0) * 4u + (pod->ide.reads > 0) * 2u + !(pod->resets || pod->stop) + 1u; /* (the same: the first one stays) */
+		say("way %d, %s: iPod time %u ms, restarts %d, disk %u, screen %u words%s%s\n", way, W5[i].n, (unsigned)(pod->t / 1000), pod->resets, (unsigned)pod->ide.reads, (unsigned)pod->lcd.writes, pod->stop ? "; stopped: " : "", pod->stop ? pod->why : "");
+		if (sc > top) top = sc, best = way;
+		ipod_free(pod), pod = NULL;
+	}
+	way = 0; /* what it did: from the start to its first restart, or 3 s of its time */
+	if (!(bad = start(&disk)) && (pod->trace = calloc(1, sizeof *pod->trace))) {
+		us = real_us(); while (real_us() - us < 8000000 && pod->t < 3000000 && !pod->stop) ipod_run(pod, 500);
+		snprintf(f, sizeof f, "%s/trace.txt", dir), trace_save(f); say("its steps: written down (%u jumps, %d places)\n", (unsigned)pod->trace->js, pod->trace->ios);
+		free(pod->trace), pod->trace = NULL;
+	}
+	way = best; say("the best way: %d\n", best);
+	snprintf(f, sizeof f, "%s/way.txt", dir); if ((fd = open(f, O_WRONLY | O_CREAT | O_TRUNC, 0644)) >= 0) { char b[16]; int n = snprintf(b, sizeof b, "%d\n", best); (void)!write(fd, b, (size_t)n); close(fd); }
 }
 /* ---------- a crash: where, then the pretend chip does it ---------- */
 #if defined __arm__ && defined __APPLE__
@@ -162,7 +212,7 @@ static int work(char **argv) {
 		log_file = argv[5]; pic = open(argv[3], O_RDWR | O_CREAT, 0644), in = open(argv[4], O_RDWR | O_NONBLOCK);
 		color = 0; make_body(); rect(SX, SY, SW, SH, shades[3], shades[3]); memcpy(body, fb, sizeof fb);
 	}
-	say("realpod %s, %s: the iPod's own software, in its folder\n", REALPOD_VERSION, how ? "on the real chip" : "on the pretend chip");
+	say("realpod %s, %s: the iPod's own software, in its folder (way %d)\n", REALPOD_VERSION, how ? "on the real chip" : "on the pretend chip", way);
 	if (run && (pic < 0 || in < 0)) { say("can't open the %s: %s\n", pic < 0 ? "picture" : "pipe", strerror(errno)); log_save(); return 1; }
 	if (run) { uint32_t o[16]; if (pread(pic, o, 64, 0) == 64 && o[0] == hd[0]) hd[1] = o[1]; (void)put(pic, 0, H); } /* (its number goes on: gpuprobe sees a new one) */
 	if ((bad = start(&disk))) { say("can't start: %s\n", bad); log_save(); if (run) words(pic, "The iPod can't start", bad), sleep(8); return 1; }
@@ -187,7 +237,7 @@ static int work(char **argv) {
 		if (test && us >= (uint64_t)atoi(argv[3]) * 1000000u) break;
 		if (!pod->stop) continue;
 		say("%u s: it stopped: %s\n", (unsigned)(us / 1000000), pod->why); state(us), unknown(), log_save();
-		if (pod->reset && ++starts <= 4) { fast_off(), ipod_free(pod), pod = NULL; if ((bad = start(&disk))) break; memset(&fg, 0, sizeof fg); say("switched on again (%d)\n", starts); base = us; continue; }
+		if (pod->reset && ++starts <= 4) { pod_kept_t kept; ipod_keep(pod, &kept), fast_off(), ipod_free(pod), pod = NULL; if ((bad = start(&disk))) break; ipod_again(pod, &kept); memset(&fg, 0, sizeof fg); say("switched on again (%d)\n", starts); base = us; continue; }
 		if (run) words(pic, "The iPod stopped", "Back to iOS 4 in a moment..."), sleep(8);
 		break;
 	}
@@ -206,6 +256,12 @@ int main(int argc, char **argv) {
 	if (!run && !test) { if ((bad = pod_disk(soft, dsk))) return printf("FAILED: %s (%s)\n", bad, strerror(errno)), 1; printf("its disk: made\n"); return 0; }
 	how = fast_can();
 	say("may memory be code here? %s\n", how == 2 ? "yes, and written any time" : how ? "yes, after it's written" : "no: the pretend chip does it");
+	if (test) { /* in a program of its own too */
+		fflush(stdout); if (!(kid = fork())) { (void)alarm(40); hunt(argv[2]); log_save(); fflush(stdout); _exit(0); }
+		while (kid > 0 && waitpid(kid, &st, 0) < 0 && errno == EINTR) ;
+		if (WIFSIGNALED(st)) say("the ways: STOPPED by signal %d\n", WTERMSIG(st));
+	}
+	{ char f[1100], b[16] = ""; int fd; snprintf(f, sizeof f, "%s/way.txt", argv[2]); if ((fd = open(f, O_RDONLY)) >= 0) { if (read(fd, b, 15) > 0) way = atoi(b) & 15; close(fd); } }
 	signal(SIGTERM, on_term2);
 	for (;;) { /* on the real chip first. It crashed (or: a test): then on the pretend one */
 		fflush(stdout);

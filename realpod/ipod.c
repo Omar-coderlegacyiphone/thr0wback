@@ -453,7 +453,7 @@ static void out32(ipod_t *p, uint32_t a, uint32_t v) {
 		else if (o >= 0x4000 && o < 0x4200) int_write(p, o - 0x4000, v);
 		else if (o == 0x5000 || o == 0x5008) tim_write(p, o == 0x5008, v);
 		else if (o == 0x5014) p->rtc = v, p->rtc_at = p->t;
-		else if (o == 0x6004) { if (BIT(v, 2)) p->reset = 1, stop(p, "it asked for a restart", v); }
+		else if (o == 0x6004) { if (BIT(v, 2)) p->resets++; if (BIT(v, 2) && !(p->way & WAY_GOON)) p->reset = 1, stop(p, "it asked for a restart", v); }
 		else if (o == 0x7000 || o == 0x7004) cpu_ctl(p, o == 0x7004, v);
 		else if (o >= 0xa000 && o < 0xc000) dma_write(p, o - 0xa000, v);
 		else if (o == 0xc000) p->cpu[0].vec = p->cpu[1].vec = BIT(v, 4) ? p->d6 + 0xf000 / 4 : NULL;
@@ -495,13 +495,42 @@ static void out32(ipod_t *p, uint32_t a, uint32_t v) {
 	}
 	note(p, a, v, 1);
 }
+int ipod_peek(ipod_t *p, int c, uint32_t a, uint32_t *v) { uint8_t *m = p->cpu[c].rd[a >> PG]; if (!m) return 0; memcpy(v, m + (a & 0xfffc), 4); return 1; }
+/* what it asks its parts, each place once, in order */
+static void tr_io(ipod_t *p, arm7_t *s, uint32_t a, uint32_t v, int wr) {
+	pod_trace_t *t = p->trace; uint32_t pc = s->r[15] - (s->t ? 2 : 4); int i, c = s == &p->cpu[1];
+	for (i = t->ios - 1; i >= 0; i--) if (t->io[i].pc == pc && t->io[i].at == a && t->io[i].wr == wr && t->io[i].cpu == c) { t->io[i].n++, t->io[i].last = v; return; }
+	if (t->ios < POD_IO) { pod_io_t *q = &t->io[t->ios++]; q->pc = pc, q->at = a, q->v = q->last = v, q->n = 1, q->wr = (uint8_t)wr, q->cpu = (uint8_t)c, q->us = (uint32_t)p->t; }
+}
+static void tr_text(ipod_t *p, int c, uint32_t a) { /* a text it hands to one of its functions */
+	pod_trace_t *t = p->trace; char s[60]; int n = 0, i; uint32_t v;
+	if (a < 0x100) return;
+	for (; n < 59; n++) { if (!ipod_peek(p, c, a + (uint32_t)n, &v)) return; s[n] = (char)(v >> (8 * ((a + (uint32_t)n) & 3))); if (s[n] == '\n' && n) { s[n] = ' '; continue; } if (s[n] < 32 || s[n] > 126) break; }
+	if (n < 5 || (n < 59 && s[n])) return;
+	s[n] = 0; for (i = 0; i < t->ss; i++) if (!strcmp(t->s[i].s, s)) return;
+	i = t->ss < POD_TEXTS ? t->ss++ : POD_TEXTS - 1; t->s[i].pc = p->cpu[c].r[14], memcpy(t->s[i].s, s, 60);
+}
+static int tr_run(ipod_t *p, int c, int steps) {
+	arm7_t *s = &p->cpu[c]; pod_trace_t *t = p->trace; int k, i, r;
+	for (k = 0; k < steps; k += r) {
+		uint32_t pc = s->r[15], lr = s->r[14]; int w = s->t ? 2 : 4;
+		if (!(r = arm7_run(s, 1)) || s->bad || p->stop) return k + r;
+		if (s->r[15] == pc + (uint32_t)w) continue;
+		if (s->r[14] != lr) tr_text(p, c, s->r[0]), tr_text(p, c, s->r[1]);
+		for (i = 1; i <= 40 && (uint32_t)i <= t->js; i++) { pod_jump_t *q = &t->j[(t->js - (uint32_t)i) % POD_JUMPS]; if (q->from == pc && q->to == s->r[15] && q->cpu == c) { q->n++; break; } }
+		if (i > 40 || (uint32_t)i > t->js) { pod_jump_t *q = &t->j[t->js++ % POD_JUMPS]; q->from = pc, q->to = s->r[15], q->n = 1, q->cpu = (uint8_t)c; }
+	}
+	return k;
+}
 static uint32_t dev_in(arm7_t *s, uint32_t a, int size) {
 	ipod_t *p = s->user; p->cur = s == &p->cpu[1];
 	uint32_t v = in32(p, a & ~3u) >> (8 * (a & 3));
+	if (p->trace) tr_io(p, s, a, v, 0);
 	lines(p); return size == 1 ? v & 0xff : size == 2 ? v & 0xffff : v;
 }
 static void dev_out(arm7_t *s, uint32_t a, uint32_t v, int size) {
 	ipod_t *p = s->user; p->cur = s == &p->cpu[1];
+	if (p->trace) tr_io(p, s, a, v, 1);
 	out32(p, a & ~3u, (size == 1 ? v & 0xff : size == 2 ? v & 0xffff : v) << (8 * (a & 3)));
 	lines(p);
 }
@@ -513,7 +542,7 @@ void ipod_run(ipod_t *p, uint32_t us) {
 	while (p->t < end && !p->stop) {
 		int ran = 0, far = p->quick && (p->cpu[0].halt || p->cpu[1].halt) ? p->quick : 1;
 		for (int c = 0; c < 2; c++) if (!p->cpu[c].halt) {
-			ran += fast_run(&p->cpu[c], p->slice * far);
+			ran += p->trace ? tr_run(p, c, p->slice * far) : fast_run(&p->cpu[c], p->slice * far);
 			if (p->cpu[c].bad) { p->cur = c; stop(p, p->cpu[c].bad, p->cpu[c].bad_pc); return; }
 		}
 		if (p->now) { uint64_t n = p->now(p); if (n > p->t) p->t = n; }
@@ -540,6 +569,8 @@ ipod_t *ipod_new(int fd, uint32_t sectors) {
 }
 void ipod_free(ipod_t *p) { if (p) { free(p->ram); free(p); } }
 
+void ipod_keep(const ipod_t *p, pod_kept_t *k) { memcpy(k->pcf, p->i2c.r, 256); memcpy(k->note, p->iram + 0x17f00, sizeof k->note); k->rtc = p->rtc; k->resets = p->resets; }
+void ipod_again(ipod_t *p, const pod_kept_t *k) { memcpy(p->i2c.r, k->pcf, 256); memcpy(p->iram + 0x17f00, k->note, sizeof k->note); p->rtc = k->rtc; p->resets = k->resets; }
 static uint32_t le(const uint8_t *b) { return (uint32_t)b[0] | (uint32_t)b[1] << 8 | (uint32_t)b[2] << 16 | (uint32_t)b[3] << 24; }
 static void put(uint8_t *b, uint32_t v) { b[0] = v; b[1] = v >> 8; b[2] = v >> 16; b[3] = v >> 24; }
 /* What the real iPod's little start program leaves behind: the software in memory and a note about the model. */
@@ -557,9 +588,17 @@ const char *ipod_load(ipod_t *p, int fd) {
 	uint32_t at = le(e + 12) + 0x200, len = le(e + 16), addr = le(e + 20), entry = le(e + 24);
 	if (!len || len > POD_RAM || entry >= len) return "a strange size";
 	for (uint32_t d = 0; d < len; ) { ssize_t n = pread(fd, p->ram + d, len - d, (off_t)at + d); if (n <= 0) return "cut off"; d += (uint32_t)n; }
-	memcpy(p->rom + 0x2000, "gfCS", 4); put(p->rom + 0x2084, 0x50014);
+	uint32_t hw = p->way & WAY_HW13 ? 0x50013 : 0x50014;
+	memcpy(p->rom + 0x2000, "gfCS", 4); put(p->rom + 0x2084, hw);
+	if (p->way & WAY_ROM) { /* the list: 24 bytes, then a name and 16 bytes for each */
+		static const char *const n[] = {"mNrS", "dIwF", "dIwH", "cdoC", "rVwS", "rVwH", "#doM"}; int i;
+		put(p->rom + 0x2004, 24 + 7 * 20), put(p->rom + 0x200c, 0x10001), put(p->rom + 0x2014, 7);
+		for (i = 0; i < 7; i++) memcpy(p->rom + 0x2018 + 20 * i, n[i], 4);
+	}
 	uint8_t *s = p->iram + 0xff18;
-	put(p->iram + 0x17f1c, 0x4000ff18); memcpy(s, "IsyS", 4); put(s + 4, 0x184); put(s + 0x128, 0x50014);
+	put(p->iram + 0x17f1c, 0x4000ff18); memcpy(s, "IsyS", 4); put(s + 4, 0x184); put(s + 0x128, hw);
+	put(s + 0x48, hw), put(s + 0x68, 0), put(s + 0x6c, POD_ROM), put(s + 0x7c, 0x10000000), put(s + 0x80, POD_RAM), put(s + 0xa4, 0x40000000), put(s + 0xa8, 96 << 10); /* where its memories are */
+	memcpy(s + 0x60, "hslF", 4), memcpy(s + 0x74, "mrdS", 4), memcpy(s + 0x9c, "marI", 4);
 	p->gpio[0].en = 0x20; gpio_up(p, 0);
 	for (int c = 0; c < 2; c++) { p->cpu[c].r[15] = addr + entry; p->cpu[c].bank[2][0] = 0x40017bfc; }
 	return NULL;

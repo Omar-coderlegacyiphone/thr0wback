@@ -312,7 +312,7 @@ static uint32_t *make(arm7_t *s, uint32_t key) { /* the piece that starts there,
 		imm(T0, sd[i].key); imm(T2, (uint32_t)sd[i].done); ld(15, OF(side));
 	}
 	if ((uint32_t)(W - start) * 4 > ROOM) G.why = "a piece too long";
-	if (write_off(start, ROOM)) { G.why = "iOS 4 didn't let a piece be code"; return NULL; }
+	if (write_off(start, (uint32_t)(W - start) * 4)) { /* (only what was written: the phone stops at a page that never was, 2.99) */ G.why = "iOS 4 didn't let a piece be code"; return NULL; }
 	G.at = W; G.made++;
 	i = G.head[s->who][key >> 2 & (TAB - 1)]; G.blk[G.blks].a = q, G.blk[G.blks].n = used, G.blk[G.blks].key = key, G.blk[G.blks].code = start, G.blk[G.blks].next = i, G.head[s->who][key >> 2 & (TAB - 1)] = G.blks++;
 	{ uint32_t k = (uint32_t)(q - G.mem) >> 2, z = ((uint32_t)(q - G.mem) + used - 1) >> 2; for (; k <= z; k++) G.bits[k >> 5] |= 1u << (k & 31), G.mark[k >> 6] = 1; }
@@ -343,7 +343,7 @@ static void stubs(void) {
 	ld(T0, OF(left)); A(0x01c00000u | T2 << 16 | T2 << 12 | 31u << 7 | 1u << 5 | T0); A(0x00800000u | T1 << 16 | T1 << 12 | 2u << 7 | T2); imm(T0, 0); A(0x05900000u | T1 << 16 | 15u << 12 | 4);
 	/* one step for the pretend chip: T0 where, T2 how many were done */
 	st_side = W; st(T0, OF(key)); st(T2, OF(done)); imm(T0, 1); st(T0, OF(slot)); j = jump(AL); to(j, save);
-	G.stubs = W; (void)write_off(G.code, 4096);
+	(void)write_off(G.code, (uint32_t)(W - G.code) * 4);
 	G.stubs = G.code + 1024; G.end = G.code + CODE / 4;
 }
 static int child_ok(int how) { /* tried in a program of its own: iOS 4 may stop it */
@@ -374,6 +374,7 @@ int fast_on(int how, uint8_t *mem, uint32_t size) {
 	void *p; fast_off(); if (!how) return 0;
 	p = mmap(NULL, CODE, how == 2 ? 7 : PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
 	if (p == MAP_FAILED) { p = mmap(NULL, CODE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0); if (p == MAP_FAILED || (how == 2 && mprotect(p, CODE, 7))) return 0; }
+	memset(p, 0, CODE); /* (every page is there now) */
 	G.code = p, G.how = how, G.mem = mem, G.size = size;
 	G.mark = calloc(1, size / 256 + 2), G.ban = calloc(1, size / 256 + 2), G.bits = calloc(1, size / 32 + 8), G.slot = malloc(SLOTS * sizeof(slot_t)), G.blk = malloc(BLOCKS * sizeof *G.blk), G.tab[0] = malloc(TAB * sizeof(ent_t)), G.tab[1] = malloc(TAB * sizeof(ent_t));
 	if (!G.mark || !G.ban || !G.bits || !G.slot || !G.blk || !G.tab[0] || !G.tab[1] || ((uintptr_t)mem & 255)) { fast_off(); return 0; }
