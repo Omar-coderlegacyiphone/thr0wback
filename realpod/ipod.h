@@ -20,7 +20,7 @@ typedef struct ipod {
 	uint8_t *ram, *iram, *rom;
 	uint32_t d6[0x4000], d7[0x4000], usb[0x80], fw[0x80], eide[0x110]; /* what was written, for the simple parts */
 	uint64_t t, epoch;                  /* microseconds since the start; the date then (seconds) */
-	int slice, part;                    /* steps in one go, and what is left of a microsecond */
+	int slice, tick;                    /* steps in one go, and how many microseconds they take */
 	uint32_t (*now)(struct ipod *);     /* real microseconds since the start, or NULL: counted from the steps */
 	void (*rest)(struct ipod *, uint32_t us); /* both chips sleep */
 	/* chips asleep, and until when (0: only an interrupt) */

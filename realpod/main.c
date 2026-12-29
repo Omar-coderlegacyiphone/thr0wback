@@ -1,0 +1,174 @@
+/* realpod: an iPod's own software in a folder, on iOS 4's kernel:
+ *   realpod make <folder>                                 its disk, from <folder>/software.bin
+ *   realpod run <folder> <picture file> <pipe> <log>      till it's stopped ("gpuprobe show" puts the picture on the screen)
+ *   realpod try <folder> <seconds>                        without a screen: how fast, how far
+ *   realpod direct                                        can its kind of code run straight on this chip? */
+#include "ipod.h"
+#include "disk.h"
+#include "direct.h"
+#include <errno.h>
+#include <fcntl.h>
+#include <math.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <sys/time.h>
+#include <time.h>
+#include <unistd.h>
+#include "../podos/body.h"
+#define REALPOD_VERSION "0.1"
+#define LX (SX + (SW - 3 * POD_W) / 2) /* its dots, three times as big, in the middle of the glass */
+#define LY (SY + (SH - 3 * POD_H) / 2)
+static const uint32_t shades[4] = {0xff161c20, 0xff5a686a, 0xff94a4a2, 0xffc6d6d0};
+static ipod_t *pod;
+static volatile sig_atomic_t quit;
+static void on_term(int s) { (void)s; quit = 1; }
+static uint64_t real_us(void) { static struct timeval a; struct timeval n; gettimeofday(&n, NULL); if (!a.tv_sec) a = n; return (uint64_t)(n.tv_sec - a.tv_sec) * 1000000u + (uint64_t)n.tv_usec - (uint64_t)a.tv_usec; }
+
+/* ---------- the log: what the report shows ---------- */
+static const char *log_file; static char lg[12000]; static int lgn;
+static void say(const char *f, ...) __attribute__((format(printf, 1, 2)));
+#include <stdarg.h>
+static void say(const char *f, ...) { va_list v; int n; va_start(v, f); n = vsnprintf(lg + lgn, sizeof lg - (size_t)lgn, f, v); va_end(v); if (n > 0) lgn = lgn + n < (int)sizeof lg ? lgn + n : (int)sizeof lg - 1; }
+static void log_save(void) {
+	int fd; if (!log_file) { fputs(lg, stdout); lgn = 0; lg[0] = 0; return; }
+	if ((fd = open(log_file, O_WRONLY | O_CREAT | O_TRUNC, 0644)) >= 0) { if (write(fd, lg, (size_t)lgn) == lgn) (void)fsync(fd); close(fd); }
+}
+static void state(uint64_t us) {
+	static uint64_t was_us, was_n; uint64_t n = pod->cpu[0].count + pod->cpu[1].count, d = us - was_us; int i, dark = 0; uint8_t px[POD_W * POD_H];
+	ipod_screen(pod, px); for (i = 0; i < POD_W * POD_H; i++) dark += px[i] < 2;
+	say("%u s: iPod time %u ms; %u million steps (%u.%u a second); disk %u read, %u written; screen %u words, %d dark dots; lcd r1 %x r7 %x\n", (unsigned)(us / 1000000), (unsigned)(pod->t / 1000), (unsigned)(n / 1000000),
+	    (unsigned)(d ? (n - was_n) / d : 0), (unsigned)(d ? (n - was_n) * 10 / d % 10 : 0), (unsigned)pod->ide.reads, (unsigned)pod->ide.wrote, (unsigned)pod->lcd.writes, dark, pod->lcd.r[1], pod->lcd.r[7]);
+	for (i = 0; i < 2; i++) say("  chip %d: at %x (from %x), status %x, asleep %x, irqs on %x %x\n", i, pod->cpu[i].r[15], pod->cpu[i].r[14], arm7_cpsr(&pod->cpu[i]), pod->ctl[i], pod->on[i][0], pod->on[i][1]);
+	was_us = us, was_n = n;
+}
+static void unknown(void) {
+	int i;
+	for (i = 0; i < pod->notes; i++) say("  not known: %s %x (%x) from %x chip %d, %d times\n", pod->note[i].wr ? "write" : "read", pod->note[i].at, pod->note[i].v, pod->note[i].pc, pod->note[i].cpu, pod->note[i].n);
+	if (pod->said) say("  it said: %.*s\n", pod->said, pod->say);
+}
+
+/* ---------- the finger: the wheel, and its five buttons ---------- */
+static struct { int down, turned, key, sent; float last, all, pos; uint64_t at, up; } fg;
+static void keys(int k, int touch) { fg.sent = k; ipod_keys(pod, k, touch, (int)fg.pos); }
+static void finger(int kind, float x, float y, uint64_t us) {
+	float dx = x * W - WX, dy = y * H - WY, r = sqrtf(dx * dx + dy * dy), a = atan2f(dx, -dy);
+	if (kind == 1) {
+		if (r > WR + 24) return;
+		fg.down = 1, fg.turned = 0, fg.all = 0, fg.last = a, fg.at = us, fg.up = 0;
+		fg.key = r < WB ? POD_ACTION : fabsf(a) < 0.6f ? POD_MENU : fabsf(a) > 2.54f ? POD_PLAY : fabsf(a - 1.571f) < 0.5f ? POD_RIGHT : fabsf(a + 1.571f) < 0.5f ? POD_LEFT : 0;
+		if (fg.key == POD_ACTION) keys(POD_ACTION, 0);
+		else { fg.pos = (a < 0 ? a + 6.2832f : a) * 96 / 6.2832f; if (fg.pos >= 96) fg.pos -= 96; keys(0, 1); }
+	} else if (kind == 2 && fg.down && fg.key != POD_ACTION && r > WB * 0.55f) {
+		float d = a - fg.last; if (d > 3.1416f) d -= 6.2832f; if (d < -3.1416f) d += 6.2832f;
+		fg.all += fabsf(d); fg.last = a;
+		if (!fg.turned && fg.all < 0.14f) return;
+		if (!fg.turned) { fg.turned = 1; if (fg.sent) return; }
+		fg.pos += d * 96 / 6.2832f; if (fg.pos >= 96) fg.pos -= 96; if (fg.pos < 0) fg.pos += 96;
+		keys(0, 1);
+	} else if (kind == 3 && fg.down) {
+		fg.down = 0;
+		if (fg.key == POD_ACTION || fg.sent) { if (us - fg.at < 60000) fg.up = us + 60000; else keys(0, 0); } /* a very short tap: long enough for it to see */
+		else if (!fg.turned && fg.key) keys(fg.key, 1), fg.up = us + 90000;
+		else keys(0, 0);
+	}
+}
+static void finger_time(uint64_t us) {
+	if (fg.up && us >= fg.up) fg.up = 0, keys(0, 0);
+	if (fg.down && !fg.turned && fg.key && !fg.sent && us - fg.at > 450000) keys(fg.key, 1); /* held: its button is held too */
+}
+
+/* ---------- the picture ---------- */
+static uint32_t hd[16] = {0x53314254u, 0, W, H, W * 4, 0x2000};
+static uint8_t last_px[POD_W * POD_H]; static int have_px;
+static void dots(int y0, int y1) {
+	int x, y; const uint8_t *p = last_px + y0 * POD_W;
+	for (y = y0; y < y1; y++) {
+		uint32_t *a = fb + (LY + 3 * y) * W + LX;
+		for (x = 0; x < POD_W; x++) { uint32_t c = shades[*p++]; a[3 * x] = a[3 * x + 1] = a[3 * x + 2] = c; }
+		memcpy(a + W, a, 3 * POD_W * 4); memcpy(a + 2 * W, a, 3 * POD_W * 4);
+	}
+}
+static int put(int fd, int y0, int y1) { /* rows y0 to y1: an odd number while it's written; words 8 and 9: the only rows that changed since the last number */
+	size_t n = (size_t)(y1 - y0) * W * 4;
+	hd[1] |= 1, hd[8] = (uint32_t)y0, hd[9] = (uint32_t)y1;
+	if (pwrite(fd, hd, 64, 0) != 64 || pwrite(fd, fb + y0 * W, n, 64 + (off_t)y0 * W * 4) != (ssize_t)n) return 1;
+	hd[1]++; return pwrite(fd, hd, 64, 0) != 64;
+}
+static int show(int fd) { /* 0: fine */
+	uint8_t px[POD_W * POD_H]; int a = 0, b = POD_H;
+	ipod_screen(pod, px);
+	if (have_px) {
+		while (a < b && !memcmp(px + a * POD_W, last_px + a * POD_W, POD_W)) a++;
+		while (b > a && !memcmp(px + (b - 1) * POD_W, last_px + (b - 1) * POD_W, POD_W)) b--;
+		if (a == b) return 0;
+	}
+	memcpy(last_px, px, sizeof px); dots(a, b);
+	if (!have_px) { have_px = 1; return put(fd, 0, H); }
+	return put(fd, LY + 3 * a, LY + 3 * b);
+}
+static void words(int fd, const char *a, const char *b) {
+	rect(LX, LY, 3 * POD_W, 3 * POD_H, shades[3], shades[3]);
+	text_mid(&F_menu, SX + SW / 2, LY + 130, a, shades[0], 1); text_mid(&F_small, SX + SW / 2, LY + 190, b, shades[0], 1);
+	(void)put(fd, 0, H); have_px = 0;
+}
+
+static char soft[1100], dsk[1100];
+static const char *start(int *disk) { /* a whole iPod, switched on */
+	struct stat st; const char *bad; int f = open(soft, O_RDONLY);
+	if (f < 0) return "its software isn't in the folder";
+	if (*disk < 0 && (*disk = open(dsk, O_RDWR)) < 0) { close(f); return "its disk isn't in the folder"; }
+	if (fstat(*disk, &st) || !(pod = ipod_new(*disk, (uint32_t)(st.st_size / 512)))) { close(f); return "no memory for it"; }
+	pod->epoch = (uint64_t)time(NULL); pod->tick = 2; /* 20 steps a microsecond: the phone's chip can't do more */
+	bad = ipod_load(pod, f); close(f);
+	return bad;
+}
+int main(int argc, char **argv) {
+	typedef struct { uint32_t sign; int kind; float x, y; uint32_t ms; } rec_t; /* (gpuprobe.c's trec_t) */
+	const char *bad; int pic = -1, in = -1, disk = -1, starts = 1, k = 0; uint64_t us, base, home = 0, next = 0; static const int when[] = {2, 5, 10, 20, 40, 60, 90, 120, 180, 300, 600, 1200, 3600};
+	int run = argc > 5 && !strcmp(argv[1], "run"), test = argc > 3 && !strcmp(argv[1], "try");
+	if (argc == 2 && !strcmp(argv[1], "direct")) return pod_direct(), 0;
+	if (argc < 3 || (!run && !test && strcmp(argv[1], "make"))) return printf("realpod make <folder> | run <folder> <picture> <pipe> <log> | try <folder> <seconds> | direct\n"), 2;
+	snprintf(soft, sizeof soft, "%s/software.bin", argv[2]), snprintf(dsk, sizeof dsk, "%s/disk.img", argv[2]);
+	if (!run && !test) { if ((bad = pod_disk(soft, dsk))) return printf("FAILED: %s (%s)\n", bad, strerror(errno)), 1; printf("its disk: made\n"); return 0; }
+	signal(SIGTERM, on_term), signal(SIGPIPE, SIG_IGN);
+	if (run) {
+		log_file = argv[5]; pic = open(argv[3], O_RDWR | O_CREAT | O_TRUNC, 0644), in = open(argv[4], O_RDWR | O_NONBLOCK);
+		color = 0; make_body(); rect(SX, SY, SW, SH, shades[3], shades[3]); memcpy(body, fb, sizeof fb);
+	}
+	say("realpod %s: the iPod's own software, in its folder\n", REALPOD_VERSION);
+	if (run && (pic < 0 || in < 0)) { say("can't open the %s: %s\n", pic < 0 ? "picture" : "pipe", strerror(errno)); log_save(); return 1; }
+	if (run) (void)put(pic, 0, H);
+	if ((bad = start(&disk))) { say("can't start: %s\n", bad); log_save(); if (run) words(pic, "The iPod can't start", bad), sleep(8); return 1; }
+	say("switched on\n"); log_save();
+	(void)real_us(); base = real_us();
+	while (!quit) {
+		rec_t v; int turns;
+		us = real_us();
+		while (in >= 0 && read(in, &v, sizeof v) == (ssize_t)sizeof v) {
+			if (v.sign != 0x48435554u) continue;
+			if (v.kind >= 1 && v.kind <= 3 && v.x >= 0 && v.x <= 1 && v.y >= 0 && v.y <= 1) finger(v.kind, v.x, v.y, us);
+			else if (v.kind == 11 && v.x == 0x40) home = us; /* the Home button: held for 3 s it goes back to iOS 4 */
+			else if (v.kind == 13 && v.x == 0x40) home = 0;
+		}
+		finger_time(us);
+		if (home && us - home > 3000000) { say("Home held: back to iOS 4\n"); break; }
+		if (us - base > pod->t + 200000) base = us - pod->t; /* too slow: the iPod's time goes slower, it isn't rushed after */
+		for (turns = 0; turns < 16 && !pod->stop && pod->t < us - base + 1000; turns++) { ipod_run(pod, 1000); if (real_us() - us > 15000) break; }
+		if (pod->t > us - base) usleep((useconds_t)(pod->t - (us - base) > 15000 ? 15000 : pod->t - (us - base)));
+		if (run && us >= next && !pod->stop) { next = us + 33000; if (show(pic)) { say("can't write its picture: %s\n", strerror(errno)); break; } }
+		if (k < (int)(sizeof when / sizeof *when) && us >= (uint64_t)when[k] * 1000000u) { state(us); if (k == 3 || k == 5) unknown(); log_save(); k++; }
+		if (test && us >= (uint64_t)atoi(argv[3]) * 1000000u) break;
+		if (!pod->stop) continue;
+		say("%u s: it stopped: %s\n", (unsigned)(us / 1000000), pod->why); state(us), unknown(), log_save();
+		if (pod->reset && ++starts <= 4) { ipod_free(pod), pod = NULL; if ((bad = start(&disk))) break; memset(&fg, 0, sizeof fg); say("switched on again (%d)\n", starts); base = us; continue; }
+		if (run) words(pic, "The iPod stopped", "Back to iOS 4 in a moment..."), sleep(8);
+		break;
+	}
+	us = real_us(); if (pod) say("the end:\n"), state(us), unknown();
+	log_save();
+	if (disk >= 0) (void)fsync(disk), close(disk);
+	return 0;
+}

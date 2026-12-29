@@ -59,7 +59,7 @@
 #include <mach-o/nlist.h>
 #include <mach-o/dyld.h>
 
-#define VERSION   "0.1.168"
+#define VERSION   "0.1.169"
 #define MAX_LINES 240 /* (0.1.72: 140 before; the 32x8 picture and the memories too) */
 #define WORDS     96
 
@@ -1364,16 +1364,18 @@ static long show_light(void *io, long to) { /* the light's level now (-1: can't 
  * middle if it isn't half of it) */
 static void show_big(uint32_t *at, unsigned sw, unsigned sh, unsigned sr, const uint32_t *p, unsigned w, unsigned h, unsigned bpr, uint32_t info,
                      unsigned y0, unsigned y1) { /* (rows y0 to y1, not y1 itself) */
-	unsigned x, y, ox = sw > 2 * w ? (sw - 2 * w) / 2 : 0, oy = sh > 2 * h ? (sh - 2 * h) / 2 : 0;
-	for (y = y0; y < y1 && y < h && 2 * y + 1 + oy < sh; y++) {
+	unsigned k = w > (sw >> 1) || h > (sh >> 1) ? 1 : 2; /* (0.1.169: a picture as big as the screen goes in as it is) */
+	unsigned x, y, ox = sw > k * w ? (sw - k * w) / 2 : 0, oy = sh > k * h ? (sh - k * h) / 2 : 0;
+	for (y = y0; y < y1 && y < h && k * y + k - 1 + oy < sh; y++) {
 		const uint32_t *q = (const uint32_t *)((const char *)p + (size_t)y * bpr);
-		uint32_t *a = (uint32_t *)((char *)at + (size_t)(2 * y + oy) * sr) + ox, *b = (uint32_t *)((char *)at + (size_t)(2 * y + 1 + oy) * sr) + ox;
-		for (x = 0; x < w && 2 * x + 1 + ox < sw; x++) {
+		uint32_t *a = (uint32_t *)((char *)at + (size_t)(k * y + oy) * sr) + ox, *b = (uint32_t *)((char *)at + (size_t)(k * y + k - 1 + oy) * sr) + ox;
+		for (x = 0; x < w && k * x + k - 1 + ox < sw; x++) {
 			uint32_t v = q[x];
 			if (info & 0x2000) v |= 0xff000000u; /* blue, green, red */
 			else if ((info & 0x1f) == 1) v = 0xff000000u | (v & 0xff) << 16 | (v & 0xff00) | (v >> 16 & 0xff); /* red, green, blue, see-through */
 			else v = 0xff000000u | (v >> 24) | (v >> 8 & 0xff00) | (v << 8 & 0xff0000); /* see-through, red, green, blue */
-			a[2 * x] = a[2 * x + 1] = b[2 * x] = b[2 * x + 1] = v;
+			if (k == 1) a[x] = v;
+			else a[2 * x] = a[2 * x + 1] = b[2 * x] = b[2 * x + 1] = v;
 		}
 	}
 }
@@ -1398,6 +1400,12 @@ static int show_read(int fd, uint32_t *hd, uint32_t *p, size_t cap, uint32_t *se
 	size_t n;
 	if (pread(fd, hd, 64, 0) != 64 || hd[0] != 0x53314254u || (hd[1] & 1) || !hd[1] || hd[1] == *seq) return 0;
 	if (hd[2] < 16 || hd[2] > 640 || hd[3] < 16 || hd[3] > 960 || hd[4] < hd[2] * 4 || hd[4] > 4096 || (n = (size_t)hd[4] * hd[3]) > cap) return 0;
+	if (*seq && hd[1] == *seq + 2 && hd[9] > hd[8] && hd[9] <= hd[3]) { /* (0.1.169) only these rows changed since the last one read */
+		size_t r0 = (size_t)hd[8] * hd[4], rn = (size_t)(hd[9] - hd[8]) * hd[4];
+		if (pread(fd, (char *)p + r0, rn, 64 + (off_t)r0) != (ssize_t)rn || pread(fd, h2, 64, 0) != 64 || h2[1] != hd[1]) return *seq = 0, 0; /* (all of it next time) */
+		*seq = hd[1];
+		return 2;
+	}
 	if (pread(fd, p, n, 64) != (ssize_t)n || pread(fd, h2, 64, 0) != 64 || h2[1] != hd[1]) return 0;
 	*seq = hd[1];
 	return 1;
@@ -1659,7 +1667,8 @@ static int show(const char *file, int secs, void *io, const char *pipe_, int cal
 			}
 			if (dk) nw = 0;
 			d = (int)div_u((uint32_t)ms, 500), d -= 3 * (int)div_u((uint32_t)d, 3);
-			if (nw && pics && hd[2] == wd) nw = show_rows(p, was, hd[2], hd[3], hd[4], &y0, &y1);
+			if (nw == 2 && pics && hd[2] == wd) y0 = hd[8], y1 = hd[9];
+			else if (nw && pics && hd[2] == wd) nw = show_rows(p, was, hd[2], hd[3], hd[4], &y0, &y1);
 			else if (nw) wd = hd[2], y0 = 0, y1 = hd[3], memcpy(was, p, (size_t)hd[4] * hd[3]), dot = 9; /* (the first: all of it, on black) */
 			if (nw || (!pics && !dk && d != dot)) {
 				need = 1;

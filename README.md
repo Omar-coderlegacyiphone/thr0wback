@@ -5,7 +5,7 @@
 Apple never made these for the iPhone 4. Thr0wback starts them anyway: pick one, then slide to start. To go back
 to iOS 4, hold Power and Home for 10 seconds.
 
-Made by Omar. Free, and still a beta. This page is about version **2.97**
+Made by Omar. Free, and still a beta. This page is about version **2.98**
 ([what's new](https://omar-coderlegacyiphone.github.io/Cydia-repo/thr0wback.html)).
 
 ## Warning: the screen can flash
@@ -57,6 +57,9 @@ it's on the phone already, there's no download. This is new in 2.84 and not test
 | iOS 1 | 1.0, 1.0.1, 1.0.2, 1.1.1, 1.1.2, 1.1.3, 1.1.4 | 1.0: lock screen |
 
 The others can be installed, but nobody has started them on a phone yet. They may not work.
+
+New in 2.98, a first test: a real iPod's own software (3.1.1, 2004's black and white iPod), in a folder too. Nobody has tried it on a phone yet.
+It may show nothing.
 
 ## Styles and Settings
 
@@ -115,7 +118,7 @@ The startup files, the kernel and the baseband aren't changed.
   - `styles/draw.js`: draws the styles' pictures and backgrounds
 - `shared/`: Shared, the iOS 3 app that shows the shared folder
 - `podos/`: PodOS, our own small iPod-style system (menu, click wheel, Brick). Not in the app yet, not tested on a phone
-- `realpod/`: an iPod emulator (4th generation, black and white): two pretend ARM7 chips, screen, wheel, disk, timers, and tests. It starts a free boot menu (iPodLinux's loader) on a computer. Not tried yet: an iPod's own software, and a phone
+- `realpod/`: a real iPod's software (4th generation, black and white) in a folder, on iOS 4's kernel. Now it's a whole pretend iPod: two pretend ARM7 chips, screen, wheel, disk, timers. `direct.c` tests if that kind of code can run straight on the iPhone's chip. It starts a free boot menu (iPodLinux's loader) on a computer. Not tried yet: Apple's iPod software, and a phone
 - `hfs_resize/`, `serve_file/`: small extra tools
 
 ## Build

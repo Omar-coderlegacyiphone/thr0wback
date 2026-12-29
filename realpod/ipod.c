@@ -514,7 +514,7 @@ void ipod_run(ipod_t *p, uint32_t us) {
 			if (p->cpu[c].bad) { p->cur = c; stop(p, p->cpu[c].bad, p->cpu[c].bad_pc); return; }
 		}
 		if (p->now) { uint64_t n = p->now(p); if (n > p->t) p->t = n; }
-		else if (ran) p->t++;
+		else if (ran) p->t += (uint64_t)p->tick;
 		if (!ran) { /* both asleep: on to the next thing that can wake them */
 			uint64_t n = first(first(first(first(end, p->tim[0].due), p->tim[1].due), p->wake[0]), p->wake[1]);
 			if (p->ide.mode == ID_BUSY) n = first(n, p->ide.due);
@@ -529,7 +529,7 @@ ipod_t *ipod_new(int fd, uint32_t sectors) {
 	if (!p) return NULL;
 	p->ram = calloc(1, POD_RAM); p->iram = calloc(1, POD_IRAM); p->rom = calloc(1, POD_ROM);
 	if (!p->ram || !p->iram || !p->rom) { ipod_free(p); return NULL; }
-	p->slice = 40; p->ide.fd = fd; p->ide.sectors = sectors; p->ide.st = DRDY | DSC; p->lcd.hi = p->lcd.rhi = -1; p->i2c.r[0x38] = 4;
+	p->slice = 40; p->tick = 1; p->ide.fd = fd; p->ide.sectors = sectors; p->ide.st = DRDY | DSC; p->lcd.hi = p->lcd.rhi = -1; p->i2c.r[0x38] = 4;
 	for (int i = 0; i < 8; i++) p->d6[0xf000 / 4 + i] = (uint32_t)i * 4;
 	for (int c = 0; c < 2; c++) { arm7_reset(&p->cpu[c]); p->cpu[c].in = dev_in; p->cpu[c].out = dev_out; p->cpu[c].user = p; remap(p, c); }
 	return p;
