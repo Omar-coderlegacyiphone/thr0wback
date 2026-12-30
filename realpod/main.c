@@ -8,6 +8,7 @@
 #include "direct.h"
 #include "fast.h"
 #include "look.h"
+#include "snd.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <math.h>
@@ -21,7 +22,7 @@
 #include <time.h>
 #include <unistd.h>
 #include "../podos/body.h"
-#define REALPOD_VERSION "0.6"
+#define REALPOD_VERSION "0.7"
 #define LX (SX + (SW - 3 * POD_W) / 2) /* its dots, three times as big, in the middle of the glass */
 #define LY (SY + (SH - 3 * POD_H) / 2)
 static const uint32_t shades[4] = {0xff161c20, 0xff5a686a, 0xff94a4a2, 0xffc6d6d0};
@@ -46,6 +47,7 @@ static void state(uint64_t us) {
 	    (unsigned)(d ? (n - was_n) / d : 0), (unsigned)(d ? (n - was_n) * 10 / d % 10 : 0), (unsigned)pod->ide.reads, (unsigned)pod->ide.wrote, (unsigned)pod->lcd.writes, dark, pod->lcd.r[1], pod->lcd.r[7]);
 	for (i = 0; i < 2; i++) say("  chip %d: at %x (from %x), status %x, asleep %x, irqs on %x %x\n", i, pod->cpu[i].r[15], pod->cpu[i].r[14], arm7_cpsr(&pod->cpu[i]), pod->ctl[i], pod->on[i][0], pod->on[i][1]);
 	{ char q[300]; fast_say(q, sizeof q); say("  %s\n", q); }
+	{ unsigned b, c; snd_count(&b, &c); say("  its speaker: asked %u times; on the iPhone: %u clicks, %u buzzes (0.7)\n", (unsigned)pod->clicks, c, b); }
 	was_us = us, was_n = n;
 }
 static void unknown(void) {
@@ -63,7 +65,7 @@ static void finger(int kind, float x, float y, uint64_t us) {
 		if (r > WR + 24) return;
 		fg.down = 1, fg.turned = 0, fg.all = 0, fg.last = a, fg.at = us, fg.up = 0;
 		fg.key = r < WB ? POD_ACTION : fabsf(a) < 0.6f ? POD_MENU : fabsf(a) > 2.54f ? POD_PLAY : fabsf(a - 1.571f) < 0.5f ? POD_RIGHT : fabsf(a + 1.571f) < 0.5f ? POD_LEFT : 0;
-		if (fg.key == POD_ACTION) keys(POD_ACTION, 0);
+		if (fg.key == POD_ACTION) keys(POD_ACTION, 0), snd_buzz(us, 60); /* (0.7: a short buzz, like a real button) */
 		else { fg.pos = (a < 0 ? a + 6.2832f : a) * 96 / 6.2832f; if (fg.pos >= 96) fg.pos -= 96; keys(0, 1); }
 	} else if (kind == 2 && fg.down && fg.key != POD_ACTION && r > WB * 0.55f) {
 		float d = a - fg.last; if (d > 3.1416f) d -= 6.2832f; if (d < -3.1416f) d += 6.2832f;
@@ -74,6 +76,8 @@ static void finger(int kind, float x, float y, uint64_t us) {
 		keys(0, 1);
 	} else if (kind == 3 && fg.down) {
 		fg.down = 0;
+		if (fg.key == POD_ACTION || (fg.key && fg.sent)) snd_buzz(us, 60); /* let go: a short buzz (one longer one, if it was quick) */
+		else if (fg.key && !fg.turned) snd_buzz(us, 120); /* a wheel button: pressed and let go at once, so one buzz */
 		if (fg.key == POD_ACTION || fg.sent) { if (us - fg.at < 60000) fg.up = us + 60000; else keys(0, 0); } /* a very short tap: long enough for it to see */
 		else if (!fg.turned && fg.key) keys(fg.key, 1), fg.up = us + 90000;
 		else keys(0, 0);
@@ -81,7 +85,7 @@ static void finger(int kind, float x, float y, uint64_t us) {
 }
 static void finger_time(uint64_t us) {
 	if (fg.up && us >= fg.up) fg.up = 0, keys(0, 0);
-	if (fg.down && !fg.turned && fg.key && !fg.sent && us - fg.at > 450000) keys(fg.key, 1); /* held: its button is held too */
+	if (fg.down && !fg.turned && fg.key && !fg.sent && us - fg.at > 450000) keys(fg.key, 1), snd_buzz(us, 60); /* held: its button is held too (and a buzz) */
 }
 
 /* ---------- the picture ---------- */
@@ -302,7 +306,9 @@ static int work(char **argv) {
 	if (run && (pic < 0 || in < 0)) { say("can't open the %s: %s\n", pic < 0 ? "picture" : "pipe", strerror(errno)); log_save(); return 1; }
 	if (run) { uint32_t o[16]; if (pread(pic, o, 64, 0) == 64 && o[0] == hd[0]) hd[1] = o[1]; (void)put(pic, 0, H); } /* (its number goes on: gpuprobe sees a new one) */
 	if ((bad = start(&disk))) { say("can't start: %s\n", bad); log_save(); if (run) words(pic, "The iPod can't start", bad), sleep(8); return 1; }
-	say("switched on\n"); if (wl) (void)ring(wl); log_save();
+	say("switched on\n"); if (wl) (void)ring(wl);
+	if (run) { const char *q = snd_start(argv[2]); say("buzz and click: %s\n", q ? q : "ready"); }
+	log_save();
 	(void)real_us(); base = real_us();
 	while (!quit) {
 		rec_t v; int turns;
@@ -314,7 +320,8 @@ static int work(char **argv) {
 			else if (v.kind == 13 && v.x == 0x40) home = 0;
 		}
 		if (call_at && !called && pod->t > 3000000) { static uint64_t was, seen; if (pod->lcd.writes > was + 400) was = pod->lcd.writes, seen = us; if (was && us - seen > 1000000) { called = 1; say("%u s: %x done from outside: %d\n", (unsigned)(us / 1000000), (unsigned)call_at, doit()); if (wl) (void)ring(wl); } }
-		finger_time(us), wheel_time(us);
+		finger_time(us), wheel_time(us), snd_time(us);
+		{ static uint64_t heard; if (pod->clicks < heard) heard = pod->clicks; if (pod->clicks != heard) heard = pod->clicks, snd_click(us); } /* (0.7) its little speaker */
 		if (home && us - home > 3000000) { say("Home held: back to iOS 4\n"); break; }
 		if (us - base > pod->t + 200000) base = us - pod->t; /* too slow: the iPod's time goes slower, it isn't rushed after */
 		for (turns = 0; turns < 16 && !pod->stop && pod->t < us - base + 1000; turns++) { ipod_run(pod, 1000); if (real_us() - us > 15000) break; }
@@ -336,6 +343,7 @@ static int work(char **argv) {
 		if (run) words(pic, "The iPod stopped", "Back to iOS 4 in a moment..."), sleep(8);
 		break;
 	}
+	snd_end();
 	us = real_us(); if (pod) say("the end:\n"), state(us), unknown(), wheel_say(100);
 	log_save();
 	if (disk >= 0) (void)fsync(disk), close(disk);

@@ -5,7 +5,7 @@
 Apple never made these for the iPhone 4. Thr0wback starts them anyway: pick one, then slide to start. To go back
 to iOS 4, hold Power and Home for 10 seconds.
 
-Made by Omar. Free, and still a beta. This page is about version **3.0.5**
+Made by Omar. Free, and still a beta. This page is about version **3.0.6**
 ([what's new](https://omar-coderlegacyiphone.github.io/Cydia-repo/thr0wback.html)).
 
 ## Warning: the screen can flash
@@ -61,7 +61,7 @@ The others can be installed, but nobody has started them on a phone yet. They ma
 **A real iPod's own software** (3.1.1, 2004's black and white iPod) goes in a folder too. On an iPhone 4 its menus, its click wheel and the game Brick work.
 Its code runs on the iPhone's own chip. Only the parts an iPhone doesn't have are pretend.
 Its software skips the start of the wheel; 3.0.1's test found the step, and since 3.0.2 that's built in.
-Tools has a **Buzz & sound test** for the iPod's next step (short buzzes, and clicks from the speaker or the earphones). On a phone (3.0.4): iOS 4's own long buzz works; the short buzzes and our clicks didn't. 3.0.5 tries more ways, not tried on a phone yet.
+Tools has a **Buzz & sound test**. On a phone (3.0.5): short buzzes work (iOS 4's long buzz, cut off short), and so does iOS 4's keyboard click. 3.0.6 puts them in the iPod: a short buzz when you press a button and when you let go (one buzz for a quick tap), and the iPod's own click as a sound. For this, iOS 4's sound program stays on while the iPod runs. Not tried on a phone yet.
 
 ## Styles and Settings
 
@@ -121,7 +121,7 @@ The startup files, the kernel and the baseband aren't changed.
   - `styles/draw.js`: draws the styles' pictures and backgrounds
 - `shared/`: Shared, the iOS 3 app that shows the shared folder
 - `podos/`: PodOS, our own small iPod-style system (menu, click wheel, Brick). Not in the app yet, not tested on a phone
-- `realpod/`: a real iPod's software (4th generation, black and white) in a folder, on iOS 4's kernel. `look.c` finds which steps were never done, and what kept them from it. `fast.c` runs its code on the iPhone's own chip: it's copied piece by piece with small changes, and only what asks for a missing part goes to `arm7.c`, a pretend ARM7 chip. That one also takes over if the real chip isn't allowed. Screen, wheel, disk and timers are pretend (`ipod.c`). `direct.c` tests if that kind of code can run straight on the iPhone's chip. It starts a free boot menu (iPodLinux's loader) on a computer. On a phone, Apple's iPod software starts and asks for a restart after 0.1 s
+- `realpod/`: a real iPod's software (4th generation, black and white) in a folder, on iOS 4's kernel. `look.c` finds which steps were never done, and what kept them from it. `fast.c` runs its code on the iPhone's own chip: it's copied piece by piece with small changes, and only what asks for a missing part goes to `arm7.c`, a pretend ARM7 chip. That one also takes over if the real chip isn't allowed. Screen, wheel, disk and timers are pretend (`ipod.c`). `direct.c` tests if that kind of code can run straight on the iPhone's chip. It starts a free boot menu (iPodLinux's loader) on a computer. On a phone, Apple's iPod software starts and asks for a restart after 0.1 s `snd.c` (3.0.6): the iPod's buzz and click on the iPhone.
 - `hfs_resize/`, `serve_file/`: small extra tools
 
 ## Build

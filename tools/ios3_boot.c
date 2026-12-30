@@ -315,7 +315,7 @@ extern launch_data_t launch_msg(const launch_data_t);
 extern int proc_kmsgbuf(void *buffer, uint32_t buffersize) __attribute__((weak_import));
 #endif
 
-#define VERSION   "0.1.174"
+#define VERSION   "0.1.175"
 #define PAGE      18                          /* report lines per screen */
 #define W         40                          /* screen width */
 #define SHIM_IN   "/usr/lib/thr0wback-pid1.dylib" /* in iOS 3 */
@@ -2869,6 +2869,9 @@ out:
 
 /* ---------- go: the processes ---------- */
 
+/* (0.1.175) the iPod: iOS 4's sound program and the one it needs stay on, for the iPod's buzz and click (nothing in them is changed) */
+static int pod_sound;
+static int pod_keeps(const char *name) { return pod_sound && (!strcmp(name, "mediaserverd") || !strcmp(name, "notifyd")); }
 typedef struct {
 	int pid;
 	char name[17];
@@ -2995,7 +2998,7 @@ static int others(char *names, size_t sz, int sig) {
 	for (i = 0; i < ntj; i++) {
 		tjob_t *j = &tj[i];
 		const char *nm = strrchr(j->label, '.') ? strrchr(j->label, '.') + 1 : j->label;
-		if (!j->alive) continue;
+		if (!j->alive || pod_keeps(nm)) continue;
 		c++;
 		if (names && l + strlen(nm) + 2 < sz) l += (size_t)snprintf(names + l, sz - l, "%s%s", l ? "," : "", nm);
 		if (sig == SIGKILL || (sig == SIGTERM && !tj_tough(j))) {
@@ -3115,7 +3118,7 @@ static int others(char *names, size_t sz, int sig) {
 	pid_t self = getpid();
 	if (names && sz) names[0] = 0;
 	for (i = 0; i < n; i++) {
-		if (p[i].pid <= 1 || p[i].pid == self) continue;
+		if (p[i].pid <= 1 || p[i].pid == self || pod_keeps(p[i].name)) continue;
 		c++;
 		if (sig) kill(p[i].pid, sig);
 		if (names && l + strlen(p[i].name) + 2 < sz) l += (size_t)snprintf(names + l, sz - l, "%s%s", l ? "," : "", p[i].name);
@@ -3303,7 +3306,7 @@ static int crash_room(void) {
 /* (0.1.89) jobs left alone: removing OpenSSH's (it waits for connections on port 22, sshd runs only for one) made
  * iOS 4's launchd busy for good, 400,000 mach calls a second (0.1.88): that was iOS 3's lag. Left there, it only
  * starts sshd if someone connects. */
-static int kept(const char *label) { return !strcmp(label, "com.openssh.sshd"); }
+static int kept(const char *label) { return !strcmp(label, "com.openssh.sshd") || (pod_sound && (!strcmp(label, "com.apple.mediaserverd") || !strcmp(label, "com.apple.notifyd"))); }
 
 static int real_jobs(char *names, size_t sz) { /* launchd jobs still there, not counting anonymous ones */
 	int i, c = 0;
@@ -12547,6 +12550,7 @@ static int pod_go(void) {
 		(void)chdir("/");
 	}
 #endif
+	pod_sound = 1; /* (0.1.175) */
 	if ((i = stop_ios4()) == -1) {
 		L("not started\n");
 #ifdef TEST
@@ -12556,6 +12560,13 @@ static int pod_go(void) {
 #endif
 	}
 	if (!i) {
+		int m = 0, f = 0;
+#ifdef TEST
+		{ tjob_t *a = tj_find("com.apple.mediaserverd"), *b = tj_find("com.apple.notifyd"); m = a && a->alive, f = b && b->alive; }
+#else
+		{ static proc_t_ pr[1024]; int n = snap(pr, 1024), q; for (q = 0; q < n; q++) m |= !strcmp(pr[q].name, "mediaserverd"), f |= !strcmp(pr[q].name, "notifyd"); }
+#endif
+		L("the iPod's buzz and click: iOS 4's sound program %s, notifyd %s (0.1.175)\n", m ? "on" : "NOT on", f ? "on" : "NOT on");
 		remount_ro();
 #ifndef TEST
 		if (!(p = fork())) {
