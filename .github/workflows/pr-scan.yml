@@ -31,6 +31,17 @@ jobs:
           echo "$CHANGED"
           echo
 
+          # Self-protect: refuse PRs that delete or touch the scanner / CODEOWNERS
+          for p in ".github/workflows/pr-scan.yml" ".github/CODEOWNERS"; do
+            if echo "$CHANGED" | grep -qxF "$p"; then
+              if [ ! -f "$p" ]; then
+                FAIL="$FAIL\n- \`$p\` was deleted. The scanner and CODEOWNERS can't be removed in a PR."
+              else
+                FAIL="$FAIL\n- \`$p\` was changed. Changes to the scanner or CODEOWNERS need Omar's direct commit (not a PR)."
+              fi
+            fi
+          done
+
           # Skip docs for keyword scans (they describe the rules)
           is_doc() {
             case "$1" in

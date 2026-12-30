@@ -1,0 +1,6 @@
+# Any change to these files requires Omar's review before merge.
+# This protects the scanner, the agent workflow (future), and the rules.
+
+.github/                @Omar-coderlegacyiphone
+CONTRIBUTING.md         @Omar-coderlegacyiphone
+LICENSE                 @Omar-coderlegacyiphone
