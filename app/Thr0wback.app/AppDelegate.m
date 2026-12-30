@@ -2,6 +2,7 @@
 #include "t0run.h"
 #include <stdlib.h>
 #include <string.h>
+#include <dlfcn.h>
 
 /* 1.12: the page asks for ios3_boot's commands with thr0wback: addresses (thr0wback://run?c=go, thr0wback://stop);
  * the app runs them through its helper (thr0wback-run, as root) on another thread and gives the page each line
@@ -107,6 +108,22 @@ static int ver_word(const char *c) {
     if (![scheme isEqualToString:@"thr0wback"]) return [scheme isEqualToString:@"file"] || [scheme isEqualToString:@"about"];
     what = [[u host] UTF8String], q = [[u query] UTF8String];
     if (what && !strcmp(what, "stop")) t0_stop = 1;
+    else if (what && !strcmp(what, "tock")) { /* 3.0.5: the buzz test: iOS 4's keyboard click, 3 times, played by the app itself (on the screen) */
+        static uint32_t sid;
+        static int tried;
+        void *at = dlopen("/System/Library/Frameworks/AudioToolbox.framework/AudioToolbox", RTLD_NOW);
+        int32_t (*mk)(CFURLRef, uint32_t *) = at ? (int32_t (*)(CFURLRef, uint32_t *))dlsym(at, "AudioServicesCreateSystemSoundID") : NULL;
+        void (*play)(uint32_t) = at ? (void (*)(uint32_t))dlsym(at, "AudioServicesPlaySystemSound") : NULL;
+        if (!tried && mk) {
+            CFURLRef u = (CFURLRef)[NSURL fileURLWithPath:@"/System/Library/Audio/UISounds/Tock.caf"];
+            tried = 1;
+            if (mk(u, &sid)) sid = 0;
+        }
+        if (sid && play) {
+            int k;
+            for (k = 0; k < 3; k++) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)k * 400000000LL), dispatch_get_main_queue(), ^{ play(sid); });
+        }
+    }
     else if (what && !strcmp(what, "bar") && q && (!strcmp(q, "on=1") || !strcmp(q, "on=0"))) { /* 2.89: iOS's own bar, over the page's top 20 (the OG style) */
         [[UIApplication sharedApplication] setStatusBarStyle:UIStatusBarStyleBlackOpaque animated:NO];
         [[UIApplication sharedApplication] setStatusBarHidden:q[3] == '0' withAnimation:UIStatusBarAnimationFade];

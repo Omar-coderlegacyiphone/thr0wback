@@ -59,7 +59,7 @@
 #include <mach-o/nlist.h>
 #include <mach-o/dyld.h>
 
-#define VERSION   "0.1.176"
+#define VERSION   "0.1.177"
 #define MAX_LINES 240 /* (0.1.72: 140 before; the 32x8 picture and the memories too) */
 #define WORDS     96
 
@@ -2138,45 +2138,85 @@ typedef struct { int32_t domain, error; } ct_err_t;
 static void *ct_conn;
 static ct_err_t (*ct_vib)(void *, uint32_t, float, float, float, float);
 static void ct_cb(void *c, const void *n, const void *d, void *x) { (void)c, (void)n, (void)d, (void)x; }
-static long ms_now(void) { struct timeval t; gettimeofday(&t, NULL); return (long)t.tv_sec * 1000 + (long)(((uint32_t)t.tv_usec * 1049u) >> 20); } /* (no dividing: armv7 has no divide step, and libgcc's isn't on iOS 4) */
-static int buzz_for(int ms) { /* 1: fine */
-	ct_err_t e;
-	if (!ct_vib || !ct_conn) return 0;
-	e = ct_vib(ct_conn, 3, 1.0f, 0, 0, 0);
-	if (e.error) return out("   buzzer on: error %d.%d", (int)e.domain, (int)e.error), 0;
-	usleep((useconds_t)ms * 1000);
-	e = ct_vib(ct_conn, 0, 0, 0, 0, 0);
-	if (e.error) return out("   buzzer off: error %d.%d", (int)e.domain, (int)e.error), 0;
-	return 1;
-}
 typedef struct { double rate; uint32_t id, flags, bpp, fpp, bpf, ch, bits, res; } asbd_t;
 typedef struct { uint32_t cap; void *data; uint32_t size; void *ud; uint32_t pd_cap; void *pd; uint32_t pd_n; } aq_buf_t;
 static void aq_cb(void *u, void *q, aq_buf_t *b) { (void)u, (void)q, (void)b; }
+/* (0.1.177) the sound: 3 beeps (2 kHz, 80 ms each) into a 2-second buffer */
+static void beeps(int16_t *at, uint32_t n) {
+	uint32_t i, b, ph = 0;
+	memset(at, 0, n * 2);
+	for (b = 0; b < 3; b++) {
+		int16_t *s = at + 4410 + b * 13230;
+		if (4410 + b * 13230 + 3528 > n) break;
+		for (i = 0; i < 3528; i++) { /* a triangle wave, made with adds: no dividing, no sin() */
+			int v;
+			ph = (ph + 760862u) & 0xffffffu; /* 2000/44100 of a turn, in 24 bits (2^24 * 2000 / 44100) */
+			v = (int)(ph >> 8) - 32768; v = v < 0 ? -v : v; v = (v - 16384) * 2;
+			s[i] = (int16_t)((v * 3) >> 2);
+		}
+	}
+}
 static int buzz_step(int k) { /* (0.1.176) one test, in its own process: a crash only stops that one */
 	void *ct = NULL, *at = dlopen("/System/Library/Frameworks/AudioToolbox.framework/AudioToolbox", RTLD_NOW),
-	     *cf = dlopen("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation", RTLD_NOW);
+	     *cf = dlopen("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation", RTLD_NOW),
+	     *io = dlopen("/System/Library/Frameworks/IOKit.framework/IOKit", RTLD_NOW);
+	void (*sys)(uint32_t) = at ? (void (*)(uint32_t))dlsym(at, "AudioServicesPlaySystemSound") : NULL;
 	int i;
 	if (k == 1) {
-		void (*sys)(uint32_t) = at ? (void (*)(uint32_t))dlsym(at, "AudioServicesPlaySystemSound") : NULL;
 		if (!sys) return out("   not there"), 1;
 		sys(4095), sleep(2);
 		return out("   done"), 0;
 	}
-	if (k >= 2 && k <= 4) {
+	if (k == 2) { /* a: the long buzz, cut off */
+		int32_t (*stop)(uint32_t) = at ? (int32_t (*)(uint32_t))dlsym(at, "AudioServicesStopSystemSound") : NULL;
+		void *(*with)(uint32_t, const void *) = at ? (void *(*)(uint32_t, const void *))dlsym(at, "AudioServicesPlaySystemSoundWithVibration") : NULL;
+		out("   a way to stop it: %s; buzz patterns: %s", stop ? "there" : "not there", with ? "there" : "not there (iOS 5)");
+		if (!sys || !stop) return 1;
+		for (i = 0; i < 3; i++) { int32_t e; sys(4095), usleep(60000), e = stop(4095); out("   buzz %d: cut off after 60 ms (%d)", i + 1, (int)e); usleep(700000); }
+		return 0;
+	}
+	if (k == 3) { /* b: the switch, two other ways */
 		void *(*ct_new)(const void *, void (*)(void *, const void *, const void *, void *), void *);
-		out("   opening the buzzer's switch...");
+		int32_t (*run)(const void *, double, uint8_t) = cf ? (int32_t (*)(const void *, double, uint8_t))dlsym(cf, "CFRunLoopRunInMode") : NULL;
+		const void **mode = cf ? (const void **)dlsym(cf, "kCFRunLoopDefaultMode") : NULL;
+		ct_err_t e;
 		if (!(ct = dlopen("/System/Library/Frameworks/CoreTelephony.framework/CoreTelephony", RTLD_NOW))) return out("   CoreTelephony isn't there"), 1;
 		ct_new = (void *(*)(const void *, void (*)(void *, const void *, const void *, void *), void *))dlsym(ct, "_CTServerConnectionCreate");
 		ct_vib = (ct_err_t (*)(void *, uint32_t, float, float, float, float))dlsym(ct, "_CTServerConnectionSetVibratorState");
-		if (!ct_new || !ct_vib) return out("   the switch isn't there (%s)", ct_new ? "no on/off" : "no connection"), 1;
-		if (!(ct_conn = ct_new(NULL, ct_cb, NULL))) return out("   no answer from iOS 4"), 1;
-		out("   open");
-		if (k == 2) for (i = 0; i < 3; i++) { long t = ms_now(); int f = buzz_for(40); out("   buzz %d: %s, %ld ms", i + 1, f ? "sent" : "not sent", ms_now() - t); usleep(600000); }
-		if (k == 3) (void)buzz_for(40), usleep(300000), (void)buzz_for(40), out("   sent");
-		if (k == 4) (void)buzz_for(70), out("   sent");
+		if (!ct_new || !ct_vib || !(ct_conn = ct_new(NULL, ct_cb, NULL))) return out("   the switch isn't there"), 1;
+		if (run && mode) (void)run(*mode, 0.2, 0);
+		e = ct_vib(ct_conn, 1, 1.0f, 0, 0, 0); out("   way 1 on: %d.%d", (int)e.domain, (int)e.error);
+		usleep(150000); e = ct_vib(ct_conn, 0, 0, 0, 0, 0); out("   off: %d.%d", (int)e.domain, (int)e.error);
+		usleep(700000);
+		e = ct_vib(ct_conn, 3, 1.0f, 1.0f, 1.0f, 1.0f); out("   way 2 on: %d.%d", (int)e.domain, (int)e.error);
+		if (run && mode) (void)run(*mode, 0.15, 0); else usleep(150000);
+		e = ct_vib(ct_conn, 0, 0, 0, 0, 0); out("   off: %d.%d", (int)e.domain, (int)e.error);
 		return 0;
 	}
-	if (k == 5) { /* five clicks, from our own sound */
+	if (k == 4) { /* c: the buzzer's own driver? only names are read */
+		int32_t (*all)(mach_port_t, const void *, uint32_t *) = io ? (int32_t (*)(mach_port_t, const void *, uint32_t *))dlsym(io, "IOServiceGetMatchingServices") : NULL;
+		const void *(*match)(const char *) = io ? (const void *(*)(const char *))dlsym(io, "IOServiceMatching") : NULL;
+		uint32_t (*next)(uint32_t) = io ? (uint32_t (*)(uint32_t))dlsym(io, "IOIteratorNext") : NULL;
+		int32_t (*name)(uint32_t, char *) = io ? (int32_t (*)(uint32_t, char *))dlsym(io, "IORegistryEntryGetName") : NULL;
+		int32_t (*cls)(uint32_t, char *) = io ? (int32_t (*)(uint32_t, char *))dlsym(io, "IOObjectGetClass") : NULL;
+		int32_t (*rel)(uint32_t) = io ? (int32_t (*)(uint32_t))dlsym(io, "IOObjectRelease") : NULL;
+		uint32_t it = 0, o, seen = 0, shown = 0;
+		if (!all || !match || !next || !name || !cls || !rel) return out("   IOKit isn't there"), 1;
+		if (all(0, match("IOService"), &it) || !it) return out("   can't list the drivers"), 1;
+		while ((o = next(it)) != 0) {
+			char nm[128] = "", cl[128] = "", lo[260];
+			size_t j, l;
+			seen++;
+			(void)name(o, nm), (void)cls(o, cl);
+			l = (size_t)snprintf(lo, sizeof lo, "%s %s", nm, cl);
+			for (j = 0; j < l && j < sizeof lo; j++) if (lo[j] >= 'A' && lo[j] <= 'Z') lo[j] = (char)(lo[j] + 32);
+			if ((strstr(lo, "vib") || strstr(lo, "haptic") || strstr(lo, "motor") || strstr(lo, "pmu") || strstr(lo, "buzz")) && shown < 12) shown++, out("   %s (%s)", nm, cl);
+			(void)rel(o);
+		}
+		(void)rel(it);
+		return out("   %u drivers, %u with buzz-like names", seen, shown), 0;
+	}
+	if (k == 5 || k == 6) { /* d: 3 beeps, our own sound; e: iOS 4's own click (the keyboard's) */
 		int32_t (*s_init)(void *, const void *, void *, void *) = at ? (int32_t (*)(void *, const void *, void *, void *))dlsym(at, "AudioSessionInitialize") : NULL;
 		int32_t (*s_set)(uint32_t, uint32_t, const void *) = at ? (int32_t (*)(uint32_t, uint32_t, const void *))dlsym(at, "AudioSessionSetProperty") : NULL;
 		int32_t (*s_get)(uint32_t, uint32_t *, void *) = at ? (int32_t (*)(uint32_t, uint32_t *, void *))dlsym(at, "AudioSessionGetProperty") : NULL;
@@ -2186,36 +2226,54 @@ static int buzz_step(int k) { /* (0.1.176) one test, in its own process: a crash
 		int32_t (*q_buf)(void *, uint32_t, aq_buf_t **) = at ? (int32_t (*)(void *, uint32_t, aq_buf_t **))dlsym(at, "AudioQueueAllocateBuffer") : NULL;
 		int32_t (*q_add)(void *, aq_buf_t *, uint32_t, const void *) = at ? (int32_t (*)(void *, aq_buf_t *, uint32_t, const void *))dlsym(at, "AudioQueueEnqueueBuffer") : NULL;
 		int32_t (*q_go)(void *, const void *) = at ? (int32_t (*)(void *, const void *))dlsym(at, "AudioQueueStart") : NULL;
+		int32_t (*q_vol)(void *, uint32_t, float) = at ? (int32_t (*)(void *, uint32_t, float))dlsym(at, "AudioQueueSetParameter") : NULL;
 		int32_t (*q_end)(void *, uint8_t) = at ? (int32_t (*)(void *, uint8_t))dlsym(at, "AudioQueueDispose") : NULL;
+		int32_t (*mk)(const void *, uint32_t *) = at ? (int32_t (*)(const void *, uint32_t *))dlsym(at, "AudioServicesCreateSystemSoundID") : NULL;
 		uint8_t (*cs)(const void *, char *, long, uint32_t) = cf ? (uint8_t (*)(const void *, char *, long, uint32_t))dlsym(cf, "CFStringGetCString") : NULL;
+		const void *(*url)(const void *, const char *, long, uint8_t) = cf ? (const void *(*)(const void *, const char *, long, uint8_t))dlsym(cf, "CFURLCreateFromFileSystemRepresentation") : NULL;
 		asbd_t f = {44100, 0x6c70636d /* lpcm */, 4 | 8 /* signed, packed */, 2, 1, 2, 1, 16, 0};
-		uint32_t cat = 0x6d656469 /* media */, n = sizeof(void *);
-		char route[64] = "?";
+		uint32_t cat = 0x616d6269 /* ambi: says if the side switch is on silent */, n = sizeof(void *), sid = 0;
+		float vol = -1;
+		char route[64] = "";
 		void *q = NULL, *r = NULL;
 		aq_buf_t *b = NULL;
 		int32_t e;
-		if (!s_init || !s_set || !s_on || !q_new || !q_buf || !q_add || !q_go || !q_end) return out("   iOS 4's sound isn't there"), 1;
-		out("   starting the sound...");
+		if (!s_init || !s_set || !s_on) return out("   iOS 4's sound isn't there"), 1;
 		if ((e = s_init(NULL, NULL, NULL, NULL)) && e != 0x696e6974 /* already */) out("   sound start: error %d", (int)e);
-		if ((e = s_set(0x61636174 /* acat */, 4, &cat))) out("   sound kind: error %d", (int)e);
-		if ((e = s_on(1))) out("   sound on: error %d", (int)e);
-		if (s_get && cs && !s_get(0x726f7574 /* rout */, &n, &r) && r) (void)cs(r, route, sizeof route, 0x08000100);
-		out("   plays on: %s", route);
-		if ((e = q_new(&f, aq_cb, NULL, NULL, NULL, 0, &q)) || !q) return out("   no sound: error %d", (int)e), 1;
-		if ((e = q_buf(q, 44100 * 3 * 2, &b)) || !b) return out("   no sound memory: error %d", (int)e), 1;
-		memset(b->data, 0, 44100 * 3 * 2);
-		for (i = 0; i < 5; i++) { /* a click: a short tick that fades in 3 ms (no dividing) */
-			int16_t *s = (int16_t *)b->data + 4410 + i * 22050;
-			uint32_t k2, seed = 12345u;
-			for (k2 = 0; k2 < 128; k2++) seed = seed * 1103515245u + 12345u, s[k2] = (int16_t)(((((int)((seed >> 16) & 0x7fff) - 16384) * (int)(128 - k2)) >> 7) + (k2 < 20 ? 12000 : 0));
+		if (k == 5) {
+			if (!s_set(0x61636174 /* acat */, 4, &cat) && !s_on(1) && s_get && cs && !s_get(0x726f7574 /* rout */, &n, &r))
+				out("   the side switch: %s", r && cs(r, route, sizeof route, 0x08000100) && route[0] ? "sound on" : "SILENT (orange): flip it");
+			n = 4;
+			if (s_get && !s_get(0x63686f76 /* chov: the volume */, &n, &vol)) out("   the volume: %d of 100", (int)(vol * 100));
+			(void)s_on(0);
+			cat = 0x6d656469; /* media: plays with the side switch on silent too */
+			if ((e = s_set(0x61636174, 4, &cat))) out("   sound kind: error %d", (int)e);
+			if ((e = s_on(1))) out("   sound on: error %d", (int)e);
+			n = sizeof(void *), r = NULL, route[0] = 0;
+			if (s_get && cs && !s_get(0x726f7574, &n, &r) && r) (void)cs(r, route, sizeof route, 0x08000100);
+			out("   plays on: %s", route[0] ? route : "?");
+			if (!q_new || !q_buf || !q_add || !q_go || !q_end) return out("   no sound queue"), 1;
+			if ((e = q_new(&f, aq_cb, NULL, NULL, NULL, 0, &q)) || !q) return out("   no sound: error %d", (int)e), 1;
+			if ((e = q_buf(q, 44100 * 2 * 2, &b)) || !b) return out("   no sound memory: error %d", (int)e), 1;
+			beeps((int16_t *)b->data, 44100 * 2), b->size = 44100 * 2 * 2;
+			if (q_vol) (void)q_vol(q, 1 /* volume */, 1.0f);
+			if ((e = q_add(q, b, 0, NULL))) return out("   no sound: error %d", (int)e), 1;
+			if ((e = q_go(q, NULL))) return out("   no sound: error %d", (int)e), 1;
+			out("   playing");
+			sleep(2);
+			(void)q_end(q, 1), (void)s_on(0);
+			return out("   done"), 0;
 		}
-		b->size = 44100 * 3 * 2;
-		if ((e = q_add(q, b, 0, NULL))) return out("   no sound: error %d", (int)e), 1;
-		if ((e = q_go(q, NULL))) return out("   no sound: error %d", (int)e), 1;
-		sleep(3);
-		(void)q_end(q, 1);
-		(void)s_on(0);
-		return out("   done"), 0;
+		if (!mk || !url || !sys) return out("   not there"), 1;
+		{
+			static const char tock[] = "/System/Library/Audio/UISounds/Tock.caf";
+			const void *u = url(NULL, tock, (long)strlen(tock), 0);
+			if (access(tock, R_OK)) return out("   iOS 4's click file isn't there"), 1;
+			if (!u || (e = mk(u, &sid))) return out("   can't use it: error %d", (int)(u ? e : -1)), 1;
+			for (i = 0; i < 3; i++) sys(sid), usleep(500000);
+			sleep(1);
+			return out("   done (it's quiet if the side switch is on silent)"), 0;
+		}
 	}
 	return 2;
 }
@@ -2223,11 +2281,11 @@ static int buzz_step(int k) { /* (0.1.176) one test, in its own process: a crash
 #define BUZZ_WAIT 120 /* tenths of a second */
 #endif
 static int buzz(const char *self) {
-	static const char *const what[] = {"", "1. iOS 4's own buzz (long).", "2. Three short buzzes.", "3. Press, then let go: two short buzzes.",
-	                                   "4. A quick tap: one short buzz.", "5. Five clicks. Turn the volume up and listen."};
+	static const char *const what[] = {"", "1. iOS 4's own buzz (long).", "2. a: the long buzz, cut off: 3 short buzzes?", "3. b: the switch, 2 other ways: 2 short buzzes?",
+	                                   "4. c: the buzzer's driver (only looking)", "5. d: 3 beeps (our own sound)", "6. e: 3 clicks (iOS 4's keyboard click)"};
 	int k, ok = 0;
 	out("buzz: gpuprobe %s: the buzzer and the speaker", VERSION);
-	for (k = 1; k <= 5; k++) {
+	for (k = 1; k <= 6; k++) {
 		pid_t c;
 		int st = 0, w;
 		pid_t r = 0;
@@ -2244,8 +2302,8 @@ static int buzz(const char *self) {
 		else if (WEXITSTATUS(st) == 0) ok++;
 		sleep(1);
 	}
-	out("%d of 5 ran. Now plug the earphones in and tap the test again: do the clicks move to them?", ok);
-	out("Tell the chat: 1 felt? 2, 3, 4 short? 5 heard? (and with earphones)");
+	out("%d of 6 ran.", ok);
+	out("Tell the chat: 1 felt? 2 short? 3 short? 5 beeps? 6 clicks? And the app's own 3 clicks at the start?");
 	return ok ? 0 : 1;
 }
 
