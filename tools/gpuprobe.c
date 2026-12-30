@@ -59,7 +59,7 @@
 #include <mach-o/nlist.h>
 #include <mach-o/dyld.h>
 
-#define VERSION   "0.1.173"
+#define VERSION   "0.1.174"
 #define MAX_LINES 240 /* (0.1.72: 140 before; the 32x8 picture and the memories too) */
 #define WORDS     96
 

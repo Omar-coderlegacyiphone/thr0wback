@@ -126,7 +126,7 @@ static void tim_tick(ipod_t *p) {
 
 /* ---- pins ---- */
 static void gpio_up(ipod_t *p, int i) { /* A5: high while the hold switch is off; B0: high while it isn't charging, C2: high without a FireWire charger, D3: low without USB */
-	static const uint8_t which[4] = {0x20, 0x01, 0x04, 0x08}; uint8_t in = i == 0 ? (p->wheel.hold ? 0 : 0x20) : i == 1 ? 0x01 : i == 2 ? 0x04 : 0, m;
+	static const uint8_t which[4] = {0x20, 0x01, 0x04, 0x08}; uint8_t in = i == 0 ? (p->wheel.hold ? 0 : 0x20) : p->way & WAY_CABLE ? 0 : i == 1 ? 0x01 : i == 2 ? 0x04 : 0, m;
 	if (i < 4) m = which[i] & p->gpio[i].en & (uint8_t)~p->gpio[i].oe, p->gpio[i].iv = (uint8_t)((p->gpio[i].iv & ~which[i]) | (in & m));
 	p->gpio[i].st |= p->gpio[i].ie & ~(p->gpio[i].iv ^ p->gpio[i].lv);
 }
@@ -177,7 +177,7 @@ static void i2c_go(ipod_t *p, uint32_t v) {
 			if (dev != 8) { if (rd) d[i] = 0; continue; }
 			if (rd) d[i] = pcf_read(p, p->i2c.reg++);
 			else if (!i) p->i2c.reg = d[0];
-			else p->i2c.r[p->i2c.reg++] = d[i];
+			else { if (p->i2c.reg == 8 && BIT(d[i], 0) && p->t > 3000000) p->off = 1, stop(p, "it switched itself off", d[i]); p->i2c.r[p->i2c.reg++] = d[i]; } /* (its power chip was told: off, till a key) */
 		}
 	}
 }

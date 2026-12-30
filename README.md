@@ -5,7 +5,7 @@
 Apple never made these for the iPhone 4. Thr0wback starts them anyway: pick one, then slide to start. To go back
 to iOS 4, hold Power and Home for 10 seconds.
 
-Made by Omar. Free, and still a beta. This page is about version **3.0.1**
+Made by Omar. Free, and still a beta. This page is about version **3.0.2**
 ([what's new](https://omar-coderlegacyiphone.github.io/Cydia-repo/thr0wback.html)).
 
 ## Warning: the screen can flash
@@ -60,8 +60,7 @@ The others can be installed, but nobody has started them on a phone yet. They ma
 
 **A real iPod's own software** (3.1.1, 2004's black and white iPod) goes in a folder too. On an iPhone 4 its menus, its click wheel and the game Brick work.
 Its code runs on the iPhone's own chip. Only the parts an iPhone doesn't have are pretend.
-Before the first start, tap Test once (Extras, New operating system, iPod, about 3 minutes): it finds the step in the iPod's software that skips
-the wheel, and does it the other way from then on.
+Its software skips the start of the wheel; 3.0.1's test found the step, and since 3.0.2 that's built in (not tried on a phone yet without the test).
 
 ## Styles and Settings
 
@@ -88,7 +87,7 @@ iOS 4. Delete a file on one side and it's gone on both. For iOS 3 only.
 
 Also good to know:
 
-- The iPod: its menus, the click wheel and Brick work (3.0.1, after its Test). It shows that it's charging without a cable. Sound and music aren't tested yet.
+- The iPod: its menus, the click wheel and Brick work (3.0.1, after its Test). It showed that it's charging without a cable: 3.0.2 should fix that, it isn't tried yet. Sound and music don't work yet.
 - The screen can flash black in every old iOS (see the warning at the top).
 - The main chip draws the screen, not the graphics chip, so it's slower than iOS 4.
 - The phone doesn't really sleep in the old iOS, so it uses more battery.

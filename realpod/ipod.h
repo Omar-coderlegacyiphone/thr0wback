@@ -24,8 +24,8 @@ typedef struct { uint32_t pc; char s[60]; } pod_text_t;
 #define POD_TEXTS 80
 typedef struct { pod_io_t io[POD_IO]; int ios; pod_jump_t j[POD_JUMPS]; uint32_t js; pod_text_t s[POD_TEXTS]; int ss; uint32_t pc, lr, r[2][16]; } pod_trace_t; /* what it did, step by step */
 
-enum { WAY_TIME = 1, WAY_GOON = 2, WAY_HW13 = 4, WAY_ROM = 8, WAY_LATCH = 16, WAY_PLAIN = 32, WAY_FIRST = 64, WAY_LESS = 128 }; /* (128: a shorter note about the model) */ /* its time goes slower; a restart is ignored; the other model number; a full list in its start chip; the wheel: its "ready" goes off when told; an order gets a normal answer; it speaks first */
-#define POD_WAYS 255
+enum { WAY_TIME = 1, WAY_GOON = 2, WAY_HW13 = 4, WAY_ROM = 8, WAY_LATCH = 16, WAY_PLAIN = 32, WAY_FIRST = 64, WAY_LESS = 128, WAY_CABLE = 256 }; /* (128: a shorter note about the model; 256: a charger is in) */ /* its time goes slower; a restart is ignored; the other model number; a full list in its start chip; the wheel: its "ready" goes off when told; an order gets a normal answer; it speaks first */
+#define POD_WAYS 511
 typedef struct { uint32_t us, pc, r[4], v, back[14]; int cpu, n; } pod_rst_t; /* it asked for a restart: from where (the calls) */
 #define POD_WLOG 90
 typedef struct { uint32_t us, pc, at, v, n; uint8_t wr, cpu; } pod_wlog_t;
@@ -59,7 +59,7 @@ typedef struct ipod {
 	pod_dma_t dma[4]; int dma_irq;
 	uint32_t snd[POD_SOUND], snd_w, snd_r; uint64_t snd_t;
 	uint64_t clicks;                    /* the little speaker was asked to click */
-	int reset, stop, way, resets; pod_rst_t rst[8]; uint32_t soft, flip, flip_to, flipped; /* its software: how long; one step of it changed: where, into what */
+	int reset, stop, off, way, resets; pod_rst_t rst[8]; uint32_t soft, flip, flip_to, flipped; /* its software: how long; one step of it changed: where, into what */
 	uint8_t *seen;
 	 char why[96];
 	pod_trace_t *trace;

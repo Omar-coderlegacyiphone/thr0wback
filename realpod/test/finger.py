@@ -3,7 +3,7 @@ import sys,os,struct,subprocess,time,math
 rp,d,want=sys.argv[1:4]; W,H,WX,WY,R=640,960,320,640,170
 for f in (('way.txt',) if not os.environ.get('KEEP') else ())+('pic','pipe','log.txt'):
     if os.path.exists(d+'/'+f): os.remove(d+'/'+f)
-os.mkfifo(d+'/pipe'); p=subprocess.Popen([rp,'run',d,d+'/pic',d+'/pipe',d+'/log.txt'],stdout=subprocess.DEVNULL); time.sleep(6 if os.environ.get("KEEP") else 3); q=os.open(d+'/pipe',os.O_RDWR)
+os.mkfifo(d+'/pipe'); p=subprocess.Popen([rp,'run',d,d+'/pic',d+'/pipe',d+'/log.txt'],stdout=subprocess.DEVNULL); time.sleep(float(os.environ.get("WAIT") or (6 if os.environ.get("KEEP") else 3))); q=os.open(d+'/pipe',os.O_RDWR)
 def s(k,x,y): os.write(q,struct.pack('<IiffI',0x48435554,k,x,y,0))
 def at(a): return (WX+R*math.sin(a))/W,(WY-R*math.cos(a))/H
 def pic(): return open(d+'/pic','rb').read()[64:]

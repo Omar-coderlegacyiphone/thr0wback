@@ -10,7 +10,7 @@ static void wheel(void) {
 	if (!(R(0x7000c104) & 0x04000000)) return;
 	s = R(0x7000c140); R(0x7000c104) = R(0x7000c104) | 0x0c000000; R(0x7000c100) = 0x400a1f00;
 	if ((s & 0x800000ff) != 0x8000001a || !(s & 0x40000000)) { had = 0; return; }
-#ifdef GATE
+#if defined GATE || defined KNOWN
 	if (!on) return;
 #endif
 	p = s >> 16 & 127; if (had) pos += (p + 96 - (had - 1)) % 96; had = p + 1;
@@ -29,11 +29,26 @@ __attribute__((noinline)) void parts_on(u32 a) { R(0x60006004) = 0x10000; R(0x60
 static void all_on(void) { on = 1; R(0x7000c100) = 0xc00a1f00; R(0x7000c104) = 0x01000000; for (u32 t = R(0x60005010); R(0x60005010) - t < 50; ) ; R(0x60004124) = 1u << 8; }
 void (*const volatile table[3])(void) = {0, all_on, 0};
 #endif
+#ifdef KNOWN /* the same jump at the same place as in 3.1.1: known_c(0) goes back at once */
+__asm__(".section .known,\"ax\"\n.arm\n1: bx lr\n.global known_c\nknown_c: cmp r0,#0\nbeq 1b\nldr r0,=0x100\nldr r1,=parts_on\nbx r1\n.ltorg\n.text\n");
+void known_c(u32);
+#endif
+#ifdef NEEDS /* it only starts with a charger */
+static int cable(void) { R(0x6000d008) = 4; return !(R(0x6000d038) & 4); }
+#endif
+#ifdef SLEEPS /* tells its power chip: off */
+static void sleep_now(void) { R(0x7000c004) = 0x10; R(0x7000c00c) = 8; R(0x7000c010) = 1; R(0x7000c000) = 0x82; }
+#endif
 void main_c(void) {
 	u32 was = 0, n = 0;
+#ifdef NEEDS
+	if (!cable()) for (;;) ;
+#endif
 	R(0x60006004) = 4; /* (it asks for a restart, as the real one does) */
 	reg(1, 0x100); reg(5, 0x10); bar(0);
-#ifdef GATE
+#if defined KNOWN
+	known_c(gate); gate = 0;
+#elif defined GATE
 #ifdef TABLE
 	if (gate) table[gate]();
 #else
@@ -45,7 +60,7 @@ void main_c(void) {
 	while (R(0x7000c100) >> 31) if (++n > 100000) break; /* the wheel's chip never says "done": it isn't used */
 	if (n > 100000) for (;;) ;
 	R(0x60004024) = 1 | 1u << 30; R(0x60005000) = 0xc0000000 | 9999;
-#if LINE > 31 && !defined OFF && !defined GATE
+#if LINE > 31 && !defined OFF && !defined GATE && !defined KNOWN
 	R(0x60004124) = 1u << (LINE - 32);
 #elif LINE && LINE < 32
 	R(0x60004024) = 1u << LINE;
@@ -54,6 +69,9 @@ void main_c(void) {
 		R(0x60007000) = 0x80000000; __asm__ volatile("nop;nop;nop");
 #if !LINE
 		wheel();
+#endif
+#ifdef SLEEPS
+		if (ticks > 500) sleep_now();
 #endif
 		if (pos / 2 % 80 != was) bar(was = pos / 2 % 80);
 	}

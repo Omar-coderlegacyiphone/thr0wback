@@ -315,7 +315,7 @@ extern launch_data_t launch_msg(const launch_data_t);
 extern int proc_kmsgbuf(void *buffer, uint32_t buffersize) __attribute__((weak_import));
 #endif
 
-#define VERSION   "0.1.173"
+#define VERSION   "0.1.174"
 #define PAGE      18                          /* report lines per screen */
 #define W         40                          /* screen width */
 #define SHIM_IN   "/usr/lib/thr0wback-pid1.dylib" /* in iOS 3 */
@@ -8786,7 +8786,7 @@ static void W_pod(void) { /* (0.1.169) the iPod: its tests, and its last start *
 #else
 		snprintf(q, sizeof q, "/private/var/ipod/%s", f[i][0]);
 #endif
-		if (read_file(q, t, sizeof t) > 0) WF("\n== the iPod: %s (0.1.173) ==\n", f[i][1]), WA(t, strlen(t));
+		if (read_file(q, t, sizeof t) > 0) WF("\n== the iPod: %s (0.1.174) ==\n", f[i][1]), WA(t, strlen(t));
 	}
 }
 static void web_text(const char *head, int inside) {
@@ -12455,7 +12455,7 @@ static int pod_test(void) { /* what its two tests say goes to test.txt (the repo
 	printf("4. testing its kind of code on the chip...\n");
 	o[0] = 0, st = run_capture(a1, 70, t, sizeof t), n = snprintf(o, sizeof o, "ios3_boot %s\n%s(exit %d)\n", VERSION, t, st);
 	for (l = t; *l; l = *e ? e + 1 : e) { e = l + strcspn(l, "\n"); if (!strncmp(l, "direct ", 7)) printf(" %.*s\n", (int)(e - l), l); }
-	printf("5. starting it and turning its wheel,\n   about 3 minutes...\n");
+	printf("5. starting it and turning its wheel,\n   about a minute...\n");
 	t[0] = 0, st = run_capture(a2, 200, t, sizeof t), n += snprintf(o + n, sizeof o - (size_t)n, "%s(exit %d)\n", t, st);
 	for (l = t; *l; l = *e ? e + 1 : e) { e = l + strcspn(l, "\n"); if ((strstr(l, " million steps (") && strstr(l, " million steps (") < e) || !strncmp(l, "may memory", 10) || !strncmp(l, "CRASH", 5) || !strncmp(l, "way ", 4) || !strncmp(l, "the best", 8) || !strncmp(l, "now the", 7)) printf(" %.*s\n", (int)(e - l) > 90 ? 90 : (int)(e - l), l); }
 	if ((fd = open(pod_p(2, "test.txt"), O_WRONLY | O_CREAT | O_TRUNC, 0644)) >= 0) (void)write_all(fd, o, strlen(o)), (void)fsync(fd), close(fd);
