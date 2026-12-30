@@ -1,35 +1,36 @@
 # Help with Thr0wback
 
-Anything that helps is welcome:
+**Any help is welcome and appreciated.** 🙏
 
-- **New devices**: iPad 2, iPhone 4S, iPod touch 4, anything on iOS 4.
-- **Bug fixes**: the flashing, crashes, things that stop working.
-- **New iOS versions**: subversions of iOS 1, 2, 3 we don't have yet.
-- **Better code**: faster, smaller, cleaner.
-- **New styles**, **new iPod apps** (realpod, podos), **new features**.
-- **Translations**, **docs**, **README fixes**, typos.
+New devices, new iOS versions, bug fixes, better code, new styles, new iPod apps, translations, docs, typos — anything.
+
+## Ideas
+
+- **Any device**: iPhone, iPad, iPod touch. iPad 2, iPhone 4S, iPod touch 4, iPhone 5, newer, older.
+- **Any iOS version**: iOS 1, 2, 3, 4, 5, 6, 7, 8, 9, 10. Subversions. Betas.
+- **Other old operating systems**: Mac OS, Windows, Symbian, Android, BlackBerry. If you make it boot, send it.
+- **Bug fixes** of anything (flashing, crashes, freezes).
+- **Better code** (faster, smaller, cleaner).
+- **New styles**, **realpod** or **podos** features, **new tools**.
 - **The real nano 7**, when someone cracks the chip.
 
-## How
+## How to send
 
-1. Fork this repo on GitHub (click the Fork button at the top right)
-2. Make your changes on your fork
-3. Click "Pull request" to send me the change
-4. I'll read it and merge if it looks good
+1. Fork this repo (Fork button, top right)
+2. Change your fork
+3. Pull request → I'll read and merge
 
-Small changes are fine. One line is fine. Say what it does in the PR title.
+Small is fine. One line is fine.
 
-## Please don't
+## What won't be merged
 
-A few things keep Thr0wback free and safe, so I can't merge:
-
-- **Apple's firmware files** (IPSWs, decrypted `osos`, kernelcaches). The phone downloads those from Apple itself.
-- **Activation bypass**. Thr0wback doesn't do that; a user's own tool handles the activation screen.
-- **Piracy helpers** (free paid apps, IAP crackers).
-- **Kernel patches** or anything that changes iOS 4's startup. Only the old iOS folders change.
+- Apple's firmware files (the phone downloads those itself)
+- Activation bypass
+- Piracy helpers (free paid apps, IAP crackers)
+- Kernel patches or anything that changes iOS 4's startup
 
 ## Questions?
 
-Open an issue on GitHub, or just send the PR and ask in it.
+Open an issue on GitHub, or ask in your PR.
 
-Thanks for helping! 🙏
+Thanks! 🙏
