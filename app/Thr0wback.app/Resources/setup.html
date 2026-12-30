@@ -743,7 +743,7 @@ html,body{height:100%;margin:0;padding:0;background:#1c1d1f;overflow:hidden;-web
   function kept(v,n){ return (" "+KEPT[v]+" ").indexOf(" "+n+" ")>=0; }
   function vInfo(v,n){ var l=VERS[v], i; for(i=0;i<l.length;i++)if(l[i][0]===n)return l[i]; return l[v==="1"?0:l.length-1]; }
   function newV(v,n){ return vInfo(v,n)[2]?"":"\n\nNew: not started on a phone yet."; }
-  var POD_TEXT="Gets a real 2004 iPod's software from Apple (3 MB). It goes in a folder and needs 160 MB free.\n\nIts menu shows. Next, a 2 minute test turns its wheel."; /* 3.0 */
+  var POD_TEXT="Gets a real 2004 iPod's software from Apple (3 MB). It goes in a folder and needs 160 MB free.\n\nIts menu shows. Next, a 3 minute test turns its wheel."; /* 3.0.1 */
   function on2(v,n){ osv=v; ver=n||""; if(v==="p"){ ver=""; say("in_title","Install the iPod"); IN_TEXT=POD_TEXT; IN_RESTART=""; return; } var o=OS[v], i=vInfo(v,ver||o.v), one=v==="1";
     say("in_title","Install iOS "+i[0]); IN_RESTART=o.name+"'s space is made.\n\nNow restart the iPhone: hold Power, slide to power off, then turn it on. Then open Thr0wback again.";
     IN_TEXT="Gets iOS "+i[0]+" from Apple ("+i[1]+" MB) and puts it in a folder. It needs "+(!one?"1.5 GB":i[1]<100?"700 MB":"900 MB")+" free. Use Wi-Fi and the charger"+(one?".":", keep the app open. 30 to 60 minutes.")+(i[2]&&one?T1:newV(v,i[0])); }

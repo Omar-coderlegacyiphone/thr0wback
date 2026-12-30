@@ -19,7 +19,7 @@ r,o=run('gop'); ok('no start without it','NOT STARTED: the iPod isn' in o and r,
 r,o=run('installp','no\n'); ok('no: nothing',not os.path.exists(W+'/ipod') and not paths,o)
 r,o=run('installp',TEST_VAR_MB='100'); ok('no room','needs 160 MB' in o,o)
 r,o=run('installp'); ok('installs',r==0 and 'INSTALLED:' in o and paths==['/iPod/SBML/osx/bundles/061-2691.20060912.ipDcw/iPod_4.3.1.1.ipsw'],o); print(o)
-ok('its files',sorted(os.listdir(W+'/ipod'))==['disk.img','software.bin','test.txt','way.txt'],str(os.listdir(W+'/ipod')) if os.path.isdir(W+'/ipod') else '')
+ok('its files',sorted(os.listdir(W+'/ipod'))==['disk.img','software.bin','test.txt','trace.txt','way.txt'],str(os.listdir(W+'/ipod')) if os.path.isdir(W+'/ipod') else '')
 t=open(W+'/ipod/test.txt').read(); ok('its test is kept','million steps' in t and 'switched on' in t,t)
 r,o=run('statusp'); ok('in',r==0 and 'installed: yes' in o and 'version: 3.1.1' in o,o)
 r,o=run('gop','no\n'); ok('gop, no','Nothing done' in o,o)

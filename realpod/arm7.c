@@ -287,6 +287,7 @@ int arm7_run(arm7_t *s, int steps) {
 		else if (unlikely(s->irq && !s->i)) s->halt = 0, enter(s, IRQ, 0x18, s->r[15] + 4);
 		if (unlikely(s->halt)) break;
 		k++;
+		if (unlikely(s->seen != NULL)) { uint8_t *q = s->rd[s->r[15] >> PG]; uint32_t o = q ? (uint32_t)(q + (s->r[15] & 65535) - s->seen_mem) >> 2 : 0; if (q && o < s->seen_n) s->seen[o >> 3] |= (uint8_t)(1u << (o & 7)); }
 		if (s->t) { uint32_t op = rd16(s, s->r[15]); s->r[15] += 2; do_thumb(s, op); }
 		else { uint32_t op = rd32(s, s->r[15]); s->r[15] += 4; if (likely(op >> 28 == 14) || cond(s, op >> 28)) do_arm(s, op); }
 	}

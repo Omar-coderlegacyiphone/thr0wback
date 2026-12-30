@@ -20,6 +20,7 @@ typedef struct arm7 {
 	void *user;
 	const uint32_t *vec;        /* where the eight exceptions go, or NULL: 0x00..0x1c */
 	const char *bad; uint32_t bad_pc, bad_op;
+	uint8_t *seen, *seen_mem; uint32_t seen_n; /* look.c: which of its steps were ever done (a bit for each 4 bytes of seen_mem), or NULL */
 } arm7_t;
 void arm7_reset(arm7_t *);
 void arm7_map(arm7_t *, uint32_t at, uint32_t size, uint8_t *mem, int writable);

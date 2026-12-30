@@ -279,6 +279,7 @@ static uint32_t *make(arm7_t *s, uint32_t key) { /* the piece that starts there,
 		else if (v[n].kind == K_OP && c == C_NO) v[n].kind = K_ASK;
 		if (v[n].kind == K_ASK) over = 1;
 		else if (v[n].op >> 28 == AL && (v[n].kind == K_B || (v[n].kind == K_OP && (c == C_BX || ((c == C_DP && (v[n].op >> 21 & 12) != 8) && (v[n].op >> 12 & 15) == 15) || (c == C_MEM && (v[n].op >> 20 & 1) && (v[n].op >> 12 & 15) == 15) || (c == C_LDM && (v[n].op >> 20 & 1) && (v[n].op >> 15 & 1)))))) over = 1;
+		else if (s->seen && (v[n].kind == K_B || c == C_BX || v[n].op >> 28 != AL)) over = 1; /* (look.c: only what is really done) */
 		v[n].to = v[n].kind == K_OP ? (uint32_t)c : v[n].to; n++;
 	}
 	if (!n) return NULL;
@@ -316,6 +317,7 @@ static uint32_t *make(arm7_t *s, uint32_t key) { /* the piece that starts there,
 	G.at = W; G.made++;
 	i = G.head[s->who][key >> 2 & (TAB - 1)]; G.blk[G.blks].a = q, G.blk[G.blks].n = used, G.blk[G.blks].key = key, G.blk[G.blks].code = start, G.blk[G.blks].next = i, G.head[s->who][key >> 2 & (TAB - 1)] = G.blks++;
 	{ uint32_t k = (uint32_t)(q - G.mem) >> 2, z = ((uint32_t)(q - G.mem) + used - 1) >> 2; for (; k <= z; k++) G.bits[k >> 5] |= 1u << (k & 31), G.mark[k >> 6] = 1; }
+	if (s->seen) { uint32_t k = (uint32_t)(q - s->seen_mem) >> 2, z = ((uint32_t)(q - s->seen_mem) + used - 1) >> 2; for (; k <= z && k < s->seen_n; k++) s->seen[k >> 3] |= (uint8_t)(1u << (k & 7)); }
 	x = &G.tab[s->who][key >> 1 & (TAB - 1)]; x->key = key, x->code = start;
 	return start;
 }

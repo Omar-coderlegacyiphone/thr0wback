@@ -1,7 +1,7 @@
 /* Runs inside the pretend iPod: a small menu that listens to the wheel on interrupt LINE (0: it only looks now and then), like a real one's software may. Its bar moves with the wheel. */
 typedef unsigned int u32;
 #define R(a) (*(volatile u32 *)(a))
-volatile u32 pos, had, ticks;
+volatile u32 pos, had, ticks, gate, on;
 static void lcd(u32 a, u32 v) { R(a) = v >> 8 & 255; R(a) = v & 255; }
 static void reg(u32 r, u32 v) { lcd(0x70003008, r); lcd(0x70003010, v); }
 static void bar(u32 at) { for (u32 y = 0; y < 128; y++) { reg(0x11, y * 32); lcd(0x70003008, 0x12); for (int i = 0; i < 21; i++) lcd(0x70003010, y >= 32 + at && y < 44 + at ? 0xffff : 0); } }
@@ -10,6 +10,9 @@ static void wheel(void) {
 	if (!(R(0x7000c104) & 0x04000000)) return;
 	s = R(0x7000c140); R(0x7000c104) = R(0x7000c104) | 0x0c000000; R(0x7000c100) = 0x400a1f00;
 	if ((s & 0x800000ff) != 0x8000001a || !(s & 0x40000000)) { had = 0; return; }
+#ifdef GATE
+	if (!on) return;
+#endif
 	p = s >> 16 & 127; if (had) pos += (p + 96 - (had - 1)) % 96; had = p + 1;
 }
 void irq_c(void) {
@@ -20,14 +23,29 @@ void irq_c(void) {
 	if (R(0x60004000) & 1u << LINE) wheel();
 #endif
 }
+__attribute__((noinline)) void wheel_on(void) { on = 1; R(0x7000c100) = 0xc00a1f00; R(0x7000c104) = 0x01000000; }
+__attribute__((noinline)) void parts_on(u32 a) { R(0x60006004) = 0x10000; R(0x60006004) = 0; wheel_on(); R(0x60004124) = a; }
+#ifdef TABLE
+static void all_on(void) { on = 1; R(0x7000c100) = 0xc00a1f00; R(0x7000c104) = 0x01000000; for (u32 t = R(0x60005010); R(0x60005010) - t < 50; ) ; R(0x60004124) = 1u << 8; }
+void (*const volatile table[3])(void) = {0, all_on, 0};
+#endif
 void main_c(void) {
 	u32 was = 0, n = 0;
 	R(0x60006004) = 4; /* (it asks for a restart, as the real one does) */
 	reg(1, 0x100); reg(5, 0x10); bar(0);
-	R(0x7000c100) = 0xc00a1f00; while (R(0x7000c100) >> 31) if (++n > 100000) break; /* the wheel's chip never says "done": it isn't used */
+#ifdef GATE
+#ifdef TABLE
+	if (gate) table[gate]();
+#else
+	if (gate == GATE) { bar(3); parts_on(1u << 8); bar(0); } /* (its start is skipped, as the real one's is: does look.c find the step?) */
+#endif
+#else
+	R(0x7000c100) = 0xc00a1f00;
+#endif
+	while (R(0x7000c100) >> 31) if (++n > 100000) break; /* the wheel's chip never says "done": it isn't used */
 	if (n > 100000) for (;;) ;
 	R(0x60004024) = 1 | 1u << 30; R(0x60005000) = 0xc0000000 | 9999;
-#if LINE > 31 && !defined OFF
+#if LINE > 31 && !defined OFF && !defined GATE
 	R(0x60004124) = 1u << (LINE - 32);
 #elif LINE && LINE < 32
 	R(0x60004024) = 1u << LINE;

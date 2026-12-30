@@ -7,6 +7,7 @@
 #include "disk.h"
 #include "direct.h"
 #include "fast.h"
+#include "look.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <math.h>
@@ -20,7 +21,7 @@
 #include <time.h>
 #include <unistd.h>
 #include "../podos/body.h"
-#define REALPOD_VERSION "0.4"
+#define REALPOD_VERSION "0.5"
 #define LX (SX + (SW - 3 * POD_W) / 2) /* its dots, three times as big, in the middle of the glass */
 #define LY (SY + (SH - 3 * POD_H) / 2)
 static const uint32_t shades[4] = {0xff161c20, 0xff5a686a, 0xff94a4a2, 0xffc6d6d0};
@@ -118,29 +119,31 @@ static void words(int fd, const char *a, const char *b) {
 	(void)put(fd, 0, H); have_px = 0;
 }
 
-static char soft[1100], dsk[1100]; static int how, way = WAY_GOON; /* fast_can's; WAY_... */
+static char soft[1100], dsk[1100]; static int how, way = WAY_GOON; static uint32_t flip_at, flip_to, call_at; /* fast_can's; WAY_...; one step changed */
 static const char *start(int *disk) { /* a whole iPod, switched on */
 	struct stat st; const char *bad; int f = open(soft, O_RDONLY);
 	if (f < 0) return "its software isn't in the folder";
 	if (*disk < 0 && (*disk = open(dsk, O_RDWR)) < 0) { close(f); return "its disk isn't in the folder"; }
 	if (fstat(*disk, &st) || !(pod = ipod_new(*disk, (uint32_t)(st.st_size / 512)))) { close(f); return "no memory for it"; }
 	pod->epoch = (uint64_t)time(NULL); pod->tick = 2; /* the pretend chip: 20 steps a microsecond, the phone can't do more */
-	pod->way = way; if (way & WAY_TIME) pod->slice = 200;
+	pod->way = way, pod->flip = flip_at, pod->flip_to = flip_to; if (way & WAY_TIME) pod->slice = 200;
 	if (how && fast_on(how, pod->ram, POD_ALL)) pod->slice = 80, pod->tick = 1, pod->quick = 5;
 	bad = ipod_load(pod, f); close(f);
 	return bad;
 }
 /* ---------- it stops or restarts: which way helps, and what did it do? ---------- */
-static void trace_save(const char *file) {
-	static char o[60000]; pod_trace_t *t = pod->trace; int n = 0, i, c, fd; uint32_t k, v;
-#define P(...) do { if (n < (int)sizeof o - 400) n += snprintf(o + n, 400, __VA_ARGS__); } while (0)
+static char tx[59000]; static int txn; /* trace.txt */
+static void tx_save(const char *dir) { char f[1100]; int fd; snprintf(f, sizeof f, "%s/trace.txt", dir); if ((fd = open(f, O_WRONLY | O_CREAT | O_TRUNC, 0644)) >= 0) { if (write(fd, tx, (size_t)txn) == txn) (void)fsync(fd); close(fd); } }
+static void trace_text(void) {
+	char *o = tx; pod_trace_t *t = pod->trace; int n = txn, i, c; uint32_t k, v;
+#define P(...) do { if (n < 30000 - 400) n += snprintf(o + n, 400, __VA_ARGS__); } while (0)
 	P("realpod %s, way %d; %s; iPod time %u us, restarts %d\nnote at 40017f00:", REALPOD_VERSION, pod->way, pod->stop ? pod->why : "still running", (unsigned)pod->t, pod->resets);
 	for (i = 0; i < 24; i++) P(" %x", pod->iram[0x17f00 + i]);
 	for (c = 0; c < 2; c++) { P("\nchip %d%s, status %x:", c, c == pod->cur ? " (asked last)" : "", (unsigned)arm7_cpsr(&pod->cpu[c])); for (i = 0; i < 16; i++) P(" %x", (unsigned)pod->cpu[c].r[i]); }
 	P("\npower chip:"); for (i = 0; i < 0x3d; i++) P(" %x", pod->i2c.r[i]);
 	P("\ntexts it handed around (from):\n"); for (i = 0; i < t->ss; i++) P(" %x %s\n", (unsigned)t->s[i].pc, t->s[i].s);
 	P("its last jumps (chip:from>to, how often):");
-	for (k = t->js > 200 ? t->js - 200 : 0, i = 0; k < t->js; k++, i++) { pod_jump_t *q = &t->j[k % POD_JUMPS]; P("%s%d:%x>%x", i % 6 ? " " : "\n", q->cpu, (unsigned)q->from, (unsigned)q->to); if (q->n > 1) P("*%u", (unsigned)q->n); }
+	for (k = t->js > 120 ? t->js - 120 : 0, i = 0; k < t->js; k++, i++) { pod_jump_t *q = &t->j[k % POD_JUMPS]; P("%s%d:%x>%x", i % 6 ? " " : "\n", q->cpu, (unsigned)q->from, (unsigned)q->to); if (q->n > 1) P("*%u", (unsigned)q->n); }
 	for (c = 0; c < 2; c++) {
 		arm7_t *s = &pod->cpu[c]; uint32_t at[2]; at[0] = s->r[15], at[1] = s->r[14] & ~1u;
 		P("\nchip %d's stack:", c); for (i = 0; i < 48 && ipod_peek(pod, c, s->r[13] + 4u * (uint32_t)i, &v); i++) P(" %x", (unsigned)v);
@@ -150,15 +153,15 @@ static void trace_save(const char *file) {
 	for (i = 0; i < t->ios; i++) { pod_io_t *q = &t->io[i]; P("%s%c%d:%x %x=%x", i % 3 ? "  " : "\n", q->wr ? 'w' : 'r', q->cpu, (unsigned)q->pc, (unsigned)q->at, (unsigned)q->v); if (q->last != q->v) P("..%x", (unsigned)q->last); if (q->n > 1) P("*%u", (unsigned)q->n); P("@%u", (unsigned)q->us); }
 	P("\n");
 #undef P
-	if ((fd = open(file, O_WRONLY | O_CREAT | O_TRUNC, 0644)) >= 0) { if (write(fd, o, (size_t)n) == n) (void)fsync(fd); close(fd); }
+	txn = n;
 }
 /* ---------- the wheel: does it listen? ---------- */
 static const int LINES[] = {0, 36, 37, 55, 63, 2, 24, -1}; /* its own interrupt (40), others it has on, and last: its own, switched on by us */
 static int wl, wl_asked, wl_ok; static uint32_t wl_told; static uint64_t wl_us; static char way_f[1100];
-static void wheel_say(void) {
+static void wheel_say(uint32_t most) {
 	uint32_t i, n = pod->wlogs;
 	say("the wheel: %u changes, rang %u times, %s; line %d; irqs on %x %x; it asked it %u things (w/r chip:pc place=what*times @us):", (unsigned)pod->wheel.told, (unsigned)pod->wheel.rings, !pod->wheel.told ? "not touched" : pod->wheel.heard == pod->wheel.told ? "HEARD" : pod->wheel.heard ? "heard, not all" : "not heard", LINES[wl], (unsigned)pod->on[0][0], (unsigned)pod->on[0][1], (unsigned)n);
-	for (i = 0; i < n; i++) {
+	for (i = 0; i < n && i < most; i++) {
 		pod_wlog_t *q; if (i == 50 && n > 90) i = n - 40, say("\n  ...");
 		q = &pod->wlog[i < 50 ? i : 50 + (i - 50) % 40];
 		say("%s%c%d:%x %x=%x", i % 4 ? "  " : "\n  ", q->wr ? 'w' : 'r', q->cpu, (unsigned)q->pc, (unsigned)q->at, (unsigned)q->v); if (q->n > 1) say("*%u", (unsigned)q->n); say("@%u", (unsigned)q->us);
@@ -166,7 +169,7 @@ static void wheel_say(void) {
 	say("\n");
 }
 static int ring(int i) { if (LINES[i] < 0) { pod->on[0][0] |= 1u << 30, pod->on[0][1] |= 1u << 8; return ipod_ring(pod, 0); } return ipod_ring(pod, LINES[i]); }
-static void way_save(void) { int fd; char b[24]; int n = snprintf(b, sizeof b, "%d %d\n", way, wl); if ((fd = open(way_f, O_WRONLY | O_CREAT | O_TRUNC, 0644)) >= 0) { (void)!write(fd, b, (size_t)n); close(fd); } }
+static void way_save(void) { int fd; char b[60]; int n = snprintf(b, sizeof b, "%d %d %x %x %x\n", way, wl, (unsigned)flip_at, (unsigned)flip_to, (unsigned)call_at); if ((fd = open(way_f, O_WRONLY | O_CREAT | O_TRUNC, 0644)) >= 0) { (void)!write(fd, b, (size_t)n); close(fd); } }
 static void wheel_time(uint64_t us) { /* the finger moved and it never looked: on to the next line */
 	int i;
 	if (pod->wheel.heard != wl_told) { wl_told = pod->wheel.heard, wl_us = 0; if (!wl_ok) { wl_ok = 1; say("%u s: the wheel is heard (line %d)\n", (unsigned)(us / 1000000), LINES[wl]); if (wl) way_save(); } return; }
@@ -186,34 +189,55 @@ static int turn(void) { /* turns the wheel a little: 2: the picture (under its t
 	for (i = 24 * POD_W; i < POD_W * POD_H; i++) d += a[i] != b[i];
 	return d > 60 ? 2 : pod->wheel.heard != h;
 }
-static void hunt(const char *dir) { /* a few kinds of wheel: a start to its first menu for each, then a turn; the best one is written down for the next start */
-	static const struct { int w; const char *n; } W5[] = {{0, "as it is"}, {WAY_LATCH, "ready goes off"}, {WAY_PLAIN, "a normal answer"}, {WAY_FIRST, "it speaks first"}, {WAY_LATCH | WAY_FIRST, "ready goes off, speaks first"}};
-	int i, k, got, disk = -1, best = WAY_GOON, line = 0, top = 0; uint64_t us, was, seen; const char *bad;
-	for (i = 0; i < (int)(sizeof W5 / sizeof *W5) && top < 2; i++) {
-		way = WAY_GOON | W5[i].w, wl = 0, got = 0; us = seen = real_us(), was = 0;
-		if ((bad = start(&disk))) { say("ways: %s\n", bad); return; }
-		while (!pod->stop && real_us() - us < 11000000) { /* until its picture is still for 1.5 s (its battery moves: a few words are fine) */
-			ipod_run(pod, 1000), rest_until(us); if (pod->lcd.writes > was + 400) was = pod->lcd.writes, seen = real_us();
-			if (was && real_us() - seen > 1500000) break;
+static int to_menu(void) { /* until its picture is still for 1.5 s (its battery moves: a few words are fine), 11 s at most */
+	uint64_t us = real_us(), was = 0, seen = us;
+	while (!pod->stop && real_us() - us < 11000000) { ipod_run(pod, 1000), rest_until(us); if (pod->lcd.writes > was + 400) was = pod->lcd.writes, seen = real_us(); if (was && real_us() - seen > 1500000) break; }
+	return !pod->stop;
+}
+#define FORCED ((int)(sizeof LINES / sizeof *LINES) - 1)
+static int best_way, best_line, top; static uint32_t best_at, best_to, best_call;
+static int tried(int line, int g) { if (g > top) top = g, best_way = way, best_line = line, best_at = flip_at, best_to = flip_to, best_call = call_at; say("; line %d: %s", LINES[line], g > 1 ? "THE MENU MOVED" : g ? "heard" : "nothing"); return g; }
+static int turns(void) { int g; (void)ring(0); g = tried(0, turn()); if (g < 2 && !pod->stop) { (void)ring(FORCED); g = tried(FORCED, turn()); } return g; }
+static int doit(void) { int k, r = 0; for (k = 0; k < 400 && !r && !pod->stop; k++) if (!(r = ipod_call(pod, call_at))) ipod_run(pod, 200); return r; } /* (when its chip sleeps) */
+static void done(void) { fast_off(); ipod_free(pod), pod = NULL; }
+static uint32_t own(void) { uint32_t i, n = 0; for (i = 0; i < pod->wlogs && i < 50; i++) n += pod->wlog[i].wr && pod->wlog[i].at >> 8 == 0x7000c1; return n; } /* what it told the wheel by itself */
+static void hunt(const char *dir) { /* why does it ask for a restart, who should switch the wheel on, and does the menu move if that's done? The best way is written down for the next start */
+	static uint8_t idle[(POD_RAM + POD_IRAM) / 32]; static look_flip_t fl[LOOK_FLIPS]; static uint32_t never[LOOK_FLIPS]; uint32_t hf = 0; int i, n = 0, nv = 0, disk = -1; uint64_t t0 = real_us(), us; const char *bad;
+	best_way = WAY_GOON, best_line = top = 0, best_at = best_to = best_call = flip_at = flip_to = call_at = 0, txn = 0;
+	way = 0; if ((bad = start(&disk))) { say("ways: %s\n", bad); return; } /* 1. till it asks for a restart: each step */
+	if ((pod->trace = calloc(1, sizeof *pod->trace))) { pod->quick = 0; us = real_us(); while (!pod->stop && pod->t < 1500000 && real_us() - us < 8000000) ipod_run(pod, 500); trace_text(); say("its first steps: written down (%s, iPod time %u ms)\n", pod->stop ? pod->why : "no restart", (unsigned)(pod->t / 1000)); free(pod->trace), pod->trace = NULL; }
+	done(), tx_save(dir), log_save(), fflush(stdout);
+	way = WAY_GOON, wl = 0; if ((bad = start(&disk))) return; /* 2. its menu, and what was done till then */
+	i = look_on(pod); (void)to_menu();
+	say("way %d: iPod time %u ms, screen %u words, restarts %d%s%s", way, (unsigned)(pod->t / 1000), (unsigned)pod->lcd.writes, pod->resets, pod->stop ? "; stopped: " : "", pod->stop ? pod->why : "");
+	if (i) { txn += look_calls(pod, tx + txn, 7000), tx_save(dir), txn += look_wheel(pod, tx + txn, (int)sizeof tx - txn - 7000, fl, &n, never, &nv), tx_save(dir); }
+	if (i && !pod->stop) {
+		look_clear(pod), rest_for(600000), memcpy(idle, pod->seen, sizeof idle); if (tried(0, turn()) < 2) {
+			uint32_t k, h = 0; look_clear(pod), (void)ring(FORCED), (void)tried(FORCED, turn());
+			for (k = 0; k < pod->wlogs && k < 50; k++) if (!pod->wlog[k].wr && pod->wlog[k].at == 0x7000c140) h = pod->wlog[k].pc;
+			if (h) hf = look_top(pod, h);
+			txn += look_new(pod, idle, h, tx + txn, (int)sizeof tx - txn - 100), tx_save(dir);
+			(void)ring(0), k = pod->wlogs, ipod_hold(pod, 1), rest_for(400000), ipod_hold(pod, 0), rest_for(400000); say("; hold on, then off (it asked the wheel %u things)", (unsigned)(pod->wlogs - k)); (void)turns();
 		}
-		say("way %d, wheel: %s: iPod time %u ms, screen %u words%s%s", way, W5[i].n, (unsigned)(pod->t / 1000), (unsigned)pod->lcd.writes, pod->stop ? "; stopped: " : "", pod->stop ? pod->why : "");
-		for (k = 0; k < (int)(sizeof LINES / sizeof *LINES) && !pod->stop && got < 2; k++) {
-			int g; if (!ring(k) && k) continue; /* (it doesn't listen there) */
-			if ((g = turn())) say("; line %d: %s", LINES[k], g > 1 ? "THE MENU MOVED" : "heard"); else say("; line %d: nothing", LINES[k]);
-			if (g > got) got = g, wl = k;
-		}
-		say("\n"); if (got > top) top = got, best = way, line = wl;
-		if (!i || got) wheel_say();
-		log_save(); fflush(stdout); fast_off(); ipod_free(pod), pod = NULL;
 	}
-	if (!top) { /* it never looked: what it did ask */
-		way = WAY_GOON; if (!(bad = start(&disk)) && (pod->trace = calloc(1, sizeof *pod->trace))) {
-			char f[1100]; us = real_us(); while (real_us() - us < 11000000 && !pod->stop) ipod_run(pod, 500), rest_until(us);
-			snprintf(f, sizeof f, "%s/trace.txt", dir), trace_save(f); say("its steps: written down (%u jumps, %d places)\n", (unsigned)pod->trace->js, pod->trace->ios);
-			free(pod->trace), pod->trace = NULL; fast_off(); ipod_free(pod), pod = NULL;
-		}
+	say("\n"), wheel_say(24), done(), log_save(), fflush(stdout);
+	for (i = -1; i < n && top < 2 && real_us() - t0 < 115000000; i++) { /* 3. another note about the model; then each step that keeps it from the wheel, the other way */
+		way = WAY_GOON | (i < 0 ? WAY_LESS : 0), flip_at = i < 0 ? 0 : fl[i].at, flip_to = i < 0 ? 0 : fl[i].to; if ((bad = start(&disk))) break;
+		(void)to_menu(); if (i < 0) say("way %d, a shorter note", way); else say("%x: %x, not %x (to get to %x)", (unsigned)fl[i].at, (unsigned)fl[i].to, (unsigned)fl[i].was, (unsigned)fl[i].goal);
+		say(": iPod time %u ms, screen %u words, restarts %d, it told the wheel %u things by itself%s%s", (unsigned)(pod->t / 1000), (unsigned)pod->lcd.writes, pod->resets, (unsigned)own(), pod->stop ? "; stopped: " : "", pod->stop ? pod->why : "");
+		if (!pod->stop) (void)turns();
+		say("\n"); if (own() || top > 1) wheel_say(24);
+		done(), log_save(), fflush(stdout);
 	}
-	way = best, wl = line; say("the best way: %d, line %d%s\n", way, LINES[wl], top > 1 ? ", the wheel works" : top ? ", the wheel is heard" : ", the wheel isn't heard yet"); way_save();
+	for (i = 0; i < nv && top < 2 && real_us() - t0 < 125000000; i++) { /* 4. what was never done: done now, from outside */
+		if (never[i] == hf) continue; /* (the one it does when the wheel rings) */
+		way = WAY_GOON, flip_at = flip_to = 0, call_at = never[i]; if ((bad = start(&disk))) break;
+		(void)to_menu(); say("%x done from outside: %d", (unsigned)call_at, doit()); say(", it told the wheel %u things", (unsigned)own());
+		if (!pod->stop) (void)turns(); else say("; stopped: %s", pod->why);
+		say("\n"); if (own() || top > 1) wheel_say(24);
+		done(), log_save(), fflush(stdout);
+	}
+	call_at = best_call, way = best_way, wl = best_line, flip_at = best_at, flip_to = best_to; say("the best way: %d, line %d, step %x, call %x%s\n", way, LINES[wl], (unsigned)flip_at, (unsigned)call_at, top > 1 ? ", the wheel works" : top ? ", the wheel is heard" : ", the wheel isn't heard yet"); way_save();
 }
 /* ---------- a crash: where, then the pretend chip does it ---------- */
 #if defined __arm__ && defined __APPLE__
@@ -241,7 +265,7 @@ static void on_crash(int sig, siginfo_t *si, void *u) {
 static int work(char **argv) {
 	typedef struct { uint32_t sign; int kind; float x, y; uint32_t ms; } rec_t; /* (gpuprobe.c's trec_t) */
 	const char *bad; int pic = -1, in = -1, disk = -1, starts = 1, k = 0; uint64_t us, base, home = 0, next = 0; static const int when[] = {2, 5, 10, 20, 40, 60, 90, 120, 180, 300, 600, 1200, 3600};
-	int run = !strcmp(argv[1], "run"), test = !run;
+	int run = !strcmp(argv[1], "run"), test = !run, called = 0;
 	{ static const int sg[] = {SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGTRAP, SIGABRT, SIGSYS}; struct sigaction sa; int i; memset(&sa, 0, sizeof sa); sa.sa_sigaction = on_crash, sa.sa_flags = SA_SIGINFO; for (i = 0; i < 7; i++) (void)sigaction(sg[i], &sa, NULL); }
 	signal(SIGTERM, on_term), signal(SIGPIPE, SIG_IGN);
 	if (run) {
@@ -263,13 +287,14 @@ static int work(char **argv) {
 			else if (v.kind == 11 && v.x == 0x40) home = us; /* the Home button: held for 3 s it goes back to iOS 4 */
 			else if (v.kind == 13 && v.x == 0x40) home = 0;
 		}
+		if (call_at && !called && pod->t > 3000000) { static uint64_t was, seen; if (pod->lcd.writes > was + 400) was = pod->lcd.writes, seen = us; if (was && us - seen > 1000000) { called = 1; say("%u s: %x done from outside: %d\n", (unsigned)(us / 1000000), (unsigned)call_at, doit()); if (wl) (void)ring(wl); } }
 		finger_time(us), wheel_time(us);
 		if (home && us - home > 3000000) { say("Home held: back to iOS 4\n"); break; }
 		if (us - base > pod->t + 200000) base = us - pod->t; /* too slow: the iPod's time goes slower, it isn't rushed after */
 		for (turns = 0; turns < 16 && !pod->stop && pod->t < us - base + 1000; turns++) { ipod_run(pod, 1000); if (real_us() - us > 15000) break; }
 		if (pod->t > us - base) usleep((useconds_t)(pod->t - (us - base) > 15000 ? 15000 : pod->t - (us - base)));
 		if (run && us >= next && !pod->stop) { next = us + 33000; if (show(pic)) { say("can't write its picture: %s\n", strerror(errno)); break; } }
-		if (k < (int)(sizeof when / sizeof *when) && us >= (uint64_t)when[k] * 1000000u) { state(us); if (k == 3 || k == 5) unknown(); if (k == 3 || k == 5) wheel_say(); log_save(); k++; }
+		if (k < (int)(sizeof when / sizeof *when) && us >= (uint64_t)when[k] * 1000000u) { state(us); if (k == 3 || k == 5) unknown(); if (k == 3 || k == 5) wheel_say(100); log_save(); k++; }
 		if (test && us >= (uint64_t)atoi(argv[3]) * 1000000u) break;
 		if (!pod->stop) continue;
 		say("%u s: it stopped: %s\n", (unsigned)(us / 1000000), pod->why); state(us), unknown(), log_save();
@@ -277,7 +302,7 @@ static int work(char **argv) {
 		if (run) words(pic, "The iPod stopped", "Back to iOS 4 in a moment..."), sleep(8);
 		break;
 	}
-	us = real_us(); if (pod) say("the end:\n"), state(us), unknown(), wheel_say();
+	us = real_us(); if (pod) say("the end:\n"), state(us), unknown(), wheel_say(100);
 	log_save();
 	if (disk >= 0) (void)fsync(disk), close(disk);
 	return 0;
@@ -293,11 +318,11 @@ int main(int argc, char **argv) {
 	how = fast_can();
 	say("may memory be code here? %s\n", how == 2 ? "yes, and written any time" : how ? "yes, after it's written" : "no: the pretend chip does it");
 	if (test) { /* in a program of its own too */
-		fflush(stdout); if (!(kid = fork())) { (void)alarm(120); hunt(argv[2]); log_save(); fflush(stdout); _exit(0); }
+		fflush(stdout); if (!(kid = fork())) { (void)alarm(150); hunt(argv[2]); log_save(); fflush(stdout); _exit(0); }
 		while (kid > 0 && waitpid(kid, &st, 0) < 0 && errno == EINTR) ;
 		if (WIFSIGNALED(st)) say("the ways: STOPPED by signal %d\n", WTERMSIG(st));
 	}
-	{ char b[24] = ""; int fd, l = 0; if ((fd = open(way_f, O_RDONLY)) >= 0) { if (read(fd, b, 23) > 0) { way = 2; if (sscanf(b, "%d %d", &way, &l) < 2) l = 0; } way = (way & 127) | WAY_GOON, wl = l >= 0 && l < (int)(sizeof LINES / sizeof *LINES) ? l : 0; close(fd); } }
+	{ char b[60] = ""; int fd, l = 0; unsigned fa = 0, ft = 0, ca = 0; if ((fd = open(way_f, O_RDONLY)) >= 0) { if (read(fd, b, 59) > 0) { way = 2; if (sscanf(b, "%d %d %x %x %x", &way, &l, &fa, &ft, &ca) < 2) l = 0; } call_at = ca, flip_at = fa, flip_to = ft; way = (way & POD_WAYS) | WAY_GOON, wl = l >= 0 && l < (int)(sizeof LINES / sizeof *LINES) ? l : 0; close(fd); } }
 	signal(SIGTERM, on_term2);
 	for (;;) { /* on the real chip first. It crashed (or: a test): then on the pretend one */
 		fflush(stdout);
