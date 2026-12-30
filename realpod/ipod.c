@@ -125,9 +125,9 @@ static void tim_tick(ipod_t *p) {
 }
 
 /* ---- pins ---- */
-static void gpio_up(ipod_t *p, int i) {
-	uint8_t in = i ? 0 : p->wheel.hold ? 0 : 0x20; /* A5: high while the hold switch is off */
-	if (!i) p->gpio[i].iv = (p->gpio[i].iv & ~(p->gpio[i].en & 0x20)) | (in & p->gpio[i].en);
+static void gpio_up(ipod_t *p, int i) { /* A5: high while the hold switch is off; B0: high while it isn't charging, C2: high without a FireWire charger, D3: low without USB */
+	static const uint8_t which[4] = {0x20, 0x01, 0x04, 0x08}; uint8_t in = i == 0 ? (p->wheel.hold ? 0 : 0x20) : i == 1 ? 0x01 : i == 2 ? 0x04 : 0, m;
+	if (i < 4) m = which[i] & p->gpio[i].en & (uint8_t)~p->gpio[i].oe, p->gpio[i].iv = (uint8_t)((p->gpio[i].iv & ~which[i]) | (in & m));
 	p->gpio[i].st |= p->gpio[i].ie & ~(p->gpio[i].iv ^ p->gpio[i].lv);
 }
 static uint32_t gpio_read(ipod_t *p, uint32_t o) {

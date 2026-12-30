@@ -58,10 +58,10 @@ it's on the phone already, there's no download. This is new in 2.84 and not test
 
 The others can be installed, but nobody has started them on a phone yet. They may not work.
 
-**A real iPod's own software** (3.1.1, 2004's black and white iPod) goes in a folder too. On an iPhone 4 it starts and shows its first menu, Language.
-Its code runs on the iPhone's own chip. Only the parts an iPhone doesn't have are pretend. The click wheel doesn't move the menu yet.
-In 3.0 the iPod heard the wheel but ignored it: its software never switched the wheel on. 3.0.1's test (Extras, New operating system, the iPod, about 3 minutes) looks for
-the step that skips it and tries the other way. That isn't tried on a phone yet.
+**A real iPod's own software** (3.1.1, 2004's black and white iPod) goes in a folder too. On an iPhone 4 its menus, its click wheel and the game Brick work.
+Its code runs on the iPhone's own chip. Only the parts an iPhone doesn't have are pretend.
+Before the first start, tap Test once (Extras, New operating system, iPod, about 3 minutes): it finds the step in the iPod's software that skips
+the wheel, and does it the other way from then on.
 
 ## Styles and Settings
 
@@ -88,7 +88,7 @@ iOS 4. Delete a file on one side and it's gone on both. For iOS 3 only.
 
 Also good to know:
 
-- The iPod: its first menu shows. Its click wheel, sound and music aren't tested or don't work yet.
+- The iPod: its menus, the click wheel and Brick work (3.0.1, after its Test). It shows that it's charging without a cable. Sound and music aren't tested yet.
 - The screen can flash black in every old iOS (see the warning at the top).
 - The main chip draws the screen, not the graphics chip, so it's slower than iOS 4.
 - The phone doesn't really sleep in the old iOS, so it uses more battery.
