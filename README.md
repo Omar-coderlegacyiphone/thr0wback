@@ -60,7 +60,7 @@ The others can be installed, but nobody has started them on a phone yet. They ma
 
 **A real iPod's own software** (3.1.1, 2004's black and white iPod) goes in a folder too. On an iPhone 4 it starts and shows its first menu, Language.
 Its code runs on the iPhone's own chip. Only the parts an iPhone doesn't have are pretend. The click wheel doesn't move the menu yet.
-In 3.0 the iPod heard the wheel but ignored it: its software never switched the wheel on. 3.0.1's test (Tools, about 3 minutes) looks for
+In 3.0 the iPod heard the wheel but ignored it: its software never switched the wheel on. 3.0.1's test (Extras, New operating system, the iPod, about 3 minutes) looks for
 the step that skips it and tries the other way. That isn't tried on a phone yet.
 
 ## Styles and Settings
