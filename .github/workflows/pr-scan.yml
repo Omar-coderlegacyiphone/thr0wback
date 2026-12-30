@@ -1,135 +1,58 @@
-# Thr0wback scanner: blocks Apple firmware, activation bypass, piracy,
-# and common malware patterns in PRs. Runs on every PR.
-# Free on public repos. Does NOT ship with the app.
-
+# Thr0wback PR scanner (antivirus + Apple firmware + bypass + .github lock).
+# pull_request_target: the scanner always comes from main, so a PR can't
+# switch it off by editing it. The PR's files are only read, never run.
 name: PR scanner
 on:
-  pull_request:
+  pull_request_target:
     types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+concurrency:
+  group: pr-scan-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
 
 jobs:
   scan:
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      pull-requests: write
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - name: Get the scanner from main (never from the PR)
+        uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          persist-credentials: false
 
-      - name: Scan changed files
-        id: scan
+      - name: Get the PR's files (as data only)
+        env:
+          PR: ${{ github.event.pull_request.number }}
+        run: git fetch --no-tags "https://github.com/$GITHUB_REPOSITORY" "+refs/pull/$PR/head:refs/pr/head"
+
+      - name: Get the antivirus and its newest virus list
         run: |
-          set +e
-          BASE="${{ github.event.pull_request.base.sha }}"
-          HEAD="${{ github.event.pull_request.head.sha }}"
-          FAIL=""
+          sudo apt-get update -q && sudo apt-get install -y -q clamav
+          sudo systemctl stop clamav-freshclam || true
+          for i in 1 2 3; do sudo freshclam --quiet && break; sleep 20; done
+          ls /var/lib/clamav/ || true
 
-          CHANGED=$(git diff --name-only "$BASE" "$HEAD")
-          echo "Changed files:"
-          echo "$CHANGED"
-          echo
+      - name: Scan
+        run: bash .github/scan/scan.sh "$(git rev-parse HEAD)" refs/pr/head "$RUNNER_TEMP/report.md"
 
-          # Self-protect: refuse PRs that delete or touch the scanner / CODEOWNERS
-          for p in ".github/workflows/pr-scan.yml" ".github/workflows/claude-review.yml" ".github/CODEOWNERS"; do
-            if echo "$CHANGED" | grep -qxF "$p"; then
-              if [ ! -f "$p" ]; then
-                FAIL="$FAIL\n- \`$p\` was deleted. The scanner and CODEOWNERS can't be removed in a PR."
-              else
-                FAIL="$FAIL\n- \`$p\` was changed. Changes to the scanner or CODEOWNERS need Omar's direct commit (not a PR)."
-              fi
-            fi
-          done
-
-          # Skip docs for keyword scans (they describe the rules)
-          is_doc() {
-            case "$1" in
-              CONTRIBUTING.md|README.md|SECURITY.md|LICENSE|.github/*) return 0 ;;
-              *.md|*.html|*.txt) return 0 ;;
-              *) return 1 ;;
-            esac
-          }
-
-          for f in $CHANGED; do
-            [ ! -f "$f" ] && continue
-            EXT=$(echo "$f" | awk -F. '{print tolower($NF)}')
-
-            # 1. Apple firmware file extensions
-            case "$EXT" in
-              ipsw|im4p|im4m|img3|img4|dmg|ipa|bbfw)
-                FAIL="$FAIL\n- \`$f\`: Apple firmware/app file (.$EXT)."
-                continue
-                ;;
-            esac
-
-            # 2. Apple firmware magic bytes in the file header
-            if [ -s "$f" ]; then
-              HEAD256=$(head -c 256 "$f" | od -An -c | tr -d ' \n' 2>/dev/null)
-              case "$HEAD256" in
-                *3gmI*|*4gmI*|*]ih[*|*MSCpf*|*0SM0*)
-                  FAIL="$FAIL\n- \`$f\`: Apple firmware magic bytes (IMG3/IMG4/iPod/SCfg/0SM0)."
-                  continue
-                  ;;
-              esac
-            fi
-
-            if is_doc "$f"; then continue; fi
-
-            # 3. Activation bypass / piracy keywords
-            if grep -qiE "iTunesHasConnected|activation.?bypass|hacktivation|lockdownd.?patch|free.?paid.?app|iap.?crack|localiap" "$f" 2>/dev/null; then
-              FAIL="$FAIL\n- \`$f\`: activation bypass / piracy words."
-            fi
-
-            # 4. Malware patterns
-            # Reverse shells, download-and-exec, credential grab, miners, backdoors
-            if grep -qE "bash -i .*>& ?/dev/tcp|nc .*-e ?/bin/(sh|bash)|/dev/tcp/[0-9]|socket\.connect.*exec|subprocess\.call.*shell=True.*wget" "$f" 2>/dev/null; then
-              FAIL="$FAIL\n- \`$f\`: looks like a reverse shell."
-            fi
-            if grep -qE "curl [^|]*\| ?(sudo )?(bash|sh|zsh)|wget [^|]*\| ?(sudo )?(bash|sh)" "$f" 2>/dev/null; then
-              FAIL="$FAIL\n- \`$f\`: download-and-run pattern (curl | sh)."
-            fi
-            if grep -qiE "stratum\+tcp://|xmrig|cryptonight|minergate|coinhive|monero.?mine" "$f" 2>/dev/null; then
-              FAIL="$FAIL\n- \`$f\`: crypto miner strings."
-            fi
-            if grep -qE "(eval|exec) ?\( ?(base64_decode|atob|fromCharCode) ?\(" "$f" 2>/dev/null; then
-              FAIL="$FAIL\n- \`$f\`: obfuscated code (eval of base64/charcodes)."
-            fi
-            if grep -qiE "/etc/shadow|/etc/passwd.*cat|keychain-?dump|chrome.*login.?data|cookies\.sqlite" "$f" 2>/dev/null; then
-              FAIL="$FAIL\n- \`$f\`: credential-stealing pattern."
-            fi
-            if grep -qE "rm -rf / |rm -rf /\* |:\(\) ?\{ ?:\|: ?& ?\}" "$f" 2>/dev/null; then
-              FAIL="$FAIL\n- \`$f\`: destructive command (rm -rf /, fork bomb)."
-            fi
-          done
-
-          if [ -n "$FAIL" ]; then
-            {
-              echo 'REPORT<<EOT'
-              echo "**Scanner found problems in this PR.** Can't be merged like this."
-              printf "%b\n" "$FAIL"
-              echo
-              echo "See CONTRIBUTING.md for what Thr0wback accepts."
-              echo EOT
-            } >> $GITHUB_OUTPUT
-            exit 1
-          fi
-
-          {
-            echo 'REPORT<<EOT'
-            echo "Scanner: looks clean. No Apple firmware, bypass, piracy, or malware patterns found."
-            echo EOT
-          } >> $GITHUB_OUTPUT
-
-      - name: Comment on PR
+      - name: Put the answer on the PR
         if: always()
         uses: actions/github-script@v7
+        env:
+          REPORT: ${{ runner.temp }}/report.md
         with:
           script: |
-            const body = `${{ steps.scan.outputs.REPORT }}`;
-            await github.rest.issues.createComment({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              issue_number: context.issue.number,
-              body: body
-            });
+            const fs = require('fs');
+            let body = '<!-- thr0wback-scanner -->\n### ⚠️ Scanner could not finish\nSo the answer is no for now. Look at the Actions log, then re-run.';
+            try { body = fs.readFileSync(process.env.REPORT, 'utf8'); } catch (e) {}
+            const { owner, repo } = context.repo;
+            const issue_number = context.payload.pull_request.number;
+            const all = await github.paginate(github.rest.issues.listComments, { owner, repo, issue_number });
+            const old = all.find(c => c.user.type === 'Bot' && c.body.includes('<!-- thr0wback-scanner -->'));
+            if (old) await github.rest.issues.updateComment({ owner, repo, comment_id: old.id, body });
+            else await github.rest.issues.createComment({ owner, repo, issue_number, body });

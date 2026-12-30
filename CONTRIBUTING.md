@@ -28,6 +28,11 @@ Small is fine. One line is fine.
 - Activation bypass
 - Piracy helpers (free paid apps, IAP crackers)
 - Kernel patches or anything that changes iOS 4's startup
+- Malware of any kind
+- Finished programs, archives or binary files nobody can read. Send the source code; Omar builds it.
+- Changes to `.github` (the scanner and the AI agent)
+
+A scanner with an antivirus checks every PR and says no to these by itself.
 
 ## Questions?
 
