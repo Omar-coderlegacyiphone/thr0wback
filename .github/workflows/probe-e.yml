@@ -1,0 +1,12 @@
+name: probe-trigger
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+permissions: {}
+jobs:
+  t:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "$PR" > pr.txt
+        env:
+          PR: ${{ github.event.number }}
