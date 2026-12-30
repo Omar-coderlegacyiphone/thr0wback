@@ -146,3 +146,4 @@ GPL-3.0. Free forever. If you change it and share your copy, it has to stay free
 <!-- scanner test: one harmless line -->
 <!-- second harmless line -->
 <!-- third harmless line -->
+<!-- fourth harmless line -->
