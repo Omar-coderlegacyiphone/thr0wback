@@ -67,6 +67,7 @@ int main(int argc, char **argv) {
 	            {"go2", IOS3_BOOT, "go2"},         {"prep2", IOS3_BOOT, "prep2"},
 	            {"install1", IOS3_BOOT, "install1"}, {"erase1", IOS3_BOOT, "erase1"}, {"status1", IOS3_BOOT, "status1"}, {"go1", IOS3_BOOT, "go1"}, /* 2.61: iOS 1.0, a test; 2.67: go1 */
 	            {"installp", IOS3_BOOT, "installp"}, {"erasep", IOS3_BOOT, "erasep"}, {"statusp", IOS3_BOOT, "statusp"}, {"gop", IOS3_BOOT, "gop"}, /* 2.98: the iPod */
+	            {"installx", IOS3_BOOT, "installx"}, {"erasex", IOS3_BOOT, "erasex"}, {"statusx", IOS3_BOOT, "statusx"}, {"gox", IOS3_BOOT, "gox"}, /* 3.0.8: Linux */
 	            {"buzz", GPUPROBE, "buzz"}, /* 3.0.3: a test of the buzzer and the speaker */
 	            {"ipas", IOS3_BOOT, "ipas"}, {"ipa-", IOS3_BOOT, NULL}, {"install-", IOS3_BOOT, NULL}, /* 2.79 (ipa-: ipa_word looks at all of it) */
 	            {NULL, NULL, NULL}};
@@ -77,7 +78,7 @@ int main(int argc, char **argv) {
 	int i, fd, max, old;
 	setvbuf(stdout, NULL, _IONBF, 0);
 	if (argc != 2) {
-		printf("thr0wback-run: one command: go, web, map, prep, space, install, erase, status, make, move, delay0, delay3, delay5, delay10, calm0, calm1, fast0, fast1, vib0, vib1, vib2, vib3, ipas, ipa-<number>-<3, 2, b or r>, install-<version>, install2, erase2, status2, make2, go2, prep2, install1, erase1, status1, go1, installp, erasep, statusp, gop, buzz, tool-info, tool-disk or "
+		printf("thr0wback-run: one command: go, web, map, prep, space, install, erase, status, make, move, delay0, delay3, delay5, delay10, calm0, calm1, fast0, fast1, vib0, vib1, vib2, vib3, ipas, ipa-<number>-<3, 2, b or r>, install-<version>, install2, erase2, status2, make2, go2, prep2, install1, erase1, status1, go1, installp, erasep, statusp, gop, installx, erasex, statusx, gox, buzz, tool-info, tool-disk or "
 		       "tool-log\n");
 		return 2;
 	}

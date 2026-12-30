@@ -1,0 +1,15 @@
+#!/bin/sh
+# the first program of the Linux in Thr0wback
+export PATH=/bin:/sbin:/usr/bin:/usr/sbin HOME=/home TERM=linux
+mount -t proc proc /proc
+mount -t sysfs sys /sys
+mount -t devtmpfs dev /dev 2>/dev/null
+mkdir -p /dev/pts /dev/shm
+mount -t devpts pts /dev/pts
+mount -t tmpfs tmp /tmp
+echo iphone4 > /proc/sys/kernel/hostname
+echo 3 > /proc/sys/kernel/printk
+if [ -b /dev/vda ]; then
+	mount -t ext4 -o noatime,commit=2 /dev/vda /home 2>/dev/null || echo "Your files' disk can't be opened: this time nothing is saved."
+fi
+exec /bin/busybox init

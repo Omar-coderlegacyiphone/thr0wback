@@ -1,0 +1,6 @@
+export PATH=/bin:/sbin:/usr/bin:/usr/sbin HOME=/home TERM=linux EDITOR=vi
+export PS1='\[\e[1;32m\]\w\[\e[0m\] # '
+alias ls='ls --color=auto' ll='ls -l'
+stty rows ${ROWS:-22} cols ${COLS:-53} 2>/dev/null
+cd /home
+if [ ! -e /tmp/.hi ]; then : > /tmp/.hi; cat /etc/motd; fi

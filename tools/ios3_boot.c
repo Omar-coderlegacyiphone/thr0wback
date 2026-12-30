@@ -315,7 +315,7 @@ extern launch_data_t launch_msg(const launch_data_t);
 extern int proc_kmsgbuf(void *buffer, uint32_t buffersize) __attribute__((weak_import));
 #endif
 
-#define VERSION   "0.1.176"
+#define VERSION   "0.1.178"
 #define PAGE      18                          /* report lines per screen */
 #define W         40                          /* screen width */
 #define SHIM_IN   "/usr/lib/thr0wback-pid1.dylib" /* in iOS 3 */
@@ -8788,18 +8788,18 @@ static void W_gpu(int inside) {
 	W_sgx_props();
 }
 
-static void W_pod(void) { /* (0.1.169) the iPod: its tests, and its last start */
+static void W_pod(void) { /* (0.1.169) the iPod, (0.1.178) Linux: the tests, and the last start */
 	static const char *const f[5][2] = {{"test.txt", "its tests"}, {"trace.txt", "its steps"}, {"boot.txt", "its last start"}, {"run.txt", "what it did, last start"}, {"show.txt", "its screen, last start"}};
 	static char t[60001];
 	char q[1100];
-	int i;
-	for (i = 0; i < 5; i++) {
+	int i, k;
+	for (k = 0; k < 2; k++) for (i = 0; i < 5; i++) {
 #ifdef TEST
-		snprintf(q, sizeof q, "%s/ipod/%s", inst_var ? inst_var : "/nowhere", f[i][0]);
+		snprintf(q, sizeof q, "%s/%s/%s", inst_var ? inst_var : "/nowhere", k ? "linux" : "ipod", f[i][0]);
 #else
-		snprintf(q, sizeof q, "/private/var/ipod/%s", f[i][0]);
+		snprintf(q, sizeof q, "/private/var/%s/%s", k ? "linux" : "ipod", f[i][0]);
 #endif
-		if (read_file(q, t, sizeof t) > 0) WF("\n== the iPod: %s (0.1.174) ==\n", f[i][1]), WA(t, strlen(t));
+		if (read_file(q, t, sizeof t) > 0) WF("\n== %s: %s (0.1.%d) ==\n", k ? "Linux" : "the iPod", f[i][1], k ? 178 : 174), WA(t, strlen(t));
 	}
 }
 static void web_text(const char *head, int inside) {
@@ -12453,22 +12453,30 @@ static int install_cmd(void) {
 static char pod_d[900];
 static const char *pod_root(void) { snprintf(pod_d, sizeof pod_d, "%s", inst_var ? inst_var : "/tmp"); return pod_d; }
 #define POD_BIN (getenv("TEST_REALPOD") ? getenv("TEST_REALPOD") : "/nowhere")
+#define LIN_BIN (getenv("TEST_LINUXBOX") ? getenv("TEST_LINUXBOX") : "/nowhere")
+#define LIN_SYS (getenv("TEST_LINUXSYS") ? getenv("TEST_LINUXSYS") : "/nowhere")
 #else
 static const char *pod_root(void) { return "/private/var"; }
 #define POD_BIN "/usr/libexec/thr0wback/realpod"
+#define LIN_BIN "/usr/libexec/thr0wback/linuxbox"
+#define LIN_SYS "/usr/libexec/thr0wback/linux"
 #endif
+/* (0.1.178) installx, erasex, statusx, gox: Linux, the same way: "linuxbox" is a pretend computer that a real Linux starts on (its
+ * kernel is only a file for that program; the phone's own kernel isn't touched). It comes with the app; its disk is in a folder. */
+static int lin;
+#define LIN_V "6.8"
 #define POD_NAME "iPod software 3.1.1"
 #define POD_PATH "/iPod/SBML/osx/bundles/061-2691.20060912.ipDcw/iPod_4.3.1.1.ipsw"
 #define POD_SIZE 2952848ull
 static const char *pod_p(int k, const char *name) { /* k: which of the few texts */
 	static char b[8][1100];
-	snprintf(b[k], sizeof b[k], "%s/ipod%s%s", pod_root(), name[0] ? "/" : "", name);
+	snprintf(b[k], sizeof b[k], "%s/%s%s%s", pod_root(), lin ? "linux" : "ipod", name[0] ? "/" : "", name);
 	return b[k];
 }
-static int pod_there(void) { return !access(pod_p(0, "software.bin"), R_OK) && !access(pod_p(0, "disk.img"), R_OK); }
+static int pod_there(void) { return lin ? !access(pod_p(0, "home.img"), R_OK) : !access(pod_p(0, "software.bin"), R_OK) && !access(pod_p(0, "disk.img"), R_OK); }
 static int pod_status(void) {
 	int in = pod_there();
-	printf("installed: %s\nversion: %s\ngetting: none\nroom: yes\nwork: no\nfree: %llu MB\nrunning: %s\ndelay: %d\ncalm: %d\nfast: %d\nvib: %d\ndevice: %s %s\n", in ? "yes" : "no", in ? "3.1.1" : "none",
+	printf("installed: %s\nversion: %s\ngetting: none\nroom: yes\nwork: no\nfree: %llu MB\nrunning: %s\ndelay: %d\ncalm: %d\nfast: %d\nvib: %d\ndevice: %s %s\n", in ? "yes" : "no", in ? (lin ? LIN_V : "3.1.1") : "none",
 	       var_free_mb(), inst_lock_get(0) ? "no" : "yes", delay_get(), calm_get(), fast_get(), vib_get(), dev_name(), dev_build());
 	return 0;
 }
@@ -12520,41 +12528,66 @@ static int pod_install(void) {
 	printf("INSTALLED: %s is in its folder.\nTest: done, not started on the screen yet.\nSend the report (Copy all in 1).\n", POD_NAME);
 	return 0;
 }
+static int lin_install(void) {
+	static char t[12001]; const char *mk[] = {LIN_BIN, "make", pod_p(1, ""), LIN_SYS, NULL}, *tr[] = {LIN_BIN, "try", pod_p(1, ""), LIN_SYS, "60", NULL};
+	unsigned long long need = 60; char *l, *e; int st, fd, ok;
+	printf("ios3_boot %s installx\n", VERSION);
+	signal(SIGHUP, SIG_IGN), signal(SIGPIPE, SIG_IGN);
+	if (!inst_lock_get(1)) return printf("NOT STARTED: it's already installing.\nWait a few minutes, then try again.\n"), 1;
+	if (access(LIN_BIN, X_OK) || access(LIN_SYS, X_OK)) return printf("NOT STARTED: linuxbox isn't there.\nReinstall Thr0wback in Cydia.\n"), 1;
+	if (!pod_there()) {
+		if (var_free_mb() < need) return printf("NOT STARTED: it needs %llu MB free.\n", need), 1;
+		printf("It makes a folder with Linux's disk\n(32 MB). Nothing is downloaded.\n");
+		if (!ask_yes()) return printf("Nothing done.\n"), 1;
+		if (mkdir(pod_p(1, ""), 0755) && errno != EEXIST) return printf("FAILED: can't make its folder: %s\n", strerror(errno)), 1;
+		printf("1. making its disk...\n");
+		if (run_tool(mk, NULL) || !pod_there()) return printf("FAILED: its disk wasn't made (see above).\n"), 1;
+	}
+	printf("2. starting it for a test (a minute\n   at most)...\n");
+	t[0] = 0, st = run_capture(tr, 90, t, sizeof t), ok = !st && strstr(t, "LINUX WORKS") != NULL;
+	for (l = t; *l; l = *e ? e + 1 : e) { e = l + strcspn(l, "\n"); if (e > l && strncmp(l, "LINUX WORKS", 11)) printf(" %.*s\n", (int)(e - l) > 300 ? 300 : (int)(e - l), l); }
+	if ((fd = open(pod_p(2, "test.txt"), O_WRONLY | O_CREAT | O_TRUNC, 0644)) >= 0) { char h[80]; snprintf(h, sizeof h, "ios3_boot %s (exit %d)\n", VERSION, st); (void)write_all(fd, h, strlen(h)), (void)write_all(fd, t, strlen(t)), (void)fsync(fd), close(fd); }
+	if (!ok) return printf("FAILED: Linux didn't start in the test.\nSend the report (Copy all in 1).\n"), 1;
+	printf("INSTALLED: Linux is in its folder.\nTest: done, it starts. Not started on the\nscreen yet.\n");
+	return 0;
+}
 static int pod_erase(void) {
 	const char *rm[] = {t_rm, "-rf", pod_p(1, ""), NULL};
-	printf("ios3_boot %s erasep\n", VERSION);
+	const char *who = lin ? "Linux" : "The iPod", *its = lin ? "Linux's" : "the iPod's";
+	printf("ios3_boot %s erase%s\n", VERSION, lin ? "x" : "p");
 	if (!inst_lock_get(1)) return printf("NOT STARTED: something is being installed\nright now. Wait for it to end.\n"), 1;
-	if (access(pod_p(0, ""), F_OK)) return printf("The iPod isn't on this phone: nothing to\ndelete.\n"), 0;
-	printf("It erases the iPod's folder and everything\nin it. Nothing else is changed.\n");
+	if (access(pod_p(0, ""), F_OK)) return printf("%s isn't on this phone: nothing to\ndelete.\n", who), 0;
+	if (lin && !pod_there() && access(pod_p(0, "test.txt"), F_OK) && access(pod_p(0, "home.img.new"), F_OK)) return printf("FAILED: %s isn't our Linux:\nnot touched.\n", pod_p(0, "")), 1;
+	printf("It erases %s folder and everything\nin it. Nothing else is changed.\n", its);
 	if (!ask_yes()) return printf("Nothing done.\n"), 1;
 	(void)run_tool(rm, NULL);
-	if (!access(pod_p(0, ""), F_OK)) return printf("FAILED: the iPod's folder is still there.\n"), 1;
-	printf("DELETED: the iPod is off this phone.\n");
+	if (!access(pod_p(0, ""), F_OK)) return printf("FAILED: %s folder is still there.\n", its), 1;
+	printf("DELETED: %s is off this phone.\n", lin ? "Linux" : "the iPod");
 	return 0;
 }
 static int pod_go(void) {
 	char pic[1100], fifo[1100], when[32];
-	const char *err = NULL;
+	const char *err = NULL, *who = lin ? "Linux" : "the iPod", *bin = lin ? LIN_BIN : POD_BIN;
 	int i, n, st = 0;
 	pid_t p = -1;
-	printf("ios3_boot %s gop\n", VERSION);
+	printf("ios3_boot %s go%s\n", VERSION, lin ? "x" : "p");
 	snprintf(pic, sizeof pic, "%s", pod_p(1, "picture.raw")), snprintf(fifo, sizeof fifo, "%s", pod_p(1, "touch.fifo"));
-	if (!pod_there()) err = "the iPod isn't installed";
+	if (!pod_there()) err = lin ? "Linux isn't installed" : "the iPod isn't installed";
 	else if (!inst_lock_get(1)) err = "something is being installed";
-	else if (access(POD_BIN, X_OK) || access(gpuprobe_bin, X_OK)) err = "realpod or gpuprobe isn't there";
+	else if (access(bin, X_OK) || access(gpuprobe_bin, X_OK)) err = lin ? "linuxbox or gpuprobe isn't there" : "realpod or gpuprobe isn't there";
 	else if ((n = get_jobs()) <= 0) err = "can't list iOS 4's programs (launchd)";
 	if (err) return printf("NOT STARTED: %s\nNothing was changed.\n", err), 1;
-	printf("This starts the iPod now:\n - iOS 4's %d programs stop\n - then the iPod comes on the screen\n - nothing on iOS 4 is changed\n"
-	       "Back to iOS 4: hold Home for 3 s, or\nPower + Home for 10 s.\n", n);
+	printf("This starts %s now:\n - iOS 4's %d programs stop\n - then %s comes on the screen\n - nothing on iOS 4 is changed\n"
+	       "Back to iOS 4: hold Home for 3 s, or\nPower + Home for 10 s.\n", who, n, who);
 	if (!ask_yes()) return printf("Nothing done.\n"), 1;
 	(void)unlink(pic), (void)unlink(fifo), (void)unlink(pod_p(2, "run.txt"));
 	if (mkfifo(fifo, 0600)) return printf("NOT STARTED: can't make its pipe: %s\nNothing was changed.\n", strerror(errno)), 1;
 	if ((logfd = open(pod_p(3, "boot.txt"), O_WRONLY | O_CREAT | O_TRUNC | O_APPEND, 0644)) < 0) return printf("NOT STARTED: can't write its log: %s\nNothing was changed.\n", strerror(errno)), 1;
 	t0 = time(NULL), stamp(when, sizeof when, t0);
-	L("started %s (%s): %s, in its folder\n", when, VERSION, POD_NAME);
+	L("started %s (%s): %s, in its folder\n", when, VERSION, lin ? "Linux " LIN_V : POD_NAME);
 	i = delay_get();
-	if (i) printf("Starting in %d s. See you in the iPod!\n", i);
-	else printf("Starting now. See you in the iPod!\n");
+	if (i) printf("Starting in %d s. See you in %s!\n", i, who);
+	else printf("Starting now. See you in %s!\n", who);
 	fflush(stdout);
 #ifndef TEST
 	if (i) sleep((unsigned)i);
@@ -12588,13 +12621,14 @@ static int pod_go(void) {
 #else
 		{ static proc_t_ pr[1024]; int n = snap(pr, 1024), q; for (q = 0; q < n; q++) m |= !strcmp(pr[q].name, "mediaserverd"), f |= !strcmp(pr[q].name, "notifyd"); }
 #endif
-		L("the iPod's buzz and click: iOS 4's sound program %s, notifyd %s (0.1.175)\n", m ? "on" : "NOT on", f ? "on" : "NOT on");
+		L("%s buzz and click: iOS 4's sound program %s, notifyd %s (0.1.175)\n", lin ? "Linux's" : "the iPod's", m ? "on" : "NOT on", f ? "on" : "NOT on");
 		remount_ro();
 #ifndef TEST
 		if (!(p = fork())) {
 			char vb[2] = {(char)('0' + vib_get()), 0}; /* (0.1.176) */
 			const char *a[] = {POD_BIN, "run", pod_p(1, ""), pic, fifo, pod_p(2, "run.txt"), vb, NULL};
-			execv(a[0], (char *const *)a);
+			const char *x[] = {LIN_BIN, "run", pod_p(1, ""), LIN_SYS, pic, fifo, pod_p(2, "run.txt"), NULL};
+			execv(lin ? x[0] : a[0], (char *const *)(lin ? x : a));
 			_exit(127);
 		}
 		if (!(show_pid = fork())) {
@@ -12605,13 +12639,13 @@ static int pod_go(void) {
 			execv(a[0], (char *const *)a);
 			_exit(127);
 		}
-		L("the iPod: pid %d, its screen: pid %d\n", (int)p, (int)show_pid);
+		L("%s: pid %d, its screen: pid %d\n", who, (int)p, (int)show_pid);
 		while (p > 0 && waitpid(p, &st, 0) < 0 && errno == EINTR) ;
 #else
-		L("(test: realpod run, gpuprobe show; the buzz: %d)\n", vib_get());
+		L("(test: %s run, gpuprobe show; the buzz: %d)\n", lin ? "linuxbox" : "realpod", vib_get());
 #endif
-		if (p > 0 && WIFSIGNALED(st)) L("%5ld end: the iPod: signal %d\n", (long)(time(NULL) - t0), WTERMSIG(st));
-		else L("%5ld end: the iPod: %d\n", (long)(time(NULL) - t0), p > 0 ? WEXITSTATUS(st) : 0);
+		if (p > 0 && WIFSIGNALED(st)) L("%5ld end: %s: signal %d\n", (long)(time(NULL) - t0), who, WTERMSIG(st));
+		else L("%5ld end: %s: %d\n", (long)(time(NULL) - t0), who, p > 0 ? WEXITSTATUS(st) : 0);
 		if (show_pid > 1) (void)kill(show_pid, SIGTERM), usleep(300000);
 	}
 	(void)unlink(pic);
@@ -12619,9 +12653,10 @@ static int pod_go(void) {
 	return 0;
 }
 static int pod_cmd(const char *c, char **argv) {
-	if (!strcmp(c, "statusp")) return pod_status();
+	lin = c[strlen(c) - 1] == 'x'; /* (0.1.178) */
+	if (!strncmp(c, "status", 6)) return pod_status();
 	self_update(argv);
-	return !strcmp(c, "installp") ? pod_install() : !strcmp(c, "erasep") ? pod_erase() : pod_go();
+	return !strncmp(c, "install", 7) ? (lin ? lin_install() : pod_install()) : !strncmp(c, "erase", 5) ? pod_erase() : pod_go();
 }
 
 int main(int argc, char **argv) {
@@ -12722,6 +12757,7 @@ int main(int argc, char **argv) {
 	    strcmp(cmd, "status2") && strcmp(cmd, "install2") && strcmp(cmd, "erase2") && strcmp(cmd, "make2") && strcmp(cmd, "go2") &&
 	    strcmp(cmd, "prep2") && strcmp(cmd, "go1") && strcmp(cmd, "status1") && strcmp(cmd, "install1") && strcmp(cmd, "erase1") &&
 	    strcmp(cmd, "installp") && strcmp(cmd, "erasep") && strcmp(cmd, "statusp") && strcmp(cmd, "gop") &&
+	    strcmp(cmd, "installx") && strcmp(cmd, "erasex") && strcmp(cmd, "statusx") && strcmp(cmd, "gox") &&
 	    (strncmp(cmd, "install-", 8) || !(ver_want = ver_find(cmd + 8, strlen(cmd + 8))))) {
 		printf("Usage: ios3_boot (a report; ios3_boot p2, p3 ... for the next pages)\n"
 		       "       ios3_boot web (all of it at once, on another phone)\n"
@@ -12743,6 +12779,7 @@ int main(int argc, char **argv) {
 		       "       ios3_boot install2, erase2, status2, prep2, go2 (the same for iOS 2.2.1, in a folder)\n"
 		       "       ios3_boot install1, erase1, status1, go1 (the same for iOS 1.0, in a folder)\n"
 		       "       ios3_boot installp, erasep, statusp, gop (the same for an iPod's software, in a folder)\n"
+		       "       ios3_boot installx, erasex, statusx, gox (the same for Linux, in a folder)\n"
 		       "       ios3_boot install-<version> (any iPhone version from 1.0 to 3.1.3, each in its own folder)\n");
 		return 1;
 	}
@@ -12752,7 +12789,8 @@ int main(int argc, char **argv) {
 		return 1;
 	}
 #endif
-	if (!strcmp(cmd, "installp") || !strcmp(cmd, "erasep") || !strcmp(cmd, "statusp") || !strcmp(cmd, "gop")) return pod_cmd(cmd, argv); /* (0.1.169) the iPod */
+	if (!strcmp(cmd, "installp") || !strcmp(cmd, "erasep") || !strcmp(cmd, "statusp") || !strcmp(cmd, "gop") ||
+	    !strcmp(cmd, "installx") || !strcmp(cmd, "erasex") || !strcmp(cmd, "statusx") || !strcmp(cmd, "gox")) return pod_cmd(cmd, argv); /* (0.1.169) the iPod; (0.1.178) Linux */
 	/* (before the 1 at the end is taken as iOS 1's) */
 	if (!strncmp(cmd, "calm", 4)) return calm_cmd(cmd + 4); /* (0.1.161) */
 	if (!strncmp(cmd, "fast", 4)) return fast_cmd(cmd + 4); /* (0.1.162) */

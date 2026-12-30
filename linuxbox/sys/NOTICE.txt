@@ -1,0 +1,27 @@
+What's in this folder, and whose it is
+
+Image       Linux 6.8 (Ubuntu's linux-source-6.8.0), not changed. GNU GPL version 2. (C) Linus Torvalds and many others.
+initrd.gz   BusyBox 1.36.1, not changed. GNU GPL version 2. (C) Erik Andersen, Rob Landley, Denys Vlasenko and others.
+            Lua 5.4.6, not changed. MIT License. (C) 1994-2023 Lua.org, PUC-Rio.
+            Both have musl 1.2.5's C library in them. MIT License. (C) 2005-2020 Rich Felker and others.
+            snake, guess.lua and the start files: Thr0wback's own, GNU GPL version 3.
+home.pack   An empty disk (ext4), made by mkfs.ext4.
+linuxbox.dtb  The list of the pretend computer's parts, Thr0wback's own.
+
+The program that runs it (linuxbox) is Thr0wback's own, GNU GPL version 3. Its letters are made from Terminus Font,
+(c) 2010 Dimitar Toshkov Zhekov, SIL Open Font License 1.1.
+
+The source of all of it: how it's built, step by step, with every setting, is in linuxbox/sys/build.sh in
+https://github.com/Omar-coderlegacyiphone/thr0wback
+It gets Linux, BusyBox, Lua and musl from Ubuntu's archive (24.04). Can't get one of them any more? Open an issue there.
+No warranty.
+
+MIT License (Lua, musl): Permission is hereby granted, free of charge, to any person obtaining a copy of this software and
+associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the
+rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to
+whom the Software is furnished to do so, subject to the following conditions: The above copyright notice and this permission
+notice shall be included in all copies or substantial portions of the Software. THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY
+OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE
+AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,
+WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.

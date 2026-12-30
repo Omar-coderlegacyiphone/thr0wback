@@ -76,7 +76,7 @@ static int ver_word(const char *c) {
     char *h = strdup([helper fileSystemRepresentation]), *c = strdup(cmd);
     const char *in = (!strcmp(cmd, "go") || !strcmp(cmd, "prep") || !strcmp(cmd, "install") || !strcmp(cmd, "erase") ||
                           !strcmp(cmd, "make") || !strcmp(cmd, "move") || !strcmp(cmd, "install2") || !strcmp(cmd, "erase2") || !strcmp(cmd, "make2") ||
-                          !strcmp(cmd, "go2") || !strcmp(cmd, "go1") || !strcmp(cmd, "prep2") || !strcmp(cmd, "install1") || !strcmp(cmd, "erase1") || !strcmp(cmd, "installp") || !strcmp(cmd, "erasep") || !strcmp(cmd, "gop") || ver_word(cmd))
+                          !strcmp(cmd, "go2") || !strcmp(cmd, "go1") || !strcmp(cmd, "prep2") || !strcmp(cmd, "install1") || !strcmp(cmd, "erase1") || !strcmp(cmd, "installp") || !strcmp(cmd, "erasep") || !strcmp(cmd, "gop") || !strcmp(cmd, "installx") || !strcmp(cmd, "erasex") || !strcmp(cmd, "gox") || ver_word(cmd))
                          ? "yes\n" : NULL; /* asked in the page first (install: its button) */
     if (!h || !c) {
         free(h), free(c);
@@ -100,7 +100,7 @@ static int ver_word(const char *c) {
 - (BOOL)webView:(UIWebView *)webView shouldStartLoadWithRequest:(NSURLRequest *)request navigationType:(UIWebViewNavigationType)type {
     static const char *const cmds[] = {"go",        "web",       "map",      "prep",    "space", "tool-info",
                                        "tool-disk", "tool-log",  "install",  "erase",   "status", "make", "move", "delay0", "delay3", "delay5", "delay10", "calm0", "calm1", "fast0", "fast1", "vib0", "vib1", "vib2", "vib3", "ipas", "install2", "erase2", "status2", "make2", "go2", "prep2",
-                                       "install1", "erase1", "status1", "go1", "installp", "erasep", "statusp", "gop", "buzz", NULL}; /* 3.0.3: buzz; 2.61: iOS 1.0, a test; 2.67: go1; 2.98: the iPod */
+                                       "install1", "erase1", "status1", "go1", "installp", "erasep", "statusp", "gop", "installx", "erasex", "statusx", "gox", "buzz", NULL}; /* 3.0.8: x: Linux; 3.0.3: buzz; 2.61: iOS 1.0, a test; 2.67: go1; 2.98: the iPod */
     NSURL *u = [request URL];
     NSString *scheme = [[u scheme] lowercaseString];
     const char *what, *q;
