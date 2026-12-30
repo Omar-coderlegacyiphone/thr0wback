@@ -706,7 +706,7 @@ html,body{height:100%;margin:0;padding:0;background:#1c1d1f;overflow:hidden;-web
   tap($("r_set"),function(){ if(!busy)navTo("s"); });
   tap($("r_info"),function(){ if(start("tool-info","x"))working("x_status","Looking at the phone"); });
   tap($("r_disk"),function(){ if(start("tool-disk","x"))working("x_status","Looking at the disk"); });
-  tap($("r_buzz"),function(){ if(start("buzz","x"))working("x_status","Feel and listen (15 s)"); }); /* 3.0.3 */
+  tap($("r_buzz"),function(){ if(start("buzz","x"))working("x_status","Feel and listen (30 s)"); }); /* 3.0.3 */
   tap($("r_log"),function(){ if(start("tool-log","x"))working("x_status","Reading the test log"); });
   tap($("x_done"),function(){
     if(busy==="web"||busy==="map")send("stop");
