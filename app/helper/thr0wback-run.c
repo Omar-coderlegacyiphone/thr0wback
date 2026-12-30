@@ -24,6 +24,7 @@
 
 #ifndef IOS3_BOOT
 #define IOS3_BOOT "/usr/bin/ios3_boot"
+#define GPUPROBE "/usr/libexec/thr0wback/gpuprobe" /* 3.0.3: the buzzer and the speaker */
 #endif
 #ifndef OLD_TOOL
 #define OLD_TOOL "/usr/bin/thr0wback"
@@ -65,6 +66,7 @@ int main(int argc, char **argv) {
 	            {"go2", IOS3_BOOT, "go2"},         {"prep2", IOS3_BOOT, "prep2"},
 	            {"install1", IOS3_BOOT, "install1"}, {"erase1", IOS3_BOOT, "erase1"}, {"status1", IOS3_BOOT, "status1"}, {"go1", IOS3_BOOT, "go1"}, /* 2.61: iOS 1.0, a test; 2.67: go1 */
 	            {"installp", IOS3_BOOT, "installp"}, {"erasep", IOS3_BOOT, "erasep"}, {"statusp", IOS3_BOOT, "statusp"}, {"gop", IOS3_BOOT, "gop"}, /* 2.98: the iPod */
+	            {"buzz", GPUPROBE, "buzz"}, /* 3.0.3: a test of the buzzer and the speaker */
 	            {"ipas", IOS3_BOOT, "ipas"}, {"ipa-", IOS3_BOOT, NULL}, {"install-", IOS3_BOOT, NULL}, /* 2.79 (ipa-: ipa_word looks at all of it) */
 	            {NULL, NULL, NULL}};
 	static char *const env[] = {"PATH=/usr/bin:/bin:/usr/sbin:/sbin", "HOME=" HOME_DIR, "USER=root", "LOGNAME=root",
@@ -74,7 +76,7 @@ int main(int argc, char **argv) {
 	int i, fd, max, old;
 	setvbuf(stdout, NULL, _IONBF, 0);
 	if (argc != 2) {
-		printf("thr0wback-run: one command: go, web, map, prep, space, install, erase, status, make, move, delay0, delay3, delay5, delay10, calm0, calm1, fast0, fast1, ipas, ipa-<number>-<3, 2, b or r>, install-<version>, install2, erase2, status2, make2, go2, prep2, install1, erase1, status1, go1, installp, erasep, statusp, gop, tool-info, tool-disk or "
+		printf("thr0wback-run: one command: go, web, map, prep, space, install, erase, status, make, move, delay0, delay3, delay5, delay10, calm0, calm1, fast0, fast1, ipas, ipa-<number>-<3, 2, b or r>, install-<version>, install2, erase2, status2, make2, go2, prep2, install1, erase1, status1, go1, installp, erasep, statusp, gop, buzz, tool-info, tool-disk or "
 		       "tool-log\n");
 		return 2;
 	}
@@ -101,6 +103,7 @@ int main(int argc, char **argv) {
 	}
 	if (access(cmds[i].prog, X_OK)) {
 		if (old) printf("The old Thr0wback tool isn't on this phone.\n");
+		else if (!strcmp(cmds[i].prog, GPUPROBE)) printf("The buzz test isn't installed.\nIn Cydia, reinstall Thr0wback.\n"); /* 3.0.3 */
 		else printf("ios3_boot isn't installed.\nIn Cydia, reinstall Thr0wback.\n");
 		return 127;
 	}

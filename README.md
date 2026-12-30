@@ -5,7 +5,7 @@
 Apple never made these for the iPhone 4. Thr0wback starts them anyway: pick one, then slide to start. To go back
 to iOS 4, hold Power and Home for 10 seconds.
 
-Made by Omar. Free, and still a beta. This page is about version **3.0.2**
+Made by Omar. Free, and still a beta. This page is about version **3.0.3**
 ([what's new](https://omar-coderlegacyiphone.github.io/Cydia-repo/thr0wback.html)).
 
 ## Warning: the screen can flash
@@ -61,6 +61,7 @@ The others can be installed, but nobody has started them on a phone yet. They ma
 **A real iPod's own software** (3.1.1, 2004's black and white iPod) goes in a folder too. On an iPhone 4 its menus, its click wheel and the game Brick work.
 Its code runs on the iPhone's own chip. Only the parts an iPhone doesn't have are pretend.
 Its software skips the start of the wheel; 3.0.1's test found the step, and since 3.0.2 that's built in.
+New in 3.0.3 and not tried on a phone yet: Tools has a **Buzz & sound test** for the iPod's next step (short buzzes, and clicks from the speaker or the earphones).
 
 ## Styles and Settings
 
@@ -114,7 +115,7 @@ The startup files, the kernel and the baseband aren't changed.
   - `pid1shim.c`: lets iOS 3's launchd run next to iOS 4's
   - `ios3_disk.c`, `ios2_disk.c`, `decrypt_rootfs.c`, `unpack_ios3.c`: the install steps
   - `sb1.c`: iOS 1's helper (screen, touch, buttons)
-  - `gpuprobe.c`: shows iOS 1's picture on the screen, redraws iOS 3's (the test), and tests the screen
+  - `gpuprobe.c`: shows iOS 1's picture on the screen, redraws iOS 3's (the test), tests the screen, and the buzz and sound test (3.0.3)
   - `ios2glue/`: builds the helpers for iOS 2, iOS 1 and iOS 3.0
 - `app/`: the Thr0wback app
   - `styles/draw.js`: draws the styles' pictures and backgrounds

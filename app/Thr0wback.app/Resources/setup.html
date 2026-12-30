@@ -171,8 +171,8 @@ html,body{height:100%;margin:0;padding:0;background:#1c1d1f;overflow:hidden;-web
 #x_rows .rs,#x_rows2 .rs{top:21px;font-size:11px}
 #x_rows .chev,#x_rows2 .chev{top:9px}
 #x_rows .row,#x_rows2 .row{height:29px} /* 2.14: five rows in Extras (iOS 2 too); 2.79: in Tools too */
-#x_rows .row,#x_rows3 .row{height:27px} /* 2.88: six */
-#x_rows,#x_rows3{top:53px} #x_rows .rs,#x_rows3 .rs{top:16px}
+#x_rows .row,#x_rows2 .row,#x_rows3 .row{height:27px} /* 2.88: six; 3.0.3: six in Tools too */
+#x_rows,#x_rows2,#x_rows3{top:53px} #x_rows .rs,#x_rows2 .rs,#x_rows3 .rs{top:16px}
 #x_page.sets #x_box{top:278px;height:150px} /* 2.91: eight rows in Settings */
 #x_rows3 .rt{top:1px;font-size:15px}
 #x_rows3 .rs{font-size:10px}
@@ -288,6 +288,7 @@ html,body{height:100%;margin:0;padding:0;background:#1c1d1f;overflow:hidden;-web
    <div class="row first" id="r_web"><div class="rt">Send report</div><div class="rs">what iOS 3 did, to paste in the chat</div><div class="chev">&rsaquo;</div></div>
    <div class="row" id="r_info"><div class="rt">Phone info</div><div class="rs">the phone, its disks and tools</div><div class="chev">&rsaquo;</div></div>
    <div class="row" id="r_disk"><div class="rt">Disk</div><div class="rs">free space and the disk's parts</div><div class="chev">&rsaquo;</div></div>
+   <div class="row" id="r_buzz"><div class="rt">Buzz &amp; sound test</div><div class="rs">for the iPod: short buzzes and clicks</div><div class="chev">&rsaquo;</div></div>
    <div class="row" id="r_map"><div class="rt">Screen map</div><div class="rs">how iOS 3's screen code starts</div><div class="chev">&rsaquo;</div></div>
    <div class="row last" id="r_log"><div class="rt">Test log</div><div class="rs">the old tool's past tests</div><div class="chev">&rsaquo;</div></div>
   </div>
@@ -595,7 +596,7 @@ html,body{height:100%;margin:0;padding:0;background:#1c1d1f;overflow:hidden;-web
     }
   }
   function setRows(){
-    var ids=["r_ipa","r_share","r_web","r_map","r_prep","r_delay","r_del","r_new","r_set","r_info","r_disk","r_log","r_style","r_words","r_ask","r_bar","r_calm","r_fast","r_anim"], i;
+    var ids=["r_ipa","r_share","r_web","r_map","r_prep","r_delay","r_del","r_new","r_set","r_info","r_disk","r_buzz","r_log","r_style","r_words","r_ask","r_bar","r_calm","r_fast","r_anim"], i;
     for(i=0;i<ids.length;i++)cls($(ids[i]),"off",!!busy);
     cls($("x_done"),"off",busy==="prep"||busy==="erase"||/^ipa-/.test(busy||""));
     show("x_stop",busy==="web"||busy==="map");
@@ -705,6 +706,7 @@ html,body{height:100%;margin:0;padding:0;background:#1c1d1f;overflow:hidden;-web
   tap($("r_set"),function(){ if(!busy)navTo("s"); });
   tap($("r_info"),function(){ if(start("tool-info","x"))working("x_status","Looking at the phone"); });
   tap($("r_disk"),function(){ if(start("tool-disk","x"))working("x_status","Looking at the disk"); });
+  tap($("r_buzz"),function(){ if(start("buzz","x"))working("x_status","Feel and listen (15 s)"); }); /* 3.0.3 */
   tap($("r_log"),function(){ if(start("tool-log","x"))working("x_status","Reading the test log"); });
   tap($("x_done"),function(){
     if(busy==="web"||busy==="map")send("stop");
@@ -1245,6 +1247,7 @@ html,body{height:100%;margin:0;padding:0;background:#1c1d1f;overflow:hidden;-web
       if(cmd==="ipas"&&code===0){ ipasDone(); return; }
       if(/^ipa-/.test(cmd)&&code===0){ still("x_status",/-r$/.test(cmd)?ipaName+": taken out.":ipaName+" is in! Start that iOS to see it."); return; }
       if(/^ipa-/.test(cmd)&&/^FAILED/.test(why)){ still("x_status","Not imported (see below)."); return; }
+      if(cmd==="buzz"){ still("x_status","Done. Tell the chat what you felt and heard."); return; } /* 3.0.3 */
       if(cmd==="prep")still("x_status",code===0?"Done: iOS 3 is ready.":"Not done (see below). Take a photo of it.");
       else if(cmd==="erase"){ recheck=code===0; still("x_status",code===0?"Deleted. Tap Done to install iOS 3 again.":why?friendly(why):"Not done (see below). Take a photo of it."); }
       else if(url)still("x_status",code===0?"Stopped. Tap Send report again any time.":"Stopped.");
