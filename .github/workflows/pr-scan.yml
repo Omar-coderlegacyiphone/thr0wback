@@ -32,7 +32,7 @@ jobs:
           echo
 
           # Self-protect: refuse PRs that delete or touch the scanner / CODEOWNERS
-          for p in ".github/workflows/pr-scan.yml" ".github/CODEOWNERS"; do
+          for p in ".github/workflows/pr-scan.yml" ".github/workflows/claude-review.yml" ".github/CODEOWNERS"; do
             if echo "$CHANGED" | grep -qxF "$p"; then
               if [ ! -f "$p" ]; then
                 FAIL="$FAIL\n- \`$p\` was deleted. The scanner and CODEOWNERS can't be removed in a PR."

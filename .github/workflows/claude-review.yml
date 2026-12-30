@@ -1,0 +1,77 @@
+# Claude agent: reads every PR carefully and posts a review comment.
+# Needs secret ANTHROPIC_API_KEY on the repo (Settings -> Secrets).
+# Without the secret, this workflow silently skips. The pattern scanner
+# still runs in that case.
+
+name: Claude AI review
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+jobs:
+  check-secret:
+    runs-on: ubuntu-latest
+    outputs:
+      has-key: ${{ steps.check.outputs.has-key }}
+    steps:
+      - id: check
+        env:
+          KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: |
+          if [ -n "$KEY" ]; then
+            echo "has-key=true" >> $GITHUB_OUTPUT
+          else
+            echo "has-key=false" >> $GITHUB_OUTPUT
+            echo "No ANTHROPIC_API_KEY secret set. Skipping Claude review."
+          fi
+
+  review:
+    needs: check-secret
+    if: needs.check-secret.outputs.has-key == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: anthropics/claude-code-action@v1
+        with:
+          anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+          prompt: |
+            You are reviewing a pull request to Thr0wback, a tool that
+            runs real old iOS and old iPod software on a jailbroken
+            iPhone 4. Read every changed line carefully, then post one
+            review comment with your verdict.
+
+            Mark the PR as NOT SAFE if you see any of these:
+            - Any Apple firmware file (IPSW, decrypted osos, kernelcache,
+              img3, img4, dmg, ipa). The scanner catches obvious ones,
+              but check for anything suspicious.
+            - Activation bypass code (lockdownd patches,
+              iTunesHasConnected, hacktivation).
+            - Piracy helpers (free paid apps, IAP crackers, LocalIAP).
+            - Kernel patches or code that changes iOS 4's startup.
+            - Replacing /sbin/launchd or killing pid 1.
+            - CommCenter changes.
+            - Code that touches iOS 4's own disks from the iOS 1/2/3
+              chroot folders.
+            - Device IDs or Wi-Fi/phone names.
+            - Obvious malware patterns (reverse shells,
+              download-and-exec, obfuscated eval, miners, backdoors).
+            - Suspicious new dependencies or network calls.
+
+            Mark the PR as SAFE if the change looks helpful and clean:
+            new device support, bug fixes, better code, new styles, new
+            iOS versions, translations, docs.
+
+            If uncertain, mark REVIEW NEEDED and say what Omar should
+            check.
+
+            End your comment with one of:
+              VERDICT: SAFE
+              VERDICT: NOT SAFE
+              VERDICT: REVIEW NEEDED
