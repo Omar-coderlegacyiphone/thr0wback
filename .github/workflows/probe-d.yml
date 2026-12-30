@@ -1,0 +1,12 @@
+name: probe-d
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+permissions:
+  contents: read
+  pull-requests: write
+jobs:
+  p:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo hi
