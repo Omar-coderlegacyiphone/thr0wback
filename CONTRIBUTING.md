@@ -27,7 +27,7 @@ A few things keep Thr0wback free and safe, so I can't merge:
 - **Activation bypass**. Thr0wback doesn't do that; a user's own tool handles the activation screen.
 - **Piracy helpers** (free paid apps, IAP crackers).
 - **Kernel patches** or anything that changes iOS 4's startup. Only the old iOS folders change.
-- **Personal info** (real names besides "Omar", phone names, Wi-Fi names, device IDs).
+- **Personal info** (real names, phone names, Wi-Fi names, device IDs). Use a first name or a nickname.
 
 ## Questions?
 
