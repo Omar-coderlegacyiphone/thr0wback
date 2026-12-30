@@ -1,0 +1,13 @@
+# Step 1 of the scanner: only says "a PR came in". It decides nothing.
+# The real scan (pr-scan.yml) runs from main after this, so a PR can't change it.
+# If a PR breaks this file, the "scan" check never turns green: no merge.
+name: PR scan request
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+permissions: {}
+jobs:
+  request:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "PR came in, the scanner on main will check it."

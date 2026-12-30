@@ -1,31 +1,45 @@
 # Thr0wback PR scanner (antivirus + Apple firmware + bypass + .github lock).
-# pull_request_target: the scanner always comes from main, so a PR can't
-# switch it off by editing it. The PR's files are only read, never run.
+# Runs from main after "PR scan request", so a PR can't edit it to switch it off.
+# The PR's files are only read, never run. Sets the "scan" check on the PR.
 name: PR scanner
 on:
-  pull_request_target:
-    types: [opened, synchronize, reopened]
+  workflow_run:
+    workflows: [PR scan request]
+    types: [completed]
 
 permissions:
   contents: read
   pull-requests: write
+  statuses: write
 
 concurrency:
-  group: pr-scan-${{ github.event.pull_request.number }}
+  group: pr-scan-${{ github.event.workflow_run.head_sha }}
   cancel-in-progress: true
 
 jobs:
-  scan:
+  scanner:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    env:
+      GH_TOKEN: ${{ github.token }}
+      SHA: ${{ github.event.workflow_run.head_sha }}
     steps:
+      - name: Find the PR and mark the check as running
+        run: |
+          N=$(jq -r '.workflow_run.pull_requests[0].number // empty' "$GITHUB_EVENT_PATH")
+          [ -n "$N" ] || N=$(gh api "repos/$GITHUB_REPOSITORY/commits/$SHA/pulls" --jq '.[0].number // empty' 2>/dev/null)
+          [ -n "$N" ] || N=$(gh api "repos/$GITHUB_REPOSITORY/pulls?state=open&per_page=100" --jq ".[] | select(.head.sha == \"$SHA\") | .number" | head -1)
+          [ -n "$N" ] || { echo "No open PR for $SHA"; exit 1; }
+          echo "PR=$N" >> "$GITHUB_ENV"
+          gh api -X POST "repos/$GITHUB_REPOSITORY/statuses/$SHA" -f state=pending -f context=scan \
+            -f description="Scanning..." -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" > /dev/null
+
       - name: Get the scanner from main, and the PR's files as data only
-        env:
-          PR: ${{ github.event.pull_request.number }}
-          BASE_REF: ${{ github.event.pull_request.base.ref }}
         run: |
           git init -q .
-          git fetch -q --no-tags "https://github.com/$GITHUB_REPOSITORY" "+refs/heads/$BASE_REF:refs/base" "+refs/pull/$PR/head:refs/pr/head"
+          git fetch -q --no-tags "https://github.com/$GITHUB_REPOSITORY" "+refs/heads/main:refs/base" "+refs/pull/$PR/head:refs/pr/head"
+          [ "$(git rev-parse refs/pr/head)" = "$SHA" ] || git fetch -q --no-tags "https://github.com/$GITHUB_REPOSITORY" "$SHA"
+          git cat-file -e "$SHA^{commit}"
           git checkout -q refs/base
 
       - name: Get the antivirus and its newest virus list
@@ -36,16 +50,19 @@ jobs:
           ls /var/lib/clamav/ || true
 
       - name: Scan
-        run: bash .github/scan/scan.sh refs/base refs/pr/head "$RUNNER_TEMP/report.md"
-
-      - name: Put the answer on the PR
-        if: always()
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PR: ${{ github.event.pull_request.number }}
         run: |
-          R="$RUNNER_TEMP/report.md"
-          [ -s "$R" ] || printf '<!-- thr0wback-scanner -->\n### \xe2\x9a\xa0\xef\xb8\x8f Scanner could not finish\nSo the answer is no for now. Look at the Actions log, then re-run.\n' > "$R"
+          rc=0; bash .github/scan/scan.sh refs/base "$SHA" "$RUNNER_TEMP/report.md" || rc=$?
+          echo "$rc" > "$RUNNER_TEMP/rc"
+
+      - name: Put the answer on the PR and set the check
+        if: always()
+        run: |
+          R="$RUNNER_TEMP/report.md"; RC=$(cat "$RUNNER_TEMP/rc" 2>/dev/null || echo 9)
+          [ -s "$R" ] || printf '<!-- thr0wback-scanner -->\n### Scanner could not finish\nSo the answer is no for now. Look at the Actions log, then re-run.\n' > "$R"
+          URL="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          if [ "$RC" = 0 ]; then ST=success; D="Clean"; else ST=failure; D="Scanner said no"; fi
+          gh api -X POST "repos/$GITHUB_REPOSITORY/statuses/$SHA" -f state=$ST -f context=scan -f description="$D" -f target_url="$URL" > /dev/null
+          [ -n "${PR:-}" ] || exit 0
           python3 -c 'import json,sys; print(json.dumps({"body": open(sys.argv[1]).read()}))' "$R" > "$RUNNER_TEMP/body.json"
           OLD=$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR/comments" --paginate --jq '.[] | select(.user.type == "Bot" and (.body | contains("<!-- thr0wback-scanner -->"))) | .id' | head -1)
           if [ -n "$OLD" ]; then gh api -X PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$OLD" --input "$RUNNER_TEMP/body.json" > /dev/null
