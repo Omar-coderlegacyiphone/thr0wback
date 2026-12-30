@@ -25,8 +25,6 @@ Small is fine. One line is fine.
 ## What won't be merged
 
 - Apple's firmware files (the phone downloads those itself)
-- Activation bypass
-- Piracy helpers (free paid apps, IAP crackers)
 - Kernel patches or anything that changes iOS 4's startup
 - Malware of any kind
 - Finished programs, archives or binary files nobody can read. Send the source code; Omar builds it.
