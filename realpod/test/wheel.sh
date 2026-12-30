@@ -17,5 +17,5 @@ Q
 }
 one l40 "line 0, step 0, call 0, the wheel works" -DLINE=40 & one l36 "isn't heard yet" -DLINE=36 & one l63 "isn't heard yet" -DLINE=63 & one look "line 0, step 0, call 0, the wheel works" -DLINE=0 & one off "line -1, step 0, call 0, the wheel works" -DLINE=40 -DOFF & wait
 one gate "line 0, step [1-9a-f][0-9a-f]*, call 0, the wheel works" -DLINE=40 -DGATE=1 & one gate2 "line 0, step [1-9a-f][0-9a-f]*, call 0, the wheel works" -DLINE=40 -DGATE=1 -Os & one table "line .*, step 0, call [1-9a-f][0-9a-f]*, the wheel works" -DLINE=40 -DGATE=1 -DTABLE & wait
-one known "2, line 0, step 159af4, call 0, the wheel works" -DLINE=40 -DKNOWN & one needs "258, line 0, step 159af4, call 0, the wheel works" -DLINE=40 -DKNOWN -DNEEDS & one sleeps "2, line 0, step 159af4, call 0, the wheel works" -DLINE=40 -DKNOWN -DSLEEPS & wait
-cat "$O"/*/ok; echo "wheel: $(ls "$O"/*/ok | wc -l) of 11"
+one known "2, line 0, step 159af4, call 0, the wheel works" -DLINE=40 -DKNOWN & one needs "258, line 0, step 159af4, call 0, the wheel works" -DLINE=40 -DKNOWN -DNEEDS & one sleeps "2, line 0, step 159af4, call 0, the wheel works" -DLINE=40 -DKNOWN -DSLEEPS & one playoff "2, line 0, step 159af4, call 0, the wheel works" -DLINE=40 -DKNOWN -DPLAYOFF & wait
+cat "$O"/*/ok; echo "wheel: $(ls "$O"/*/ok | wc -l) of 12"

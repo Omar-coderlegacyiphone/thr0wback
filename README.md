@@ -5,7 +5,7 @@
 Apple never made these for the iPhone 4. Thr0wback starts them anyway: pick one, then slide to start. To go back
 to iOS 4, hold Power and Home for 10 seconds.
 
-Made by Omar. Free, and still a beta. This page is about version **3.0.6**
+Made by Omar. Free, and still a beta. This page is about version **3.0.7**
 ([what's new](https://omar-coderlegacyiphone.github.io/Cydia-repo/thr0wback.html)).
 
 ## Warning: the screen can flash
@@ -61,7 +61,7 @@ The others can be installed, but nobody has started them on a phone yet. They ma
 **A real iPod's own software** (3.1.1, 2004's black and white iPod) goes in a folder too. On an iPhone 4 its menus, its click wheel and the game Brick work.
 Its code runs on the iPhone's own chip. Only the parts an iPhone doesn't have are pretend.
 Its software skips the start of the wheel; 3.0.1's test found the step, and since 3.0.2 that's built in.
-Tools has a **Buzz & sound test**. On a phone (3.0.5): short buzzes work (iOS 4's long buzz, cut off short), and so does iOS 4's keyboard click. 3.0.6 puts them in the iPod: a short buzz when you press a button and when you let go (one buzz for a quick tap), and the iPod's own click as a sound. For this, iOS 4's sound program stays on while the iPod runs. Not tried on a phone yet.
+Tools has a **Buzz & sound test**. On a phone (3.0.5): short buzzes work (iOS 4's long buzz, cut off short), and so does iOS 4's keyboard click. 3.0.6 put them in the iPod: a short buzz when you press a button and when you let go (one buzz for a quick tap), and the iPod's own click as a sound. For this, iOS 4's sound program stays on while the iPod runs. On a phone, 3.0.6's buzz felt too long. 3.0.7 makes it shorter, and adds a setting (Settings, iPod buzz: Buttons, Swipe only, Both, Off). When you hold Home, the iPod now turns itself off first, so it can save its settings (it asked for its language at each start). Not tried on a phone yet.
 
 ## Styles and Settings
 

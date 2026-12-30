@@ -22,11 +22,12 @@
 #include <time.h>
 #include <unistd.h>
 #include "../podos/body.h"
-#define REALPOD_VERSION "0.7"
+#define REALPOD_VERSION "0.8"
 #define LX (SX + (SW - 3 * POD_W) / 2) /* its dots, three times as big, in the middle of the glass */
 #define LY (SY + (SH - 3 * POD_H) / 2)
 static const uint32_t shades[4] = {0xff161c20, 0xff5a686a, 0xff94a4a2, 0xffc6d6d0};
 static ipod_t *pod;
+static int vib = 1; /* (0.8) the buzz: 0 off, 1 the buttons, 2 the wheel (a swipe), 3 both */
 static volatile sig_atomic_t quit;
 static void on_term(int s) { (void)s; quit = 1; }
 static uint64_t real_us(void) { static struct timeval a; struct timeval n; gettimeofday(&n, NULL); if (!a.tv_sec) a = n; return (uint64_t)(n.tv_sec - a.tv_sec) * 1000000u + (uint64_t)n.tv_usec - (uint64_t)a.tv_usec; }
@@ -47,7 +48,7 @@ static void state(uint64_t us) {
 	    (unsigned)(d ? (n - was_n) / d : 0), (unsigned)(d ? (n - was_n) * 10 / d % 10 : 0), (unsigned)pod->ide.reads, (unsigned)pod->ide.wrote, (unsigned)pod->lcd.writes, dark, pod->lcd.r[1], pod->lcd.r[7]);
 	for (i = 0; i < 2; i++) say("  chip %d: at %x (from %x), status %x, asleep %x, irqs on %x %x\n", i, pod->cpu[i].r[15], pod->cpu[i].r[14], arm7_cpsr(&pod->cpu[i]), pod->ctl[i], pod->on[i][0], pod->on[i][1]);
 	{ char q[300]; fast_say(q, sizeof q); say("  %s\n", q); }
-	{ unsigned b, c; snd_count(&b, &c); say("  its speaker: asked %u times; on the iPhone: %u clicks, %u buzzes (0.7)\n", (unsigned)pod->clicks, c, b); }
+	{ char q[200]; snd_say(q, sizeof q); say("  its speaker: asked %u times; on the iPhone: %s; buzz way %d (0.8)\n", (unsigned)pod->clicks, q, vib); }
 	was_us = us, was_n = n;
 }
 static void unknown(void) {
@@ -57,7 +58,8 @@ static void unknown(void) {
 }
 
 /* ---------- the finger: the wheel, and its five buttons ---------- */
-static struct { int down, turned, key, sent; float last, all, pos; uint64_t at, up; } fg;
+static struct { int down, turned, key, sent; float last, all, pos, tick; uint64_t at, up; } fg;
+#define BUZZ_MS 30 /* (3.0.6's 60 felt too long on a phone) */
 static void keys(int k, int touch) { fg.sent = k; ipod_keys(pod, k, touch, (int)fg.pos); }
 static void finger(int kind, float x, float y, uint64_t us) {
 	float dx = x * W - WX, dy = y * H - WY, r = sqrtf(dx * dx + dy * dy), a = atan2f(dx, -dy);
@@ -65,7 +67,7 @@ static void finger(int kind, float x, float y, uint64_t us) {
 		if (r > WR + 24) return;
 		fg.down = 1, fg.turned = 0, fg.all = 0, fg.last = a, fg.at = us, fg.up = 0;
 		fg.key = r < WB ? POD_ACTION : fabsf(a) < 0.6f ? POD_MENU : fabsf(a) > 2.54f ? POD_PLAY : fabsf(a - 1.571f) < 0.5f ? POD_RIGHT : fabsf(a + 1.571f) < 0.5f ? POD_LEFT : 0;
-		if (fg.key == POD_ACTION) keys(POD_ACTION, 0), snd_buzz(us, 60); /* (0.7: a short buzz, like a real button) */
+		if (fg.key == POD_ACTION) { keys(POD_ACTION, 0); if (vib & 1) snd_buzz(us, SND_PRESS); } /* (0.8: a short buzz, like a real button) */
 		else { fg.pos = (a < 0 ? a + 6.2832f : a) * 96 / 6.2832f; if (fg.pos >= 96) fg.pos -= 96; keys(0, 1); }
 	} else if (kind == 2 && fg.down && fg.key != POD_ACTION && r > WB * 0.55f) {
 		float d = a - fg.last; if (d > 3.1416f) d -= 6.2832f; if (d < -3.1416f) d += 6.2832f;
@@ -73,11 +75,11 @@ static void finger(int kind, float x, float y, uint64_t us) {
 		if (!fg.turned && fg.all < 0.14f) return;
 		if (!fg.turned) { fg.turned = 1; if (fg.sent) return; }
 		fg.pos += d * 96 / 6.2832f; if (fg.pos >= 96) fg.pos -= 96; if (fg.pos < 0) fg.pos += 96;
+		fg.tick += fabsf(d) * 96 / 6.2832f; if (fg.tick >= 4) { fg.tick = 0; if (vib & 2) snd_buzz(us, SND_WHEEL); } /* (0.8) a swipe: a tick of a buzz, every 4 of its 96 steps */
 		keys(0, 1);
 	} else if (kind == 3 && fg.down) {
 		fg.down = 0;
-		if (fg.key == POD_ACTION || (fg.key && fg.sent)) snd_buzz(us, 60); /* let go: a short buzz (one longer one, if it was quick) */
-		else if (fg.key && !fg.turned) snd_buzz(us, 120); /* a wheel button: pressed and let go at once, so one buzz */
+		if ((vib & 1) && fg.key && (fg.key == POD_ACTION || fg.sent || !fg.turned)) snd_buzz(us, SND_LETGO); /* let go: a short buzz (none if it was a quick tap: one buzz) */
 		if (fg.key == POD_ACTION || fg.sent) { if (us - fg.at < 60000) fg.up = us + 60000; else keys(0, 0); } /* a very short tap: long enough for it to see */
 		else if (!fg.turned && fg.key) keys(fg.key, 1), fg.up = us + 90000;
 		else keys(0, 0);
@@ -85,7 +87,7 @@ static void finger(int kind, float x, float y, uint64_t us) {
 }
 static void finger_time(uint64_t us) {
 	if (fg.up && us >= fg.up) fg.up = 0, keys(0, 0);
-	if (fg.down && !fg.turned && fg.key && !fg.sent && us - fg.at > 450000) keys(fg.key, 1), snd_buzz(us, 60); /* held: its button is held too (and a buzz) */
+	if (fg.down && !fg.turned && fg.key && !fg.sent && us - fg.at > 450000) { keys(fg.key, 1); if (vib & 1) snd_buzz(us, SND_PRESS); } /* held: its button is held too (and a buzz) */
 }
 
 /* ---------- the picture ---------- */
@@ -295,7 +297,7 @@ static void on_crash(int sig, siginfo_t *si, void *u) {
 static int work(char **argv) {
 	typedef struct { uint32_t sign; int kind; float x, y; uint32_t ms; } rec_t; /* (gpuprobe.c's trec_t) */
 	const char *bad; int pic = -1, in = -1, disk = -1, starts = 1, k = 0; uint64_t us, base, home = 0, next = 0; static const int when[] = {2, 5, 10, 20, 40, 60, 90, 120, 180, 300, 600, 1200, 3600};
-	int run = !strcmp(argv[1], "run"), test = !run, called = 0, menu = 0, woke;
+	int run = !strcmp(argv[1], "run"), test = !run, called = 0, menu = 0, woke; uint64_t leave = 0; /* (0.8) */
 	{ static const int sg[] = {SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGTRAP, SIGABRT, SIGSYS}; struct sigaction sa; int i; memset(&sa, 0, sizeof sa); sa.sa_sigaction = on_crash, sa.sa_flags = SA_SIGINFO; for (i = 0; i < 7; i++) (void)sigaction(sg[i], &sa, NULL); }
 	signal(SIGTERM, on_term), signal(SIGPIPE, SIG_IGN);
 	if (run) {
@@ -307,7 +309,7 @@ static int work(char **argv) {
 	if (run) { uint32_t o[16]; if (pread(pic, o, 64, 0) == 64 && o[0] == hd[0]) hd[1] = o[1]; (void)put(pic, 0, H); } /* (its number goes on: gpuprobe sees a new one) */
 	if ((bad = start(&disk))) { say("can't start: %s\n", bad); log_save(); if (run) words(pic, "The iPod can't start", bad), sleep(8); return 1; }
 	say("switched on\n"); if (wl) (void)ring(wl);
-	if (run) { const char *q = snd_start(argv[2]); say("buzz and click: %s\n", q ? q : "ready"); }
+	if (run) { const char *q = snd_start(argv[2], BUZZ_MS); say("buzz and click: %s\n", q ? q : "ready"); }
 	log_save();
 	(void)real_us(); base = real_us();
 	while (!quit) {
@@ -315,13 +317,19 @@ static int work(char **argv) {
 		us = real_us();
 		while (in >= 0 && read(in, &v, sizeof v) == (ssize_t)sizeof v) {
 			if (v.sign != 0x48435554u) continue;
+			if (leave) continue; /* (0.8) it's turning off: its Play button is held */
 			if (v.kind >= 1 && v.kind <= 3 && v.x >= 0 && v.x <= 1 && v.y >= 0 && v.y <= 1) finger(v.kind, v.x, v.y, us);
 			else if (v.kind == 11 && v.x == 0x40) home = us; /* the Home button: held for 3 s it goes back to iOS 4 */
 			else if (v.kind == 13 && v.x == 0x40) home = 0;
 		}
 		if (call_at && !called && pod->t > 3000000) { static uint64_t was, seen; if (pod->lcd.writes > was + 400) was = pod->lcd.writes, seen = us; if (was && us - seen > 1000000) { called = 1; say("%u s: %x done from outside: %d\n", (unsigned)(us / 1000000), (unsigned)call_at, doit()); if (wl) (void)ring(wl); } }
-		finger_time(us), wheel_time(us), snd_time(us);
-		{ static uint64_t heard; if (pod->clicks < heard) heard = pod->clicks; if (pod->clicks != heard) heard = pod->clicks, snd_click(us); } /* (0.7) its little speaker */
+		finger_time(us), wheel_time(us);
+		{ static uint64_t heard; if (pod->clicks < heard) heard = pod->clicks; if (pod->clicks != heard) heard = pod->clicks, snd_click(us); } /* (0.8) its little speaker */
+		if (home && us - home > 3000000 && !leave && pod->lcd.writes > 2000 && !pod->stop) { /* (0.8) like a real one: Play held till it's off, so it saves its settings (the language...) */
+			say("Home held: the iPod turns off first (Play held), then back to iOS 4\n"); log_save();
+			memset(&fg, 0, sizeof fg); keys(POD_PLAY, 1); leave = us + 8000000; home = 0;
+		}
+		if (leave && us > leave) { say("%u s: it didn't turn off: back to iOS 4 all the same\n", (unsigned)(us / 1000000)); break; }
 		if (home && us - home > 3000000) { say("Home held: back to iOS 4\n"); break; }
 		if (us - base > pod->t + 200000) base = us - pod->t; /* too slow: the iPod's time goes slower, it isn't rushed after */
 		for (turns = 0; turns < 16 && !pod->stop && pod->t < us - base + 1000; turns++) { ipod_run(pod, 1000); if (real_us() - us > 15000) break; }
@@ -332,6 +340,7 @@ static int work(char **argv) {
 		if (run && !pod->stop && !(way & WAY_CABLE) && !menu && us - base > 14000000) { if (pod->lcd.writes > 2000) menu = 1; else say("%u s: no picture yet\n", (unsigned)(us / 1000000)), pod->stop = pod->reset = 1, way |= WAY_CABLE, snprintf(pod->why, sizeof pod->why, "again, with a charger"); }
 		if (!pod->stop) continue;
 		say("%u s: it stopped: %s\n", (unsigned)(us / 1000000), pod->why); state(us), unknown(), log_save();
+		if (leave) { say("it's off (its disk: %u written): back to iOS 4\n", (unsigned)pod->ide.wrote); break; } /* (0.8) */
 		if (run && pod->off) { /* like a real one: dark, till a finger comes */
 			rect(LX, LY, 3 * POD_W, 3 * POD_H, shades[3], shades[3]); (void)put(pic, 0, H); have_px = 0;
 			for (woke = home = 0; !quit && !woke; usleep(20000)) { while (read(in, &v, sizeof v) == (ssize_t)sizeof v) { if (v.sign != 0x48435554u) continue; if (v.kind == 1) woke = 1; else if (v.kind == 11 && v.x == 0x40) home = real_us(); else if (v.kind == 13 && v.x == 0x40) home = 0; } if (home && real_us() - home > 3000000) break; }
@@ -354,8 +363,9 @@ static void on_term2(int s) { (void)s; quit = 1; if (kid > 0) (void)kill(kid, SI
 int main(int argc, char **argv) {
 	int run = argc > 5 && !strcmp(argv[1], "run"), test = argc > 3 && !strcmp(argv[1], "try"), st = 0, k; const char *bad;
 	if (argc == 2 && !strcmp(argv[1], "direct")) return pod_direct(), 0;
-	if (argc < 3 || (!run && !test && strcmp(argv[1], "make"))) return printf("realpod make <folder> | run <folder> <picture> <pipe> <log> | try <folder> <seconds> | direct\n"), 2;
+	if (argc < 3 || (!run && !test && strcmp(argv[1], "make"))) return printf("realpod make <folder> | run <folder> <picture> <pipe> <log> [buzz 0-3] | try <folder> <seconds> | direct\n"), 2;
 	snprintf(soft, sizeof soft, "%s/software.bin", argv[2]), snprintf(dsk, sizeof dsk, "%s/disk.img", argv[2]), snprintf(way_f, sizeof way_f, "%s/way.txt", argv[2]);
+	if (run && argc > 6 && argv[6][0] >= '0' && argv[6][0] <= '3' && !argv[6][1]) vib = argv[6][0] - '0'; /* (0.8) the buzz way, from Settings */
 	if (!run && !test) { if ((bad = pod_disk(soft, dsk))) return printf("FAILED: %s (%s)\n", bad, strerror(errno)), 1; printf("its disk: made\n"); return 0; }
 	how = fast_can();
 	say("may memory be code here? %s\n", how == 2 ? "yes, and written any time" : how ? "yes, after it's written" : "no: the pretend chip does it");

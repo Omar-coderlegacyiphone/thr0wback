@@ -315,7 +315,7 @@ extern launch_data_t launch_msg(const launch_data_t);
 extern int proc_kmsgbuf(void *buffer, uint32_t buffersize) __attribute__((weak_import));
 #endif
 
-#define VERSION   "0.1.175"
+#define VERSION   "0.1.176"
 #define PAGE      18                          /* report lines per screen */
 #define W         40                          /* screen width */
 #define SHIM_IN   "/usr/lib/thr0wback-pid1.dylib" /* in iOS 3 */
@@ -380,6 +380,16 @@ static int fast_get(void) {
 	if (read(fd, &b, 1) != 1) b = '0';
 	close(fd);
 	return b == '1';
+}
+/* (0.1.176) the iPod's buzz, from Settings: 0 off, 1 the buttons (as in 3.0.6), 2 the wheel only (a swipe), 3 both */
+static const char *vib_file = "/private/var/root/thr0wback-vib.txt";
+static int vib_get(void) {
+	char b = '1';
+	int fd = open(vib_file, O_RDONLY);
+	if (fd < 0) return 1;
+	if (read(fd, &b, 1) != 1) b = '1';
+	close(fd);
+	return b >= '0' && b <= '3' ? b - '0' : 1;
 }
 /* the light in iOS 4 at go, gpuprobe's line: the helper starts iOS 2 and 3 with it. Calm: a fifth of what it can be at
  * most (over an eighth, or the helper takes its own). 1: made less */
@@ -10338,6 +10348,17 @@ static int calm_cmd(const char *n) {
 	return 0;
 }
 
+/* (0.1.176) vib0 to vib3 */
+static int vib_cmd(const char *n) {
+	int fd, ok;
+	if (n[0] < '0' || n[0] > '3' || n[1]) return printf("Usage: vib0, vib1, vib2 or vib3\n"), 1;
+	if ((fd = open(vib_file, O_WRONLY | O_CREAT | O_TRUNC, 0644)) < 0) return printf("FAILED: can't save it: %s\n", strerror(errno)), 1;
+	ok = !write_all(fd, n, 1) && !fsync(fd);
+	if (close(fd) || !ok) return printf("FAILED: can't save it.\n"), 1;
+	printf("vib: %d\n", vib_get());
+	return 0;
+}
+
 /* (0.1.162) fast0, fast1 */
 static int fast_cmd(const char *n) {
 	int fd = open(fast_file, O_WRONLY | O_CREAT | O_TRUNC, 0644), ok;
@@ -10363,6 +10384,7 @@ static int status_cmd(void) {
 	printf("delay: %d\n", delay_get()); /* (0.1.150) */
 	printf("calm: %d\n", calm_get()); /* (0.1.161) */
 	printf("fast: %d\n", fast_get()); /* (0.1.162) */
+	printf("vib: %d\n", vib_get()); /* (0.1.176) */
 	printf("device: %s %s\n", dev_name(), dev_build()); /* (0.1.159) */
 	if (!os2 && os3f && s2_ok && !w && inst_lock_get(0)) { /* (0.1.160) what iOS 3 left in the shared folder, back in iOS 4 */
 		shared_sync();
@@ -12446,8 +12468,8 @@ static const char *pod_p(int k, const char *name) { /* k: which of the few texts
 static int pod_there(void) { return !access(pod_p(0, "software.bin"), R_OK) && !access(pod_p(0, "disk.img"), R_OK); }
 static int pod_status(void) {
 	int in = pod_there();
-	printf("installed: %s\nversion: %s\ngetting: none\nroom: yes\nwork: no\nfree: %llu MB\nrunning: %s\ndelay: %d\ncalm: %d\nfast: %d\ndevice: %s %s\n", in ? "yes" : "no", in ? "3.1.1" : "none",
-	       var_free_mb(), inst_lock_get(0) ? "no" : "yes", delay_get(), calm_get(), fast_get(), dev_name(), dev_build());
+	printf("installed: %s\nversion: %s\ngetting: none\nroom: yes\nwork: no\nfree: %llu MB\nrunning: %s\ndelay: %d\ncalm: %d\nfast: %d\nvib: %d\ndevice: %s %s\n", in ? "yes" : "no", in ? "3.1.1" : "none",
+	       var_free_mb(), inst_lock_get(0) ? "no" : "yes", delay_get(), calm_get(), fast_get(), vib_get(), dev_name(), dev_build());
 	return 0;
 }
 static int pod_test(void) { /* what its two tests say goes to test.txt (the report) and, in short, on the screen */
@@ -12570,7 +12592,8 @@ static int pod_go(void) {
 		remount_ro();
 #ifndef TEST
 		if (!(p = fork())) {
-			const char *a[] = {POD_BIN, "run", pod_p(1, ""), pic, fifo, pod_p(2, "run.txt"), NULL};
+			char vb[2] = {(char)('0' + vib_get()), 0}; /* (0.1.176) */
+			const char *a[] = {POD_BIN, "run", pod_p(1, ""), pic, fifo, pod_p(2, "run.txt"), vb, NULL};
 			execv(a[0], (char *const *)a);
 			_exit(127);
 		}
@@ -12585,7 +12608,7 @@ static int pod_go(void) {
 		L("the iPod: pid %d, its screen: pid %d\n", (int)p, (int)show_pid);
 		while (p > 0 && waitpid(p, &st, 0) < 0 && errno == EINTR) ;
 #else
-		L("(test: realpod run, gpuprobe show)\n");
+		L("(test: realpod run, gpuprobe show; the buzz: %d)\n", vib_get());
 #endif
 		if (p > 0 && WIFSIGNALED(st)) L("%5ld end: the iPod: signal %d\n", (long)(time(NULL) - t0), WTERMSIG(st));
 		else L("%5ld end: the iPod: %d\n", (long)(time(NULL) - t0), p > 0 ? WEXITSTATUS(st) : 0);
@@ -12639,6 +12662,8 @@ int main(int argc, char **argv) {
 				snprintf(cf, sizeof cf, "%s/calm.txt", argv[1]), calm_file = cf;
 				static char ff[1024];
 				snprintf(ff, sizeof ff, "%s/fast.txt", argv[1]), fast_file = ff;
+				static char vf[1024];
+				snprintf(vf, sizeof vf, "%s/vib.txt", argv[1]), vib_file = vf;
 				static char pf[1024];
 				snprintf(pf, sizeof pf, "%s/pace.txt", argv[1]), pacelog = pf;
 			}
@@ -12693,7 +12718,7 @@ int main(int argc, char **argv) {
 	if (cmd[0] == 'p' && atoi(cmd + 1) > 0) return show_page(atoi(cmd + 1));
 	if (cmd[0] && strcmp(cmd, "prep") && strcmp(cmd, "go") && strcmp(cmd, "web") && strcmp(cmd, "map") && strcmp(cmd, "update") &&
 	    strcmp(cmd, "space") && strcmp(cmd, "status") && strcmp(cmd, "install") && strcmp(cmd, "erase") && strcmp(cmd, "make") && strcmp(cmd, "move") &&
-	    strcmp(cmd, "ipas") && !ipa_ok_cmd(cmd) && strcmp(cmd, "delay0") && strcmp(cmd, "delay3") && strcmp(cmd, "delay5") && strcmp(cmd, "delay10") && strcmp(cmd, "calm0") && strcmp(cmd, "calm1") && strcmp(cmd, "fast0") && strcmp(cmd, "fast1") &&
+	    strcmp(cmd, "ipas") && !ipa_ok_cmd(cmd) && strcmp(cmd, "delay0") && strcmp(cmd, "delay3") && strcmp(cmd, "delay5") && strcmp(cmd, "delay10") && strcmp(cmd, "calm0") && strcmp(cmd, "calm1") && strcmp(cmd, "fast0") && strcmp(cmd, "fast1") && strcmp(cmd, "vib0") && strcmp(cmd, "vib1") && strcmp(cmd, "vib2") && strcmp(cmd, "vib3") &&
 	    strcmp(cmd, "status2") && strcmp(cmd, "install2") && strcmp(cmd, "erase2") && strcmp(cmd, "make2") && strcmp(cmd, "go2") &&
 	    strcmp(cmd, "prep2") && strcmp(cmd, "go1") && strcmp(cmd, "status1") && strcmp(cmd, "install1") && strcmp(cmd, "erase1") &&
 	    strcmp(cmd, "installp") && strcmp(cmd, "erasep") && strcmp(cmd, "statusp") && strcmp(cmd, "gop") &&
@@ -12710,6 +12735,7 @@ int main(int argc, char **argv) {
 		       "       ios3_boot delay0, delay3, delay5, delay10 (seconds before an iOS starts)\n"
 		       "       ios3_boot calm0, calm1 (the old iOS starts with a weaker light: off, on)\n"
 		       "       ios3_boot fast0, fast1 (a test: finds which program makes iOS 3's screen flash)\n"
+		       "       ios3_boot vib0 to vib3 (the iPod's buzz: off, the buttons, the wheel, both)\n"
 		       "       ios3_boot ipas (lists the .ipa files), ipa-<number>-<3, 2, b: both, r: out> (imports one)\n"
 		       "       ios3_boot move (iOS 3 from #5 to a folder, asks first)\n"
 		       "       ios3_boot make (makes iOS 3's space, #5: ios3_disk make, asks first)\n"
@@ -12730,6 +12756,7 @@ int main(int argc, char **argv) {
 	/* (before the 1 at the end is taken as iOS 1's) */
 	if (!strncmp(cmd, "calm", 4)) return calm_cmd(cmd + 4); /* (0.1.161) */
 	if (!strncmp(cmd, "fast", 4)) return fast_cmd(cmd + 4); /* (0.1.162) */
+	if (!strncmp(cmd, "vib", 3)) return vib_cmd(cmd + 3); /* (0.1.176) */
 	if (!strcmp(cmd, "ipas")) return ipas_cmd(); /* (0.1.151) */
 	if (ipa_ok_cmd(cmd)) return ipa_cmd(cmd);
 	if (ver_want) { /* (0.1.154) install-<version> */

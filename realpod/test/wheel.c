@@ -1,7 +1,7 @@
 /* Runs inside the pretend iPod: a small menu that listens to the wheel on interrupt LINE (0: it only looks now and then), like a real one's software may. Its bar moves with the wheel. */
 typedef unsigned int u32;
 #define R(a) (*(volatile u32 *)(a))
-volatile u32 pos, had, ticks, gate, on;
+volatile u32 pos, had, ticks, gate, on, playoff;
 static void lcd(u32 a, u32 v) { R(a) = v >> 8 & 255; R(a) = v & 255; }
 static void reg(u32 r, u32 v) { lcd(0x70003008, r); lcd(0x70003010, v); }
 static void bar(u32 at) { for (u32 y = 0; y < 128; y++) { reg(0x11, y * 32); lcd(0x70003008, 0x12); for (int i = 0; i < 21; i++) lcd(0x70003010, y >= 32 + at && y < 44 + at ? 0xffff : 0); } }
@@ -9,6 +9,9 @@ static void wheel(void) {
 	u32 s, p;
 	if (!(R(0x7000c104) & 0x04000000)) return;
 	s = R(0x7000c140); R(0x7000c104) = R(0x7000c104) | 0x0c000000; R(0x7000c100) = 0x400a1f00;
+#ifdef PLAYOFF /* Play held: off, like a real one */
+	if ((s & 0x800000ff) == 0x8000001a && s & 0x800) playoff = 1;
+#endif
 	if ((s & 0x800000ff) != 0x8000001a || !(s & 0x40000000)) { had = 0; return; }
 #if defined GATE || defined KNOWN
 	if (!on) return;
@@ -36,7 +39,7 @@ void known_c(u32);
 #ifdef NEEDS /* it only starts with a charger */
 static int cable(void) { R(0x6000d008) = 4; return !(R(0x6000d038) & 4); }
 #endif
-#ifdef SLEEPS /* tells its power chip: off */
+#if defined SLEEPS || defined PLAYOFF /* tells its power chip: off */
 static void sleep_now(void) { R(0x7000c004) = 0x10; R(0x7000c00c) = 8; R(0x7000c010) = 1; R(0x7000c000) = 0x82; }
 #endif
 void main_c(void) {
@@ -72,6 +75,9 @@ void main_c(void) {
 #endif
 #ifdef SLEEPS
 		if (ticks > 500) sleep_now();
+#endif
+#ifdef PLAYOFF
+		if (playoff) sleep_now();
 #endif
 		if (pos / 2 % 80 != was) bar(was = pos / 2 % 80);
 	}
