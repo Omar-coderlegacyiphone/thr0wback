@@ -138,3 +138,7 @@ Read the report before you share it, and don't post it in public: it's a log fro
 
 Made by Omar with Claude, an AI by Anthropic, which wrote much of the code.
 Apple's firmware isn't in this repo. Not made or approved by Apple.
+
+## License
+
+GPL-3.0. Free forever. If you change it and share your copy, it has to stay free too. See `LICENSE`.
