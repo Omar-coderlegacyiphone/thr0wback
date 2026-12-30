@@ -60,7 +60,7 @@ The others can be installed, but nobody has started them on a phone yet. They ma
 
 **A real iPod's own software** (3.1.1, 2004's black and white iPod) goes in a folder too. On an iPhone 4 its menus, its click wheel and the game Brick work.
 Its code runs on the iPhone's own chip. Only the parts an iPhone doesn't have are pretend.
-Its software skips the start of the wheel; 3.0.1's test found the step, and since 3.0.2 that's built in (not tried on a phone yet without the test).
+Its software skips the start of the wheel; 3.0.1's test found the step, and since 3.0.2 that's built in.
 
 ## Styles and Settings
 
@@ -87,7 +87,7 @@ iOS 4. Delete a file on one side and it's gone on both. For iOS 3 only.
 
 Also good to know:
 
-- The iPod: its menus, the click wheel and Brick work (3.0.1, after its Test). It showed that it's charging without a cable: 3.0.2 should fix that, it isn't tried yet. Sound and music don't work yet.
+- The iPod: its menus, the click wheel and Brick work. The charging sign without a cable is gone (3.0.2). Sound and music don't work yet.
 - The screen can flash black in every old iOS (see the warning at the top).
 - The main chip draws the screen, not the graphics chip, so it's slower than iOS 4.
 - The phone doesn't really sleep in the old iOS, so it uses more battery.
