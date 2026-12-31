@@ -59,7 +59,7 @@
 #include <mach-o/nlist.h>
 #include <mach-o/dyld.h>
 
-#define VERSION   "0.1.177"
+#define VERSION   "0.1.180"
 #define MAX_LINES 240 /* (0.1.72: 140 before; the 32x8 picture and the memories too) */
 #define WORDS     96
 
@@ -1615,7 +1615,7 @@ static int show(const char *file, int secs, void *io, const char *pipe_, int cal
 	cfref s = NULL;
 	rect_t all;
 	struct timeval a, n;
-	int fd = -1, r, tok, i, pics = 0, sw = 0, bad = 0, first = 0, dot = -1, round = 60, mt = 0, need = 1, idle = 0, dk = 0, darks = 0;
+	int fd = -1, r, tok, i, pics = 0, sw = 0, bad = 0, first = 0, dot = -1, round = 60, mt = 0, need = 1, idle = 0, dk = 0, darks = 0, here = 0, gone = 0; /* here: iOS 1's picture is on the screen */
 	pthread_t th;
 	long lv, want;
 	out("show: gpuprobe %s: iOS 1's picture on the screen, for %d s (0: till the end)", VERSION, secs);
@@ -1665,17 +1665,22 @@ static int show(const char *file, int secs, void *io, const char *pipe_, int cal
 				}
 				(void)show_light(io, dk ? SHOW_DARK : want), round = 0;
 			}
+			if (nw && (hd[7] & 2)) { /* (0.1.180) SpringBoard stopped (ios3_boot says it): its last picture would look stuck. The dots, till it's back */
+				if (gone++ < 20) out("show: %ld s: SpringBoard stopped: the dots till it's back", (long)div_u((uint32_t)ms, 1000));
+				nw = 0, here = 0, wd = 0, dot = -1;
+			}
 			if (dk) nw = 0;
 			d = (int)div_u((uint32_t)ms, 500), d -= 3 * (int)div_u((uint32_t)d, 3);
-			if (nw == 2 && pics && hd[2] == wd) y0 = hd[8], y1 = hd[9];
-			else if (nw && pics && hd[2] == wd) nw = show_rows(p, was, hd[2], hd[3], hd[4], &y0, &y1);
+			if (nw == 2 && here && hd[2] == wd) y0 = hd[8], y1 = hd[9];
+			else if (nw && here && hd[2] == wd) nw = show_rows(p, was, hd[2], hd[3], hd[4], &y0, &y1);
 			else if (nw) wd = hd[2], y0 = 0, y1 = hd[3], memcpy(was, p, (size_t)hd[4] * hd[3]), dot = 9; /* (the first: all of it, on black) */
-			if (nw || (!pics && !dk && d != dot)) {
+			if (nw || (!here && !dk && d != dot)) {
 				need = 1;
 				if ((r = lock(s, 0, &seed)) && !bad++) out("show: lock: error %x", (unsigned)r);
 				if ((at = (uint32_t *)base(s))) {
 					if (nw) {
 						show_big(at, w, h, br, p, hd[2], hd[3], hd[4], hd[5], y0, y1);
+						here = 1;
 						if (!pics++) first = (int)div_u((uint32_t)ms, 1000), out("show: iOS 1's first picture is on the screen, after %d s (%ux%u, kind %x)", first, hd[2], hd[3], hd[5]);
 					} else show_dots(at, w, h, br, d), dot = d;
 				} else if (bad++ < 3) out("show: the screen's memory isn't here");

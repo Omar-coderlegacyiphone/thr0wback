@@ -315,7 +315,7 @@ extern launch_data_t launch_msg(const launch_data_t);
 extern int proc_kmsgbuf(void *buffer, uint32_t buffersize) __attribute__((weak_import));
 #endif
 
-#define VERSION   "0.1.179"
+#define VERSION   "0.1.180"
 #define PAGE      18                          /* report lines per screen */
 #define W         40                          /* screen width */
 #define SHIM_IN   "/usr/lib/thr0wback-pid1.dylib" /* in iOS 3 */
@@ -2165,6 +2165,18 @@ static int nx_fix(task_t t, int pid, thread_act_t th, int kind, int code, uint32
 	}
 	return nx_runs++, 1;
 }
+/* (0.1.180) iOS 1's SpringBoard stopped: gpuprobe show puts its three dots on the screen till the next one's first picture */
+static void sb1_gone(void) {
+	char q[1100];
+	uint32_t hd[16];
+	int fd;
+	if (in3(q, sizeof q, SB1_PIC) || (fd = open(q, O_RDWR)) < 0) return;
+	if (pread(fd, hd, sizeof hd, 0) == (ssize_t)sizeof hd && hd[0] == 0x53314254u) {
+		hd[7] = 2, hd[1] += 2 + (hd[1] & 1); /* (even: whole) */
+		(void)pwrite(fd, hd, sizeof hd, 0);
+	}
+	close(fd);
+}
 /* a crash waiting at the port: written down (the first two), then it goes on as always */
 static void xc_look(int ms) {
 	static int seen;
@@ -2193,6 +2205,7 @@ static void xc_look(int ms) {
 			xc_lock();
 			if (xc_going) {
 				pid = xc_name(rt, pid, nm, sizeof nm);
+				if (os1 && !strcmp(nm, "SpringBoard")) sb1_gone();
 				if (!xc_new(nm)) {
 					xc_unlock();
 					goto next;

@@ -23,6 +23,10 @@
  * screen black (LKPurpleServerSetScreenBlanked) and waits for an answer; that server has no screen, so SpringBoard stood
  * still for good. iOS 3 did the same (0.1.130). Now the question comes here: iOS 4's side makes the screen black and lit
  * again. The light, and the phone's sleep, are iOS 4's side's too: SpringBoard's own changes of them aren't passed on.
+ * (0.1.180) The slider could stay where it was: a finger that went up without a word (a lost one; or SpringBoard was busy
+ * for more touches than the list holds) never let go of it. Now the next touch lets go first, and an "up" always gets into
+ * the list. Touches from before SpringBoard's start aren't replayed. One stop in a touch doesn't turn touch off any more
+ * (three do). And SpringBoard hears that somebody is there, so it doesn't turn the screen off under a finger.
  * Every function is looked up by name here, so nothing missing in iOS 1 can stop it from loading.
  */
 #include <stdarg.h>
@@ -136,9 +140,10 @@ static void mark_save(void) {
 	k_close(fd);
 }
 static int never(char c) {
-	int i;
+	int i, n = 0;
+	char t = c == 'm' ? '1' : c == 'b' ? '2' : 0; /* (0.1.180: a touch or a button may stop it twice: it can be iOS 1's own stop) */
 	for (i = 0; i < mkn; i++)
-		if (mk[i] == c - 32) return 1;
+		if (mk[i] == c - 32 || (t && mk[i] == t && ++n > 2)) return 1;
 	return 0;
 }
 static void mark_load(void) {
@@ -149,9 +154,9 @@ static void mark_load(void) {
 	if (n < 0) n = 0;
 	for (i = mkn = 0; i < n; i++) {
 		char c = mk[i];
-		if (c >= 'a' && c <= 'z') note("SpringBoard stopped while the helper did \"%s\" last time: not again", c == 'h' ? "watch windows" : c == 'r' ? "layers' own drawing" : c == 'w' ? "our own drawing" : c == 'n' ? "names" : c == 't' ? "a drawing thread" : c == 'm' ? "touch" : c == 'b' ? "a button" : c == 'p' ? "a moving picture" : "?"), c = (char)(c - 32);
-		if (c >= 'A' && c <= 'Z') mk[mkn++] = c;
-		else if (c == '+') mk[mkn++] = c;
+		if (c >= 'a' && c <= 'z') note("SpringBoard stopped while the helper did \"%s\" last time: %s", c == 'h' ? "watch windows" : c == 'r' ? "layers' own drawing" : c == 'w' ? "our own drawing" : c == 'n' ? "names" : c == 't' ? "a drawing thread" : c == 'm' ? "touch" : c == 'b' ? "a button" : c == 'p' ? "a moving picture" : c == 'i' ? "somebody is there" : "?", c == 'm' || c == 'b' ? "3 times at most" : "not again"),
+			c = c == 'm' ? '1' : c == 'b' ? '2' : (char)(c - 32);
+		if ((c >= 'A' && c <= 'Z') || c == '+' || c == '1' || c == '2') mk[mkn++] = c;
 	}
 	mk[mkn++] = '+'; /* (one more start) */
 	mark_save();
@@ -455,10 +460,11 @@ static void names_all(void) {
 	static const char *const lw[] = {"ender", "isplay", "raw", "ontents", "ransform", "ublayers", "ontext", "idden", "pacity", "ackground", "resentation", "nimation", NULL};
 	static const char *const vw[] = {"ouse", "itTest", "vent", "ayer", "raw", "isplay", "ender", "indow", NULL};
 	static const char *const sw[] = {"vent", "utton", "indow", "ock", "ctivat", "isplay", "ouse", "ouch", "menuButton", NULL};
+	static const char *const iw[] = {"dle", "dim", "Dim", "lank", "Lock", "leep", "userEvent", NULL};
 	if (never('n')) return;
 	doing('n');
 	names_of("LKContext", NULL), names_of("LKLayer", lw), names_of("UIWindow", NULL), names_of("UIView", vw);
-	names_of("UIApplication", sw), names_of("SBUIController", sw);
+	names_of("UIApplication", sw), names_of("SBUIController", sw), names_of("SpringBoard", iw);
 	done();
 }
 
@@ -934,6 +940,33 @@ static void after(void) {
 		note("  %s at %d, %d, %dx%d, height %d, %s%d%%:%s", cname(isa(w[i])), (int)f[0], (int)f[1], (int)f[2], (int)f[3], (int)num(w[i], "windowLevel", 0), yes(l, "isHidden", 0) ? "hidden, " : "", (int)(num(l, "opacity", 1) * 100), b);
 	}
 }
+/* (0.1.180) the finger goes up: the view that had it hears it */
+static void let_go(void) {
+	id_ u = under;
+	under = NULL;
+	if (!u) return;
+	tell(u, "mouseUp:");
+	(void)F.send(u, S("release"));
+}
+/* (0.1.180) SpringBoard turns the screen off when no finger came for a while, and ours don't come its own way: it's told,
+ * once a second at most (only if it knows the word, with a yes or no after it) */
+static void somebody(void) {
+	static const char *const w = "resetIdleTimerAndUndim:";
+	static double last;
+	static int said;
+	double n = F.now();
+	id_ app;
+	method_ *m;
+	if (dark || never('i') || (last > 0 && n < last + 1)) return;
+	last = n;
+	if (said < 2) doing('i');
+	app = the_app();
+	m = app ? meth(app, w) : NULL;
+	if (m && !(m->types && m->types[0] == 'v' && (has(m->types, ":4c8") || has(m->types, ":4B8")))) m = NULL;
+	if (m) (void)F.send(app, S(w), 1);
+	if (said < 2) done();
+	if (!said++) note("%d s: the app is %s: it %s that somebody is there", (int)secs(), app ? cname(isa(app)) : "not found", m ? "hears" : "can't hear");
+}
 static int deliver(void) { /* on the main thread; how many */
 	rec_ v[64];
 	int i, n;
@@ -948,7 +981,15 @@ static int deliver(void) { /* on the main thread; how many */
 		int first = touches < 12;
 		if (v[i].kind > 10) { button((int)v[i].x, v[i].kind == 11); continue; }
 		if (never('m')) continue;
+		somebody();
 		if (v[i].kind == 1) {
+			if (under) { /* (0.1.180) its "up" never came */
+				static int said;
+				if (said++ < 5) note("%d s: touch %d never went up: let go now", (int)secs(), touches);
+				if (first) doing('m');
+				let_go();
+				if (first) done();
+			}
 			touches++;
 			if (first) doing('m');
 			find_under(x, y);
@@ -965,11 +1006,8 @@ static int deliver(void) { /* on the main thread; how many */
 			at_.x = x - win_x, at_.y = y - win_y;
 			if (v[i].kind == 2) tell(under, "mouseDragged:");
 			else {
-				id_ u = under;
-				under = NULL;
-				tell(u, "mouseUp:");
+				let_go();
 				if (touches <= 40) note("  up at %d, %d (moved %d, %d)", (int)x, (int)y, (int)(at_.x - down_.x), (int)(at_.y - down_.y));
-				(void)F.send(u, S("release"));
 			}
 		}
 		if (first) done();
@@ -977,9 +1015,15 @@ static int deliver(void) { /* on the main thread; how many */
 	return n;
 }
 static void *t_reader(void *x) { /* the pipe, on a thread of its own */
-	int fd = k_open(TOUCH, O_RDONLY), n, got = 0;
+	int fd = k_open(TOUCH, O_RDONLY | O_NONBLOCK), n, got = 0, old = 0;
 	rec_ v;
 	(void)x;
+	if (fd >= 0) { /* (0.1.180) what came before SpringBoard was there: not for it */
+		while (old < 4000 && k_read(fd, &v, sizeof v) == (int)sizeof v) old++;
+		k_close(fd);
+		if (old) note("touch: %d old ones left out", old);
+	}
+	fd = k_open(TOUCH, O_RDONLY);
 	if (fd < 0) { note("touch: can't open its pipe (%d)", fd); return NULL; }
 	note("touch: iOS 4's side is there");
 	while ((n = k_read(fd, &v, sizeof v)) == (int)sizeof v) {
@@ -988,6 +1032,7 @@ static void *t_reader(void *x) { /* the pipe, on a thread of its own */
 		pthread_mutex_lock(&qmx);
 		if (v.kind == 2 && qn && q[qn - 1].kind == 2) q[qn - 1] = v; /* (only the newest place) */
 		else if (qn < 64) q[qn++] = v;
+		else if (v.kind == 3 && q[63].kind < 3) q[63] = v; /* (0.1.180: full; but a finger that goes up is never lost) */
 		pthread_mutex_unlock(&qmx);
 	}
 	note("touch: the pipe ended (%d)", n);
