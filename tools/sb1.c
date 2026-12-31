@@ -29,6 +29,9 @@
  * (three do). And SpringBoard hears that somebody is there, so it doesn't turn the screen off under a finger.
  * (0.1.181) For the report: how long a touch takes iOS 1, what kinds of views are on the emergency screen, and it says
  * after 4 s that the main thread stands still (its notes were full by then before).
+ * (0.1.182) What the 0.1.181 report showed. The freeze: iOS 1 asks for Bluetooth each time its screen comes on, ours is off,
+ * and it tried for 10 s; now the answer (the same: none) comes at once. The number pad and Cancel: they look at an event's
+ * kind, and ours said 3001 (a later iOS's); iOS 1's are 1 down, 6 moved, 2 up. A lock knob left at the right end goes back.
  * Every function is looked up by name here, so nothing missing in iOS 1 can stop it from loading.
  */
 #include <stdarg.h>
@@ -779,7 +782,9 @@ static int t_chord(id_ e) { return e == fake ? 0 : ((int (*)(id_))gs[4].real)(e)
 static unsigned long long t_when(id_ e) { return e == fake ? F.stamp() : ((unsigned long long (*)(id_))gs[5].real)(e); }
 static float t_dx(id_ e) { return e == fake ? moved_x : ((float (*)(id_))gs[6].real)(e); }
 static float t_dy(id_ e) { return e == fake ? moved_y : ((float (*)(id_))gs[7].real)(e); }
-static int t_kind(id_ e) { return e == fake ? 3001 : ((int (*)(id_))gs[8].real)(e); }
+static int ev_kind = 1; /* (0.1.182) our event's kind, as iOS 1 has them: 1 a finger down, 6 moved, 2 all up; 1000 .. the buttons */
+static int kind_n; /* how often iOS 1 asked for it */
+static int t_kind(id_ e) { return e == fake ? kind_n++, ev_kind : ((int (*)(id_))gs[8].real)(e); }
 static gs_ gs[NGS] = {
     {"_GSEventGetLocationInWindow", (void *)t_loc, NULL}, {"_GSEventGetInnerMostPathPosition", (void *)t_in, NULL}, {"_GSEventGetOuterMostPathPosition", (void *)t_out, NULL},
     {"_GSEventGetClickCount", (void *)t_clicks, NULL}, {"_GSEventIsChordingHandEvent", (void *)t_chord, NULL}, {"_GSEventGetTimestamp", (void *)t_when, NULL},
@@ -821,6 +826,61 @@ static void gs_point(void) {
 	for (k = 0; k < NGS && !did; k++)
 		if (!gs[k].real) note("touch: iOS 1 has no %s", gs[k].name + 1);
 	did = n;
+}
+/* (0.1.182) a button's own word ("Cancel was tapped") goes through here: counted, and in the notes */
+static int acts;
+static void *real_act;
+static void t_act(id_ me, const char *s, const char *a, id_ to, id_ e) {
+	if (acts++ < 12) note("  %s says %s to %s", cname(isa(me)), a ? a : "nothing", to ? cname(isa(to)) : "nobody");
+	((void (*)(id_, const char *, const char *, id_, id_))real_act)(me, s, a, to, e);
+}
+static void hear_acts(void) {
+	static int once;
+	id_ c = F.cls("UIControl");
+	method_ *m;
+	if (once || !c) return;
+	once++;
+	m = F.imeth(c, S("sendAction:toTarget:forEvent:"));
+	note("buttons: their words: %s", m ? "heard" : "no way to hear them");
+	if (!m) return;
+	real_act = m->imp;
+	__sync_synchronize();
+	m->imp = (void *)(uintptr_t)t_act;
+	if (F.flush) F.flush(c);
+}
+/* a tapped button that says nothing by itself in half a second: its word is asked for, once */
+static id_ quiet;
+static int quiet_acts;
+static double quiet_at;
+static void tapped(id_ v) { /* v: under, before its mouseUp: */
+	id_ c = F.cls("UIControl");
+	float b[4];
+	id_ l = layer_of(v), up;
+	float x = at_.x, y = at_.y;
+	int i;
+	if (quiet || !real_act || !c || !kind(v, c) || !meth(v, "sendActionsForEvents:") || !yes(v, "hasOneOrMoreTargets", 0) || !yes(v, "isEnabled", 1)) return;
+	for (i = 0, up = v; up && up != under_win && i < 30; i++, up = ask(up, "superview")) { /* the finger, in v's own places */
+		float f[4];
+		if (floats(layer_of(up), "frame", f, 4) != 4) return;
+		x -= f[0], y -= f[1];
+	}
+	if (up != under_win || floats(l, "bounds", b, 4) != 4 || x < -10 || y < -10 || x >= b[2] + 10 || y >= b[3] + 10) return;
+	quiet = F.send(v, S("retain")), quiet_acts = acts, quiet_at = F.now() + .5;
+}
+static void still_quiet(void) {
+	id_ v = quiet, up;
+	int i;
+	if (!v || F.now() < quiet_at) return;
+	quiet = NULL;
+	if (acts == quiet_acts) {
+		for (i = 0, up = v; up && !(C_window && kind(up, C_window)) && i < 30; i++) up = ask(up, "superview");
+		if (up && i < 30) {
+			static int said;
+			if (said++ < 10) note("%d s: %s said nothing by itself: asked", (int)secs(), cname(isa(v)));
+			(void)F.send(v, S("sendActionsForEvents:"), 64); /* (up, inside it) */
+		}
+	}
+	(void)F.send(v, S("release"));
 }
 static void tell(id_ v, const char *what) { /* v, or the first view around it that knows the word */
 	static int slow;
@@ -902,6 +962,14 @@ static void find_under(float x, float y) {
 		if (!h || h == w[i]) {
 			id_ h2 = hit_own(l, x, y, 0);
 			if (h2) h = h2;
+		} else { /* (0.1.182) a button or pad lies on it that didn't say it's there: that one */
+			id_ c = F.cls("UIControl"), h2 = c && !kind(h, c) ? hit_own(l, x, y, 0) : NULL, u = h2;
+			for (j = 0; u && u != h && j < 30; j++) u = ask(u, "superview");
+			if (h2 && h2 != h && u == h && kind(h2, c) && yes(h2, "isEnabled", 1)) {
+				static int said;
+				if (said++ < 5) note("  %s didn't say it's there: taken", cname(isa(h2)));
+				h = h2;
+			}
 		}
 		if (!h || (h == w[i] && i + 1 < n)) continue; /* (an empty one on top) */
 		under = h, under_win = w[i], win_x = f[0], win_y = f[1];
@@ -934,6 +1002,7 @@ static void button(int which, int down) { /* the Home button; the power button (
 	if (!keys) doing('b');
 	app = the_app();
 	if (!keys) done();
+	ev_kind = k == 2 ? 1010 : down ? 1000 : 1001;
 	if (!app) {
 		if (!keys++) note("%d s: a button: the app isn't found", (int)secs());
 		return;
@@ -944,11 +1013,13 @@ static void button(int which, int down) { /* the Home button; the power button (
 		if (now - t_down > 7) return;
 		if (keys++ < 10) doing('b');
 		if (meth(app, nm[2])) (void)F.send(app, S(nm[2]), fake);
+		ev_kind = 1011;
 		if (meth(app, nm[3])) (void)F.send(app, S(nm[3]), fake);
 	} else {
 		if (keys++ < 10) doing('b');
 		if (meth(app, nm[down ? 0 : 1])) (void)F.send(app, S(nm[down ? 0 : 1]), fake);
 	}
+	ev_kind = 1;
 	/* (0.1.153) a button always brings a dark screen back, whatever SpringBoard says. Lit, and SpringBoard never says
 	 * anything about its screen: dark 3 s after the power button */
 	if (was) dark = 0, off_at = 0;
@@ -982,8 +1053,103 @@ static void let_go(void) {
 	id_ u = under;
 	under = NULL;
 	if (!u) return;
+	ev_kind = 2;
+	if (F.cls("UIControl")) tapped(u);
 	tell(u, "mouseUp:");
+	ev_kind = 1;
 	(void)F.send(u, S("release"));
+}
+/* (0.1.182) Bluetooth: iOS 1's own is off here. [BluetoothManager sharedInstance] tried for 10 s each time SpringBoard asked (at
+ * its start, and when the screen comes on), then gave nothing: now it gives nothing at once */
+static id_ t_noblue(id_ me, const char *s) {
+	static int n;
+	(void)me, (void)s;
+	if (n++ < 6) note("%d s: SpringBoard asks for Bluetooth: there's none, said at once", (int)secs());
+	return NULL;
+}
+static int t_nap(unsigned us) { /* MobileBluetooth's waits, if the class above isn't there yet */
+	static int n;
+	(void)us;
+	nap_us(++n < 2000 ? 2000 : 50000);
+	return 0;
+}
+static void no_wait(void) {
+	static int done_, naps;
+	id_ c = done_ ? NULL : F.cls("BluetoothManager");
+	method_ *m = c ? meth(c, "sharedInstance") : NULL;
+	uint32_t i, n;
+	if (done_) return;
+	if (m && m->types && m->types[0] == '@') {
+		done_ = 1;
+		m->imp = (void *)(uintptr_t)t_noblue;
+		__sync_synchronize();
+		if (F.flush) F.flush(c), F.flush(isa(c));
+		note("Bluetooth's wait: out");
+		return;
+	}
+	for (i = 0, n = _dyld_image_count(); i < n && !naps; i++)
+		if (has(_dyld_get_image_name(i), "MobileBluetooth")) naps = point(i, "_usleep", (void *)(uintptr_t)t_nap, NULL), note("Bluetooth's wait: %s", naps ? "short" : "not found");
+}
+/* the lock bar on the screen, its knob at the right end, and nobody touches it: iOS 1's own way puts it back. (After a real
+ * slide the bar is gone in less than a second) */
+static id_ lock_bar(id_ v, int deep) {
+	id_ su, b;
+	int i, n;
+	if (!v || deep > 5 || yes(layer_of(v), "isHidden", 0)) return NULL;
+	if (streq(cname(isa(v)), "TPBottomLockBar")) return v;
+	su = ask(v, "subviews");
+	for (n = su && meth(su, "count") ? (int)F.count(su) : 0, i = 0; i < n && i < 40; i++)
+		if ((b = lock_bar(F.at(su, i), deep + 1))) return b;
+	return NULL;
+}
+static void knob_back(double touched) {
+	static double next;
+	static int seen, times;
+	double t = F.now();
+	id_ w[24], b = NULL, su, k = NULL;
+	float f[4];
+	int i, n;
+	if (t < next || times > 30) return;
+	next = t + 1;
+	if (under || dark || t < touched + 1.5) { seen = 0; return; }
+	for (n = windows(w), i = 0; i < n && !b; i++)
+		if (streq(cname(isa(w[i])), "SBAlertWindow") || !F.cls("SBAlertWindow")) b = lock_bar(w[i], 0);
+	if (!b || floats(layer_of(b), "frame", f, 4) != 4 || f[0] < -2 || f[0] > 2) { seen = 0; return; }
+	su = ask(b, "subviews");
+	for (n = su && meth(su, "count") ? (int)F.count(su) : 0, i = 0; i < n && !k; i++)
+		if (streq(cname(isa(F.at(su, i))), "TPLockKnobView")) k = F.at(su, i);
+	if (!k || floats(layer_of(k), "frame", f, 4) != 4 || f[0] < 150) { seen = 0; return; }
+	if (seen++ < 2 || !meth(b, "relock")) return;
+	seen = 0;
+	if (times++ < 8) note("%d s: the knob stands at the right (%d), nobody there: back", (int)secs(), (int)f[0]);
+	(void)F.send(b, S("relock"));
+}
+/* (0.1.182) the clock stayed empty after the number screen: has it text (how many letters), and which words does iOS 1 know for it? */
+static int letters(id_ v, const char *what) {
+	id_ t = ask(v, what);
+	return t && meth(t, "length") ? (int)(uintptr_t)F.send(t, S("length")) : 0;
+}
+static void lcds(id_ v, int deep) {
+	id_ su, up;
+	float f[4] = {0, 0, 0, 0};
+	int i, n;
+	if (!v || deep > 5) return;
+	if (streq(cname(isa(v)), "TPLCDView")) {
+		up = ask(v, "superview"), (void)floats(layer_of(v), "frame", f, 4);
+		note("  the text field in %s at %d, %d: %d letters, below %d", up ? cname(isa(up)) : "nothing", (int)f[0], (int)f[1], letters(v, "text"), letters(v, "label"));
+		return;
+	}
+	su = ask(v, "subviews");
+	for (n = su && meth(su, "count") ? (int)F.count(su) : 0, i = 0; i < n && i < 40; i++) lcds(F.at(su, i), deep + 1);
+}
+static void clocks(int words) {
+	static int once;
+	id_ w[24];
+	int i, n = windows(w);
+	for (i = 0; i < n; i++)
+		if (streq(cname(isa(w[i])), "SBAlertWindow")) lcds(w[i], 0);
+	if (!words || once++) return;
+	names_of("SBAwayView", NULL), names_of("SBAwayController", NULL), names_of("SBEmergencyCallAlert", NULL), names_of("TPBottomLockBar", NULL);
 }
 /* (0.1.180) SpringBoard turns the screen off when no finger came for a while, and ours don't come its own way: it's told,
  * once a second at most (only if it knows the word, with a yes or no after it) */
@@ -1029,6 +1195,7 @@ static int deliver(void) { /* on the main thread; how many */
 			}
 			touches++;
 			if (first) doing('m');
+			ev_kind = 1;
 			find_under(x, y);
 			moved_x = moved_y = 0, down_ = at_;
 			if (under) (void)F.send(under, S("retain"));
@@ -1037,12 +1204,13 @@ static int deliver(void) { /* on the main thread; how many */
 				note("%d s: touch %d at %d, %d: %s in %s in %s, window %s", (int)secs(), touches, (int)x, (int)y, u ? cname(isa(u)) : "nothing", u2 ? cname(isa(u2)) : "-", u3 ? cname(isa(u3)) : "-", under_win ? cname(isa(under_win)) : "-");
 				if (u) new_kind(u, under_win); /* (0.1.181) */
 			}
+			if (under && streq(cname(isa(under)), "TPPhonePad") && meth(under, "setPlaysSounds:")) (void)F.send(under, S("setPlaysSounds:"), 0); /* (0.1.182: iOS 1 has no sound here, and could wait for it) */
 			if (under) tell(under, "mouseDown:");
 		} else if (under) {
 			if (first) doing('m');
 			moved_x = x - win_x - at_.x, moved_y = y - win_y - at_.y;
 			at_.x = x - win_x, at_.y = y - win_y;
-			if (v[i].kind == 2) tell(under, "mouseDragged:");
+			if (v[i].kind == 2) ev_kind = 6, tell(under, "mouseDragged:"), ev_kind = 1;
 			else {
 				let_go();
 				if (touches <= 40) note("  up at %d, %d (moved %d, %d)", (int)x, (int)y, (int)(at_.x - down_.x), (int)(at_.y - down_.y));
@@ -1093,12 +1261,28 @@ static void t_timer(void *t, void *x) {
 	if (deliver()) hot_to = F.now() + 1.5, tell_at = under ? 0 : hot_to + .5;
 	if (tell_at > 0 && n > tell_at) {
 		tell_at = 0;
-		if (told++ < 12) after();
+		if (told++ < 12) after(), clocks(1);
 		if (told < 5 && usedway >= 0) small(pic[usedway]);
 	}
 	if (off_at > 0 && n > off_at) {
 		off_at = 0;
 		if (!blanks) dark = 1, note("%d s: the screen off, by the helper (SpringBoard doesn't say it)", (int)secs());
+	}
+	{ /* (0.1.182) */
+		static double touched, look;
+		static int was = 1, looks;
+		if (tell_at > n || hot_to > n) touched = n;
+		still_quiet();
+		knob_back(touched);
+		if (was && !dark) look = n + 3;
+		was = dark;
+		if (look > 0 && n > look && !dark) { /* what the screen shows 3 s after it came on, for the report */
+			look = 0;
+			if (looks++ < 3 && usedway >= 0 && pics) {
+				note("%d s: the screen is on for 3 s; an event's kind was asked %d times, buttons' words %d:", (int)secs(), kind_n, acts);
+				clocks(0), after(), small(pic[usedway]);
+			}
+		}
 	}
 	tell_dark();
 	if (dark) { last = 0; return; } /* (nothing to draw) */
@@ -1193,6 +1377,7 @@ static void begin(const char *from) {
 		note("the screen off and on: %d calls come here, its light and sleep: %d, sleep now: %d", a, b, d);
 	}
 	ok = load_all();
+	if (F.cls && F.imeth && F.sel) no_wait(); /* (0.1.182) */
 	if (ok) hook_all();
 	if (F.cls && F.imeth) names_all();
 	if (!ok) return;
@@ -1205,6 +1390,7 @@ static void begin(const char *from) {
 	if (F.data && F.mkthread && !never('m')) { /* (0.1.147) */
 		static const char zero[512];
 		fake = F.data(NULL, zero, sizeof zero);
+		hear_acts();
 		gs_point();
 		k = fake ? F.mkthread(&th, NULL, t_reader, NULL) : -1;
 		note("touch: %s", k ? "can't" : "ready");
