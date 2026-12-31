@@ -315,7 +315,7 @@ extern launch_data_t launch_msg(const launch_data_t);
 extern int proc_kmsgbuf(void *buffer, uint32_t buffersize) __attribute__((weak_import));
 #endif
 
-#define VERSION   "0.1.180"
+#define VERSION   "0.1.181"
 #define PAGE      18                          /* report lines per screen */
 #define W         40                          /* screen width */
 #define SHIM_IN   "/usr/lib/thr0wback-pid1.dylib" /* in iOS 3 */
@@ -2057,7 +2057,7 @@ static void xc_thread(task_t t, thread_act_t th) {
 	if (pc >= 12 && xc_read(t, pc - 12, w, sizeof w)) X("    code: %x %x %x [%x] %x %x\n", w[0], w[1], w[2], w[3], w[4], w[5]);
 	xc_addr(t, "at", s.__pc);
 	xc_addr(t, "from", s.__lr & ~1u);
-	for (fp = s.__r[7], k = 0; fp && !(fp & 3) && k < (catch2 ? 20 : 8) && fp >= s.__sp && fp - s.__sp <= (1u << 20); k++) {
+	for (fp = s.__r[7], k = 0; fp && !(fp & 3) && k < (catch2 || os1 ? 20 : 8) && fp >= s.__sp && fp - s.__sp <= (1u << 20); k++) {
 		uint32_t f[2];
 		if (!xc_read(t, fp, f, 8) || !f[1]) break;
 		xc_addr(t, "from", f[1] & ~1u);
@@ -2254,14 +2254,14 @@ static void xc_stuck(pid_t c, unsigned most) {
 	}
 	(void)mach_port_deallocate(mach_task_self(), t);
 }
-static void xc_waits(const char *name, pid_t c) { /* (0.1.141) while iOS 1 runs: where this program is now */
+static void xc_waits(const char *name, pid_t c, int still) { /* (0.1.141) while iOS 1 runs: where this program is now */
 	char hd[120];
 	xc_lock();
 	xcn = 0, xcd[0] = 0, xc_prog = xc_file(name);
 	X("   (its code in plain memory: let run %lu, writable again %lu, couldn't %lu; both at once: %s)\n", nx_runs, nx_writes, nx_no,
 	  nx_both < 0 ? "not tried" : nx_both ? "yes" : "no");
-	xc_stuck(c, !strcmp(name, "SpringBoard") ? 8 : 3);
-	snprintf(hd, sizeof hd, "%ld s: %s[%d] is running:\n", (long)(time(NULL) - t0), name, (int)c);
+	xc_stuck(c, still ? 8 : 3); /* (0.1.181: all its threads only when it stands still) */
+	snprintf(hd, sizeof hd, "%ld s: %s[%d] %s:\n", (long)(time(NULL) - t0), name, (int)c, still ? "stands still" : "is running");
 	xc_save(hd);
 	xc_unlock();
 }
@@ -3041,7 +3041,7 @@ static long tnap_us;
 static void nap_us(unsigned us) { tnap_us += us; }
 static void remount_ro(void) { L("iOS 4 /: read-only\n"); }
 static pid_t start_ios3(void) { return 4242; }
-static void xc_waits(const char *name, pid_t c) { L("(test: where %s[%d] waits)\n", name, (int)c); }
+static void xc_waits(const char *name, pid_t c, int still) { L("(test: where %s[%d] waits%s)\n", name, (int)c, still ? ", still" : ""); }
 static pid_t wait_ios3(pid_t p, int *st) {
 	(void)p;
 	if (tdone == 2) return *st = texit << 8, 4242;
@@ -3948,13 +3948,13 @@ static void watch(pid_t l3, proc_t_ *prev, int np) {
 				for (k = 0; who[k] && !got; k++) /* (0.1.145: launchd only when no SpringBoard is there) */
 					for (j = 0; j < nc; j++)
 						if (cur[j].pid > 1 && !strcmp(cur[j].name, who[k])) {
-							xc_waits(who[k], cur[j].pid), got = 1;
+							xc_waits(who[k], cur[j].pid, 0), got = 1;
 							break;
 						}
 			}
-			if (os1 && stk < 3 && sb_pid && has_pid(cur, nc, sb_pid)) { /* (0.1.153) it stands still: where */
+			if (os1 && stk < 4 && sb_pid && has_pid(cur, nc, sb_pid)) { /* (0.1.153) it stands still: where */
 				char q[1100];
-				if (!in3(q, sizeof q, SB1_STUCK) && !unlink(q)) stk++, L("%5ld SpringBoard stands still: where, in the report\n", el), xc_waits("SpringBoard", sb_pid);
+				if (!in3(q, sizeof q, SB1_STUCK) && !unlink(q)) stk++, L("%5ld SpringBoard stands still: where, in the report\n", el), xc_waits("SpringBoard", sb_pid, 1);
 			}
 			if (!os1 && !gt && ((sb_pid && has_pid(cur, nc, sb_pid) && el - sb_t >= 40) || el >= 150))
 				gt = 1, gpu_test(el, sb_pid && has_pid(cur, nc, sb_pid) ? el - sb_t : -1);
@@ -6310,24 +6310,43 @@ static void W_ios1(void) { /* (0.1.135) */
 		WA(b, strlen(b));
 	}
 	if ((fd = open(q, O_RDONLY)) >= 0) { /* (the first part: how it started; then the end) */
-		ssize_t n = read(fd, b, 13000);
-		off_t end = lseek(fd, 0, SEEK_END);
-		WF("\n== iOS 1's screen: what its drawing helper saw, last start (0.1.146) ==\n");
-		if (n > 0) b[n] = 0, WA(b, (size_t)n);
-		if (n > 0 && end > n) {
-			off_t at = end - n > 5000 ? end - 5000 : (off_t)n;
-			if (at > n) WF("\n(... %ld bytes left out ...)\n", (long)(at - n));
-			if ((n = pread(fd, b, 5000, at)) > 0) b[n] = 0, WA(b, (size_t)n);
-		}
+		static char nb[70001]; /* (0.1.181: whole, it was 13000 + 5000; without the lists of names that never change) */
+		ssize_t n = 0, r;
+		char *l, *e, *o = nb;
+		size_t len;
+		while (n < (ssize_t)sizeof nb - 1 && (r = read(fd, nb + n, sizeof nb - 1 - (size_t)n)) > 0) n += r;
 		close(fd);
+		nb[n] = 0;
+		for (l = nb; *l; l = e) {
+			static const char *const known[] = {"asks for: ", "names: LK", "names: UI", "names: SBUIController", "names: SpringBoard", NULL};
+			int k;
+			e = strchr(l, '\n'), e = e ? e + 1 : l + strlen(l);
+			for (k = 0; known[k] && strncmp(l, known[k], strlen(known[k])); k++) ;
+			if (!known[k]) memmove(o, l, (size_t)(e - l)), o += e - l;
+		}
+		*o = 0, len = (size_t)(o - nb);
+		WF("\n== iOS 1's screen: what its drawing helper saw, last start (0.1.146) ==\n");
+		if (len <= 34000) WA(nb, len);
+		else {
+			WA(nb, 9000);
+			WF("\n(... %lu bytes left out ...)\n", (unsigned long)(len - 34000));
+			WA(nb + len - 25000, 25000);
+		}
 	}
 	if (ios1_notes(b, 6000) > 0) {
 		WF("\n== iOS 1: what our helper saw there, last (0.1.143) ==\n");
 		WA(b, strlen(b));
 	}
-	if (read_file(ios1go, b, sizeof b) >= 0 && b[0]) { /* (0.1.141) */
-		WF("\n== iOS 1 tests: its last start (go1) ==\n");
-		WA(b, strlen(b));
+	{ /* (0.1.141; 0.1.181: a long one: its start and its end, where it stood still) */
+		static char g[90001];
+		size_t n = read_file(ios1go, g, sizeof g) >= 0 ? strlen(g) : 0;
+		if (n) WF("\n== iOS 1 tests: its last start (go1) ==\n");
+		if (n <= 24000) WA(g, n);
+		else {
+			WA(g, 4000);
+			WF("\n(... %lu bytes left out ...)\n", (unsigned long)(n - 24000));
+			WA(g + n - 20000, 20000);
+		}
 	}
 	if (read_file(ios1test, b, sizeof b) >= 0 && b[0]) {
 		WF("\n== iOS 1 tests (its last install or test) ==\n");
@@ -8943,11 +8962,13 @@ static size_t b64(const unsigned char *in, size_t n, char *out) {
 static const struct {
 	const char *pre, *name; /* name: for the list of what's left out (NULL: a title line only) */
 } all1_sec[] = {{"== the iPod", "the iPod"}, /* (0.1.172: the first) */
+                {"== Linux: ", "Linux"}, /* (0.1.181: it was stuck to the iPod's) */
                 {"== the last try", "the last try"}, /* (0.1.155) */
                 {"== iOS 3's redraws", "iOS 3's redraws"}, /* (0.1.164) */
                 {"== iOS 2's crashes", "iOS 2's crashes"}, /* (0.1.157) */
                 {"== iOS 1's screen", "iOS 1's screen"}, /* (0.1.152: these were stuck to the section before them, so left out with it) */
                 {"== iOS 1: what our helper saw", "iOS 1's helper"},
+                {"== iOS 1 tests: its last start", "where iOS 1 stopped"}, /* (0.1.181: left out of the last report) */
                 {"== iOS 1 tests", "iOS 1 tests"},
                 {"== apps that got stuck", "stuck apps"},
                 {"========== the graphics chip", "graphics chip"},
@@ -8989,6 +9010,22 @@ static size_t all1_join(const char *t, const size_t *st, const size_t *en, const
 	return o;
 }
 
+/* (0.1.181) 1: the iPod or Linux ran after iOS 1's last start: their parts first, as before */
+static int pod_newer(void) {
+	struct stat a, b;
+	char q[1100];
+	int k;
+	if (stat(ios1go, &a)) return 1;
+	for (k = 0; k < 4; k++) {
+#ifdef TEST
+		snprintf(q, sizeof q, "%s/%s/%s", inst_var ? inst_var : "/nowhere", k & 1 ? "linux" : "ipod", k & 2 ? "run.txt" : "test.txt");
+#else
+		snprintf(q, sizeof q, "/private/var/%s/%s", k & 1 ? "linux" : "ipod", k & 2 ? "run.txt" : "test.txt");
+#endif
+		if (!stat(q, &b) && b.st_mtime > a.st_mtime) return 1;
+	}
+	return 0;
+}
 static void all1_build(const char *t, size_t len) {
 	size_t st[ALL1_CHUNKS], en[ALL1_CHUNKS], p, maxgz, bl, cut0 = 0, ll = 0, kb_in;
 	int sec[ALL1_CHUNKS], in[ALL1_CHUNKS], n = 1, i, k;
@@ -9031,6 +9068,10 @@ static void all1_build(const char *t, size_t len) {
 		const char *const *f = os1 ? f1 : f2;
 		int ord[64], no = 1, j, r, w;
 		ord[0] = 0; /* the iPod */
+		if (os1) /* (0.1.181) iOS 1 was the last one (or only the iPod or Linux came after): its parts, and first where it stood still or stopped */
+			for (no = pod_newer(), r = 0; r < 3; r++)
+				for (k = 0; all1_sec[k].pre && no < 64; k++)
+					if (!strcmp(all1_sec[k].pre, r == 0 ? "== iOS 1 tests: its last start" : r == 1 ? "== iOS 1's screen" : "== iOS 1: what our helper saw")) ord[no++] = k;
 		for (j = 0; os2 && f[j]; j++)
 			for (k = 0; all1_sec[k].pre && no < 64; k++)
 				if (all1_sec[k].name && !strcmp(all1_sec[k].name, f[j])) ord[no++] = k;

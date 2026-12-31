@@ -27,6 +27,8 @@
  * for more touches than the list holds) never let go of it. Now the next touch lets go first, and an "up" always gets into
  * the list. Touches from before SpringBoard's start aren't replayed. One stop in a touch doesn't turn touch off any more
  * (three do). And SpringBoard hears that somebody is there, so it doesn't turn the screen off under a finger.
+ * (0.1.181) For the report: how long a touch takes iOS 1, what kinds of views are on the emergency screen, and it says
+ * after 4 s that the main thread stands still (its notes were full by then before).
  * Every function is looked up by name here, so nothing missing in iOS 1 can stop it from loading.
  */
 #include <stdarg.h>
@@ -46,7 +48,7 @@
 #define NOTES DIR1 "thr0wback-sb1.txt" /* ios3_boot makes it empty at each start, and shows it in the report */
 #define PIC   DIR1 "thr0wback-pic.raw" /* the picture: ios3_boot makes it too */
 #define MARK  DIR1 "thr0wback-screen.txt"
-#define NOTES_MAX 30000
+#define NOTES_MAX 60000 /* (0.1.181: it was 30000, full before iOS 1 stood still) */
 #define STUCK DIR1 "thr0wback-stuck.txt" /* (0.1.153) here: the main thread stands still: ios3_boot writes down where */
 #define TOUCH DIR1 "thr0wback-touch.fifo" /* (0.1.147) the finger and the buttons, from iOS 4's side (gpuprobe show) */
 #define PW 320
@@ -821,12 +823,47 @@ static void gs_point(void) {
 	did = n;
 }
 static void tell(id_ v, const char *what) { /* v, or the first view around it that knows the word */
+	static int slow;
 	int i;
 	for (i = 0; v && i < 30; i++, v = ask(v, "superview"))
 		if (meth(v, what)) {
+			const char *c = cname(isa(v)); /* (before: the view may be gone after) */
+			double a = F.now();
 			(void)F.send(v, S(what), fake);
+			a = F.now() - a;
+			if (a >= .3 && slow++ < 40) note("  %s of %s took %d ms", what, c, (int)(a * 1000)); /* (0.1.181) */
 			return;
 		}
+}
+/* (0.1.181) the views in v, for the notes: which ones there are, and where */
+static int vt_left;
+static void views_in(id_ v, int deep) {
+	float f[4] = {0, 0, 0, 0};
+	id_ l = layer_of(v), su;
+	int i, n;
+	if (!l || deep > 9 || vt_left <= 0) return;
+	vt_left--;
+	(void)floats(l, "frame", f, 4);
+	note("  %d %s at %d, %d, %dx%d%s", deep, cname(isa(v)), (int)f[0], (int)f[1], (int)f[2], (int)f[3], yes(l, "isHidden", 0) ? ", hidden" : "");
+	su = ask(v, "subviews");
+	for (n = su && meth(su, "count") ? (int)F.count(su) : 0, i = 0; i < n; i++) views_in(F.at(su, i), deep + 1);
+}
+/* a kind of view a finger is on for the first time: its words, its parents' (iOS 1's own ones), and what is in its window */
+static void new_kind(id_ v, id_ win) {
+	static const char *seen[10];
+	static int ns, trees;
+	id_ c = isa(v);
+	int i, up;
+	for (up = 0; c && up < 4; up++, c = ((id_ *)c)[1]) {
+		const char *n = cname(c);
+		if (!(n[0] == 'S' && n[1] == 'B') && !(n[0] == 'T' && n[1] == 'P')) break;
+		for (i = 0; i < ns && !streq(seen[i], n); i++) ;
+		if (i < ns) return;
+		if (ns == 10) return;
+		seen[ns++] = n;
+		names_of(n, NULL);
+	}
+	if (up && win && trees++ < 3) note("  what's in this window:"), vt_left = 60, views_in(win, 0);
 }
 static id_ hit_own(id_ l, float x, float y, int deep) { /* the deepest view there, by the layers' places */
 	float b[4], p[4] = {0, 0, 0, 0}, a[4] = {.5f, .5f, 0, 0};
@@ -998,6 +1035,7 @@ static int deliver(void) { /* on the main thread; how many */
 			if (touches <= 40) {
 				id_ u = under, u2 = u ? ask(u, "superview") : NULL, u3 = u2 ? ask(u2, "superview") : NULL;
 				note("%d s: touch %d at %d, %d: %s in %s in %s, window %s", (int)secs(), touches, (int)x, (int)y, u ? cname(isa(u)) : "nothing", u2 ? cname(isa(u2)) : "-", u3 ? cname(isa(u3)) : "-", under_win ? cname(isa(under_win)) : "-");
+				if (u) new_kind(u, under_win); /* (0.1.181) */
 			}
 			if (under) tell(under, "mouseDown:");
 		} else if (under) {
@@ -1079,7 +1117,7 @@ static void *t_thread(void *x) {
 		long t;
 		nap_us(1000000);
 		t = secs();
-		if (main_drew && t - last_main >= 8) { /* (0.1.153) */
+		if (main_drew && t - last_main >= 4) { /* (0.1.153; 0.1.181: 4 s, it was 8) */
 			if (stuck++) continue; /* (said once each time) */
 			note("%d s: SpringBoard's main thread stands still (%d s now)", (int)t, (int)(t - last_main));
 			if ((fd = k_open(STUCK, O_WRONLY | O_CREAT)) >= 0) k_close(fd);
