@@ -1,0 +1,25 @@
+<?xml version="1.0"?>
+<JWM>
+	<!-- the windows of the desktop in linuxbox. The bar, the dock and the programs' menu are our own: desk.c, shell -->
+	<RootMenu onroot="3" height="24">
+		<Program label="Terminal">terminal</Program>
+		<Program label="Files">files</Program>
+		<Program label="Notes">notes</Program>
+		<Separator/>
+		<Exit label="Text screen" confirm="false"/>
+	</RootMenu>
+	<Group><Class>shell</Class><Option>nolist</Option><Option>noborder</Option><Option>notitle</Option><Option>nofocus</Option><Option>sticky</Option></Group>
+	<WindowStyle decorations="flat">
+		<Font align="center">bold</Font><Width>1</Width><Height>21</Height><Corner>5</Corner>
+		<Foreground>#A9A9A9</Foreground><Background>#454545</Background><Outline>#2A2A2A</Outline>
+		<Active><Foreground>#FFFFFF</Foreground><Background>#2B2B2B</Background><Outline>#141414</Outline></Active>
+	</WindowStyle>
+	<MenuStyle decorations="flat"><Font>text</Font><Foreground>#2E2E2E</Foreground><Background>#FFFFFF</Background><Outline>#BDBDBD</Outline><Active><Foreground>#FFFFFF</Foreground><Background>#E95420</Background></Active></MenuStyle>
+	<PopupStyle enabled="false"><Font>text</Font></PopupStyle>
+	<IconPath>/desk/share</IconPath>
+	<ButtonClose>close.png</ButtonClose><ButtonMax>max.png</ButtonMax><ButtonMaxActive>unmax.png</ButtonMaxActive><ButtonMin>min.png</ButtonMin><ButtonMenu>none.png</ButtonMenu>
+	<TitleButtonOrder>timx</TitleButtonOrder>
+	<Desktops width="1" height="1"/>
+	<DoubleClickSpeed>500</DoubleClickSpeed><DoubleClickDelta>10</DoubleClickDelta>
+	<FocusModel>click</FocusModel><SnapMode distance="8">border</SnapMode><MoveMode>opaque</MoveMode><ResizeMode>outline</ResizeMode>
+</JWM>

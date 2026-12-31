@@ -31,7 +31,7 @@ M="make ARCH=riscv CROSS_COMPILE=riscv64-linux-gnu- KBUILD_BUILD_USER=omar KBUIL
 (cd lua-5.4*/src; [ -s "$O/lua" ] || { rm -f *.o; for f in *.c; do [ $f = luac.c ] || echo $f; done | xargs -P$J -I{} "$O/bin/bb-gcc" -Os -DLUA_USE_POSIX -c {}; "$O/bin/bb-gcc" *.o -o "$O/lua" -s; })
 "$O/bin/bb-gcc" -Os -Wall -Wextra "$HERE/snake.c" -o "$O/snake" -s
 # its first files
-R=$O/root; rm -rf "$R"; mkdir -p "$R/bin" "$R/sbin" "$R/usr/bin" "$R/usr/sbin" "$R/etc" "$R/proc" "$R/sys" "$R/dev" "$R/tmp" "$R/home" "$R/root" "$R/usr/share"
+R=$O/root; rm -rf "$R"; mkdir -p "$R/bin" "$R/sbin" "$R/usr/bin" "$R/usr/sbin" "$R/etc" "$R/proc" "$R/sys" "$R/dev" "$R/tmp" "$R/home" "$R/root" "$R/usr/share" "$R/desk"
 cp busybox-1.36.1/busybox "$O/lua" "$O/snake" "$R/bin/"; cp "$HERE/init" "$R/init"; chmod 755 "$R/init" "$R"/bin/*; cp "$HERE/inittab" "$HERE/profile" "$HERE/motd" "$R/etc/"; cp "$HERE/guess.lua" "$R/usr/share/"
 echo "root::0:0:root:/home:/bin/sh" > "$R/etc/passwd"; echo "root:x:0:" > "$R/etc/group"
 for a in $(cat busybox-1.36.1/busybox.links); do [ -e "$R$a" ] || ln -s /bin/busybox "$R$a"; done

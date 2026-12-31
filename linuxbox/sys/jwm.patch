@@ -1,0 +1,65 @@
+linuxbox: smooth letters made beforehand (../desk/aa.c), when a font's name is one of ours
+--- a/src/font.c
++++ b/src/font.c
+@@ -65,6 +65,8 @@
+ static PangoContext *font_context;
+ #else
+ static XFontStruct *fonts[FONT_COUNT];
++#include "aa.h" /* linuxbox: smooth letters */
++static aa_t *smooth[FONT_COUNT];
+ #endif
+ static char *fontNames[FONT_COUNT];
+ 
+@@ -168,7 +170,8 @@
+         font_heights[x] = 0;
+       }
+ #else /* USE_PANGO */
+-      if(fontNames[x]) {
++      smooth[x] = fontNames[x] ? aa_open(display, fontNames[x]) : NULL;
++      if(fontNames[x] && !smooth[x]) {
+          fonts[x] = JXLoadQueryFont(display, fontNames[x]);
+          if(JUNLIKELY(!fonts[x] && fontNames[x])) {
+             Warning(_("could not load font: %s"), fontNames[x]);
+@@ -329,6 +332,8 @@
+    pango_layout_get_extents(fonts[ft], NULL, &rect);
+    result = (rect.width + PANGO_SCALE - 1) / PANGO_SCALE;
+ #else
++   if(smooth[ft]) result = aa_width(smooth[ft], utf8String, strlen(utf8String));
++   else
+    result = XTextWidth(fonts[ft], utf8String, strlen(utf8String));
+ #endif
+ 
+@@ -344,6 +349,7 @@
+ #ifdef USE_PANGO
+    return PANGO_PIXELS(font_heights[ft]);
+ #else
++   if(smooth[ft]) return smooth[ft]->up + smooth[ft]->down;
+    return fonts[ft]->ascent + fonts[ft]->descent;
+ #endif
+ }
+@@ -394,6 +400,14 @@
+    rect.height = GetStringHeight(font);
+    rect.width = width + 2;
+ 
++#ifndef USE_PANGO
++   if(smooth[font]) {
++      aa_text(display, d, smooth[font], x, y + smooth[font]->up, utf8String, len, colors[color], &rect);
++      ReleaseUTF8String(utf8String);
++      return;
++   }
++#endif
++
+    /* Combine the width bounds with the region to use. */
+    renderRegion = XCreateRegion();
+    XUnionRectWithRegion(&rect, renderRegion, renderRegion);
+--- a/src/Makefile.in
++++ b/src/Makefile.in
+@@ -6,7 +6,7 @@
+ 
+ VPATH=.:os
+ 
+-OBJECTS = action.o background.o binding.o border.o button.o client.o \
++OBJECTS = aa.o action.o background.o binding.o border.o button.o client.o \
+    clientlist.o clock.o color.o command.o confirm.o cursor.o debug.o \
+    default.o desktop.o dock.o event.o error.o font.o grab.o gradient.o \
+    group.o help.o hint.o icon.o image.o lex.o main.o match.o menu.o misc.o \

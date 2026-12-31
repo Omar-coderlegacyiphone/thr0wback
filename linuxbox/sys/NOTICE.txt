@@ -5,15 +5,22 @@ initrd.gz   BusyBox 1.36.1, not changed. GNU GPL version 2. (C) Erik Andersen, R
             Lua 5.4.6, not changed. MIT License. (C) 1994-2023 Lua.org, PUC-Rio.
             Both have musl 1.2.5's C library in them. MIT License. (C) 2005-2020 Rich Felker and others.
             snake, guess.lua and the start files: Thr0wback's own, GNU GPL version 3.
+desktop.img  A disk with the desktop. In it:
+            Xlinuxbox: X.Org's X server 21.1.12, with Thr0wback's own small screen and mouse part (xlinuxbox.c, xorg-server.patch),
+            and its libraries (libX11, libxcb, libXext, libXrender, libXfont2, pixman and others). MIT licenses, (C) many people.
+            jwm: JWM 2.4.3, (C) Joe Wingbermuehle, MIT License; it draws Thr0wback's smooth letters (jwm.patch). libpng and zlib.
+            desk (the bar, the dock, Files, Notes, Paint, ...), glass, startx and the pictures: Thr0wback's own, GNU GPL version 3.
+            The letters are made from Inter (SIL Open Font License 1.1) and DejaVu Sans Mono (Bitstream Vera's license).
+            Every one of these licenses, whole: desktop-licenses.txt.
 home.pack   An empty disk (ext4), made by mkfs.ext4.
 linuxbox.dtb  The list of the pretend computer's parts, Thr0wback's own.
 
 The program that runs it (linuxbox) is Thr0wback's own, GNU GPL version 3. Its letters are made from Terminus Font,
 (c) 2010 Dimitar Toshkov Zhekov, SIL Open Font License 1.1.
 
-The source of all of it: how it's built, step by step, with every setting, is in linuxbox/sys/build.sh in
+The source of all of it: how it's built, step by step, with every setting, is in linuxbox/sys/build.sh and build-gui.sh in
 https://github.com/Omar-coderlegacyiphone/thr0wback
-It gets Linux, BusyBox, Lua and musl from Ubuntu's archive (24.04). Can't get one of them any more? Open an issue there.
+It gets Linux, BusyBox, Lua, musl, X.Org and JWM from Ubuntu's archive (24.04). Can't get one of them any more? Open an issue there.
 No warranty.
 
 MIT License (Lua, musl): Permission is hereby granted, free of charge, to any person obtaining a copy of this software and

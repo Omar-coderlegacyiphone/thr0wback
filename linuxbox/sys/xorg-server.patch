@@ -1,0 +1,81 @@
+diff -urN xorg-server-21.1.12.orig/hw/kdrive/linuxbox/meson.build xorg-server-21.1.12/hw/kdrive/linuxbox/meson.build
+--- xorg-server-21.1.12.orig/hw/kdrive/linuxbox/meson.build	1970-01-01 00:00:00.000000000 +0000
++++ xorg-server-21.1.12/hw/kdrive/linuxbox/meson.build	2026-12-31 08:34:36.288000718 +0000
+@@ -0,0 +1,19 @@
++executable(
++    'Xlinuxbox',
++    'xlinuxbox.c',
++    include_directories: [
++        inc,
++        include_directories('../src')
++    ],
++    dependencies: [common_dep, dependency('zlib'), dependency('fontenc')],
++    link_with: [
++        libxserver_main,
++        kdrive,
++        libxserver_fb,
++        libxserver,
++        libxserver_config,
++        libxserver_xkb_stubs,
++        libxserver_xi_stubs,
++    ],
++    install: true,
++)
+diff -urN xorg-server-21.1.12.orig/hw/kdrive/meson.build xorg-server-21.1.12/hw/kdrive/meson.build
+--- xorg-server-21.1.12.orig/hw/kdrive/meson.build	2026-12-31 08:33:36.190258984 +0000
++++ xorg-server-21.1.12/hw/kdrive/meson.build	2026-12-31 08:33:50.385543409 +0000
+@@ -1,2 +1,2 @@
+ subdir('src')
+-subdir('ephyr')
++subdir('linuxbox')
+diff -urN xorg-server-21.1.12.orig/xkb/ddxLoad.c xorg-server-21.1.12/xkb/ddxLoad.c
+--- xorg-server-21.1.12.orig/xkb/ddxLoad.c	2026-12-31 08:33:36.171938264 +0000
++++ xorg-server-21.1.12/xkb/ddxLoad.c	2026-12-31 08:33:50.385294465 +0000
+@@ -68,7 +68,7 @@
+ 
+ #ifndef WIN32
+     /* Can we write an xkm and then open it too? */
+-    if (access(XKM_OUTPUT_DIR, W_OK | X_OK) == 0) {
++    if (access(XKM_OUTPUT_DIR, X_OK) == 0) { /* linuxbox: only read */
+         directory = XKM_OUTPUT_DIR;
+         if (XKM_OUTPUT_DIR[strlen(XKM_OUTPUT_DIR) - 1] != '/')
+             pathsep = "/";
+@@ -102,6 +102,7 @@
+     char *buf = NULL, keymap[PATH_MAX], xkm_output_dir[PATH_MAX];
+ 
+     const char *emptystring = "";
++    return xnfstrdup("default"); /* linuxbox: the keyboard is made ready beforehand (default.xkm) */
+     char *xkbbasedirflag = NULL;
+     const char *xkbbindir = emptystring;
+     const char *xkbbindirsep = emptystring;
+@@ -346,7 +347,6 @@
+     if (*xkbRtrn == NULL) {
+         LogMessage(X_ERROR, "Error loading keymap %s\n", fileName);
+         fclose(file);
+-        (void) unlink(fileName);
+         return 0;
+     }
+     else {
+@@ -354,7 +354,6 @@
+                (*xkbRtrn)->defined);
+     }
+     fclose(file);
+-    (void) unlink(fileName);
+     return (need | want) & (~missing);
+ }
+ 
+@@ -399,6 +398,14 @@
+     Bool complete;
+     XkbRF_RulesPtr rules;
+ 
++    /* linuxbox: what default.xkm was made from */
++    names->keycodes = strdup("evdev+aliases(qwerty)");
++    names->types = strdup("complete");
++    names->compat = strdup("complete");
++    names->symbols = strdup("pc+us+inet(evdev)");
++    names->geometry = strdup("pc(pc105)");
++    return TRUE;
++
+     if (!rules_name)
+         return FALSE;
+ 

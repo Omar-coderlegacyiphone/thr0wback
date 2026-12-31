@@ -1,0 +1,15 @@
+Welcome! This is Linux, with a desktop.
+
+THE MOUSE
+  slide a finger: the arrow moves
+  tap: a click
+  hold still: the right button
+  tap, then slide: drag (a window, or paint)
+The arrow picture in the bar: a finger clicks where
+it touches instead. Tap it again: the arrow is back.
+
+THE KEYBOARD: the keys picture in the bar.
+
+BACK TO iOS 4: hold Home for 3 seconds, or use the
+power picture in the bar. Your files are kept.
+You can change this page, it saves by itself.

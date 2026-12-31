@@ -315,7 +315,7 @@ extern launch_data_t launch_msg(const launch_data_t);
 extern int proc_kmsgbuf(void *buffer, uint32_t buffersize) __attribute__((weak_import));
 #endif
 
-#define VERSION   "0.1.178"
+#define VERSION   "0.1.179"
 #define PAGE      18                          /* report lines per screen */
 #define W         40                          /* screen width */
 #define SHIM_IN   "/usr/lib/thr0wback-pid1.dylib" /* in iOS 3 */
@@ -12463,7 +12463,7 @@ static const char *pod_root(void) { return "/private/var"; }
 #endif
 /* (0.1.178) installx, erasex, statusx, gox: Linux, the same way: "linuxbox" is a pretend computer that a real Linux starts on (its
  * kernel is only a file for that program; the phone's own kernel isn't touched). It comes with the app; its disk is in a folder. */
-static int lin;
+static int lin, lin_desk; /* lin_desk (0.1.179): goxd: Linux with its desktop (it lies on its side) */
 #define LIN_V "6.8"
 #define POD_NAME "iPod software 3.1.1"
 #define POD_PATH "/iPod/SBML/osx/bundles/061-2691.20060912.ipDcw/iPod_4.3.1.1.ipsw"
@@ -12566,15 +12566,17 @@ static int pod_erase(void) {
 	return 0;
 }
 static int pod_go(void) {
-	char pic[1100], fifo[1100], when[32];
+	char pic[1100], fifo[1100], desk[1100], when[32];
 	const char *err = NULL, *who = lin ? "Linux" : "the iPod", *bin = lin ? LIN_BIN : POD_BIN;
 	int i, n, st = 0;
 	pid_t p = -1;
-	printf("ios3_boot %s go%s\n", VERSION, lin ? "x" : "p");
+	printf("ios3_boot %s go%s\n", VERSION, lin_desk ? "xd" : lin ? "x" : "p");
+	snprintf(desk, sizeof desk, "%s/desktop.img", LIN_SYS);
 	snprintf(pic, sizeof pic, "%s", pod_p(1, "picture.raw")), snprintf(fifo, sizeof fifo, "%s", pod_p(1, "touch.fifo"));
 	if (!pod_there()) err = lin ? "Linux isn't installed" : "the iPod isn't installed";
 	else if (!inst_lock_get(1)) err = "something is being installed";
 	else if (access(bin, X_OK) || access(gpuprobe_bin, X_OK)) err = lin ? "linuxbox or gpuprobe isn't there" : "realpod or gpuprobe isn't there";
+	else if (lin_desk && access(desk, R_OK)) err = "Linux's desktop isn't there";
 	else if ((n = get_jobs()) <= 0) err = "can't list iOS 4's programs (launchd)";
 	if (err) return printf("NOT STARTED: %s\nNothing was changed.\n", err), 1;
 	printf("This starts %s now:\n - iOS 4's %d programs stop\n - then %s comes on the screen\n - nothing on iOS 4 is changed\n"
@@ -12584,7 +12586,7 @@ static int pod_go(void) {
 	if (mkfifo(fifo, 0600)) return printf("NOT STARTED: can't make its pipe: %s\nNothing was changed.\n", strerror(errno)), 1;
 	if ((logfd = open(pod_p(3, "boot.txt"), O_WRONLY | O_CREAT | O_TRUNC | O_APPEND, 0644)) < 0) return printf("NOT STARTED: can't write its log: %s\nNothing was changed.\n", strerror(errno)), 1;
 	t0 = time(NULL), stamp(when, sizeof when, t0);
-	L("started %s (%s): %s, in its folder\n", when, VERSION, lin ? "Linux " LIN_V : POD_NAME);
+	L("started %s (%s): %s, in its folder\n", when, VERSION, lin_desk ? "Linux " LIN_V " with its desktop" : lin ? "Linux " LIN_V : POD_NAME);
 	i = delay_get();
 	if (i) printf("Starting in %d s. See you in %s!\n", i, who);
 	else printf("Starting now. See you in %s!\n", who);
@@ -12627,7 +12629,7 @@ static int pod_go(void) {
 		if (!(p = fork())) {
 			char vb[2] = {(char)('0' + vib_get()), 0}; /* (0.1.176) */
 			const char *a[] = {POD_BIN, "run", pod_p(1, ""), pic, fifo, pod_p(2, "run.txt"), vb, NULL};
-			const char *x[] = {LIN_BIN, "run", pod_p(1, ""), LIN_SYS, pic, fifo, pod_p(2, "run.txt"), NULL};
+			const char *x[] = {LIN_BIN, "run", pod_p(1, ""), LIN_SYS, pic, fifo, pod_p(2, "run.txt"), lin_desk ? "desk" : NULL, NULL};
 			execv(lin ? x[0] : a[0], (char *const *)(lin ? x : a));
 			_exit(127);
 		}
@@ -12642,7 +12644,7 @@ static int pod_go(void) {
 		L("%s: pid %d, its screen: pid %d\n", who, (int)p, (int)show_pid);
 		while (p > 0 && waitpid(p, &st, 0) < 0 && errno == EINTR) ;
 #else
-		L("(test: %s run, gpuprobe show; the buzz: %d)\n", lin ? "linuxbox" : "realpod", vib_get());
+		L("(test: %s run%s, gpuprobe show; the buzz: %d)\n", lin ? "linuxbox" : "realpod", lin_desk ? " desk" : "", vib_get());
 #endif
 		if (p > 0 && WIFSIGNALED(st)) L("%5ld end: %s: signal %d\n", (long)(time(NULL) - t0), who, WTERMSIG(st));
 		else L("%5ld end: %s: %d\n", (long)(time(NULL) - t0), who, p > 0 ? WEXITSTATUS(st) : 0);
@@ -12653,7 +12655,7 @@ static int pod_go(void) {
 	return 0;
 }
 static int pod_cmd(const char *c, char **argv) {
-	lin = c[strlen(c) - 1] == 'x'; /* (0.1.178) */
+	lin_desk = !strcmp(c, "goxd"), lin = lin_desk || c[strlen(c) - 1] == 'x'; /* (0.1.178, 0.1.179) */
 	if (!strncmp(c, "status", 6)) return pod_status();
 	self_update(argv);
 	return !strncmp(c, "install", 7) ? (lin ? lin_install() : pod_install()) : !strncmp(c, "erase", 5) ? pod_erase() : pod_go();
@@ -12757,7 +12759,7 @@ int main(int argc, char **argv) {
 	    strcmp(cmd, "status2") && strcmp(cmd, "install2") && strcmp(cmd, "erase2") && strcmp(cmd, "make2") && strcmp(cmd, "go2") &&
 	    strcmp(cmd, "prep2") && strcmp(cmd, "go1") && strcmp(cmd, "status1") && strcmp(cmd, "install1") && strcmp(cmd, "erase1") &&
 	    strcmp(cmd, "installp") && strcmp(cmd, "erasep") && strcmp(cmd, "statusp") && strcmp(cmd, "gop") &&
-	    strcmp(cmd, "installx") && strcmp(cmd, "erasex") && strcmp(cmd, "statusx") && strcmp(cmd, "gox") &&
+	    strcmp(cmd, "installx") && strcmp(cmd, "erasex") && strcmp(cmd, "statusx") && strcmp(cmd, "gox") && strcmp(cmd, "goxd") &&
 	    (strncmp(cmd, "install-", 8) || !(ver_want = ver_find(cmd + 8, strlen(cmd + 8))))) {
 		printf("Usage: ios3_boot (a report; ios3_boot p2, p3 ... for the next pages)\n"
 		       "       ios3_boot web (all of it at once, on another phone)\n"
@@ -12780,6 +12782,7 @@ int main(int argc, char **argv) {
 		       "       ios3_boot install1, erase1, status1, go1 (the same for iOS 1.0, in a folder)\n"
 		       "       ios3_boot installp, erasep, statusp, gop (the same for an iPod's software, in a folder)\n"
 		       "       ios3_boot installx, erasex, statusx, gox (the same for Linux, in a folder)\n"
+		       "       ios3_boot goxd (Linux with its desktop)\n"
 		       "       ios3_boot install-<version> (any iPhone version from 1.0 to 3.1.3, each in its own folder)\n");
 		return 1;
 	}
@@ -12790,7 +12793,7 @@ int main(int argc, char **argv) {
 	}
 #endif
 	if (!strcmp(cmd, "installp") || !strcmp(cmd, "erasep") || !strcmp(cmd, "statusp") || !strcmp(cmd, "gop") ||
-	    !strcmp(cmd, "installx") || !strcmp(cmd, "erasex") || !strcmp(cmd, "statusx") || !strcmp(cmd, "gox")) return pod_cmd(cmd, argv); /* (0.1.169) the iPod; (0.1.178) Linux */
+	    !strcmp(cmd, "installx") || !strcmp(cmd, "erasex") || !strcmp(cmd, "statusx") || !strcmp(cmd, "gox") || !strcmp(cmd, "goxd")) return pod_cmd(cmd, argv); /* (0.1.169) the iPod; (0.1.178) Linux */
 	/* (before the 1 at the end is taken as iOS 1's) */
 	if (!strncmp(cmd, "calm", 4)) return calm_cmd(cmd + 4); /* (0.1.161) */
 	if (!strncmp(cmd, "fast", 4)) return fast_cmd(cmd + 4); /* (0.1.162) */

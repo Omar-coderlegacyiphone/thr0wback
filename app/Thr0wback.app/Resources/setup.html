@@ -541,6 +541,7 @@ html,body{height:100%;margin:0;padding:0;background:#1c1d1f;overflow:hidden;-web
   var GO_TIPS1="iOS 1 (beta): first three dots, then its lock screen, after about a minute. It has no home screen yet.\nBack to iOS 4: hold Power + Home for 10 seconds. Then open Thr0wback: Extras, Tools, Send report."; /* 2.77 */
   var GO_TIPSP="The iPod (a test): three dots, then a white iPod, and its menu after about 10 seconds. Turn the wheel for a few seconds.\nBack to iOS 4: hold Home for 3 seconds, or Power + Home for 10 seconds. Then open Thr0wback: Extras, Tools, Send report."; /* 2.98 */
   var GO_TIPSX="Linux (a test): three dots, then text and a keyboard after some seconds. Try: snake\nBack to iOS 4: type poweroff, or hold Home for 3 seconds, or Power + Home for 10 seconds. Then open Thr0wback: Extras, Tools, Send report."; /* 3.0.8 */
+  var GO_TIPSXD="Linux with a desktop (a test). Hold the phone on its side, Home on the right.\nSlide a finger: the arrow moves. Tap: a click. Tap, then slide: drag.\nBack to iOS 4: hold Home for 3 seconds, or Power + Home for 10 seconds. Then open Thr0wback: Extras, Tools, Send report."; /* 3.0.9 */
   var GO_TIPS="The screen goes black, then iOS 3 starts. In iOS 3, don't use Erase or Reset, and don't connect it to iTunes.\nBack to iOS 4: hold Power + Home for 10 seconds. Then open Thr0wback: Extras, Tools, Send report.";
   function working(id,s){
     if(dots)clearInterval(dots);
@@ -614,10 +615,10 @@ html,body{height:100%;margin:0;padding:0;background:#1c1d1f;overflow:hidden;-web
   }
 
   function xOff(on){ cls($("extras_btn"),"off",on); cls($("os_btn"),"off",on); }
-  var slideOs="", have2=null, have1=null, havep=null, havex=null; /* 2.98: "p" the iPod; 3.0.8: "x" Linux */ /* 2.17: the iOS the slide starts ("" iOS 3, "2" iOS 2, 2.67: "1" iOS 1), picked by the slide */
-  try{ var so=window.localStorage.getItem("t0_slide_os"); if(so==="2"||so==="1"||so==="p"||so==="x")slideOs=so; }catch(err){}
-  function slideName(){ return slideOs==="x"?"Linux":slideOs==="p"?"iPod":slideOs==="1"?"iOS 1":slideOs?"iOS 2":"iOS 3"; }
-  function osBtn(){ $("os_btn").innerHTML=slideName()+" &#9662;"; }
+  var slideOs="", have2=null, have1=null, havep=null, havex=null; /* 2.98: "p" the iPod; 3.0.8: "x" Linux, 3.0.9: "xd" with its desktop */ /* 2.17: the iOS the slide starts ("" iOS 3, "2" iOS 2, 2.67: "1" iOS 1), picked by the slide */
+  try{ var so=window.localStorage.getItem("t0_slide_os"); if(so==="2"||so==="1"||so==="p"||so==="x"||so==="xd")slideOs=so; }catch(err){}
+  function slideName(){ return slideOs==="xd"?"Linux desktop":slideOs==="x"?"Linux":slideOs==="p"?"iPod":slideOs==="1"?"iOS 1":slideOs?"iOS 2":"iOS 3"; }
+  function osBtn(){ $("os_btn").innerHTML=slideName()+" &#9662;"; $("os_btn").style.width=slideOs==="xd"?"132px":""; }
   osBtn();
   /* 2.89: Settings: what the page keeps itself (localStorage). ios3_boot only knows the timer */
   var STY=[["new","New","the look it has had until now"],["og","OG","how Thr0wback 1.0 looked"],["aero","Aero","sky, grass and bubbles"],["aqua","Aqua","water and glass"],["retro","Retro","1970s stripes"],["hack","Hacker","green code on black"]];
@@ -699,7 +700,7 @@ html,body{height:100%;margin:0;padding:0;background:#1c1d1f;overflow:hidden;-web
   tap($("r_anim"),function(){ onOff("Animations",NAV>0,"pages slide, like in iOS","faster",function(on){ NAV=on?350:0; setKeep("anim",on?"1":"0"); }); });
   function go(){
     if(!start("go"+slideOs,"go")){ sliderBack(); return; }
-    show("go_ok",false); say("go_tips",slideOs==="x"?GO_TIPSX:slideOs==="p"?GO_TIPSP:slideOs==="1"?GO_TIPS1:GO_TIPS.replace(/iOS 3/g,slideName()));
+    show("go_ok",false); say("go_tips",slideOs==="xd"?GO_TIPSXD:slideOs==="x"?GO_TIPSX:slideOs==="p"?GO_TIPSP:slideOs==="1"?GO_TIPS1:GO_TIPS.replace(/iOS 3/g,slideName()));
     working("go_title","Starting "+slideName());
     popIn("go_sheet");
     xOff(true);
@@ -757,7 +758,7 @@ html,body{height:100%;margin:0;padding:0;background:#1c1d1f;overflow:hidden;-web
   function vInfo(v,n){ var l=VERS[v], i; for(i=0;i<l.length;i++)if(l[i][0]===n)return l[i]; return l[v==="1"?0:l.length-1]; }
   function newV(v,n){ return vInfo(v,n)[2]?"":"\n\nNew: not started on a phone yet."; }
   var POD_TEXT="Gets a real 2004 iPod's software from Apple (3 MB). It goes in a folder and needs 160 MB free.\n\nNext, a short test turns its wheel."; /* 3.0.2 */
-  var LIN_TEXT="A real Linux, with text and a keyboard, in a pretend computer. No download. It needs 60 MB free.\n\nNext, a short test starts it."; /* 3.0.8 */
+  var LIN_TEXT="A real Linux, as text or as a desktop with a mouse, in a pretend computer. No download. It needs 60 MB free.\n\nNext, a short test starts it."; /* 3.0.8 */
   function theOs(v){ return v==="p"?"the iPod":v==="x"?"Linux":"iOS "+OS[v].v; }
   function on2(v,n){ osv=v; ver=n||""; if(v==="x"){ ver=""; say("in_title","Install Linux"); IN_TEXT=LIN_TEXT; IN_RESTART=""; return; } if(v==="p"){ ver=""; say("in_title","Install the iPod"); IN_TEXT=POD_TEXT; IN_RESTART=""; return; } var o=OS[v], i=vInfo(v,ver||o.v), one=v==="1";
     say("in_title","Install iOS "+i[0]); IN_RESTART=o.name+"'s space is made.\n\nNow restart the iPhone: hold Power, slide to power off, then turn it on. Then open Thr0wback again.";
@@ -796,7 +797,7 @@ html,body{height:100%;margin:0;padding:0;background:#1c1d1f;overflow:hidden;-web
       var X=osv==="x";
       lines=[]; say("in_log",""); inBar(null); say("in_step",""); say("in_title",ins==="yes"?(X?"Linux":"iPod"):X?"Install Linux":"Install the iPod");
       if(stVal("running")==="yes"){ say("in_text","It's still installing (the app was closed).\n\nWait a few minutes, then tap Check."); inBtn("Check"); inState={running:true}; inShow(true); return; }
-      say("in_text",X?(ins==="yes"?"Linux is in its folder. To start it: tap the button left of Extras, pick Linux, then slide.\n\nYour files in it stay until you delete it here.":LIN_TEXT):ins==="yes"?"The iPod is in its folder. To start it: tap the button left of Extras, pick iPod, then slide.\n\nIts menu shows after about 10 seconds. The wheel works.":POD_TEXT);
+      say("in_text",X?(ins==="yes"?"Linux is in its folder. To start it: tap the button left of Extras, pick Linux (text) or Linux desktop, then slide.\n\nYour files in it stay until you delete it here.":LIN_TEXT):ins==="yes"?"The iPod is in its folder. To start it: tap the button left of Extras, pick iPod, then slide.\n\nIts menu shows after about 10 seconds. The wheel works.":POD_TEXT);
       inBtn(ins==="yes"?"Test":"Install"); inState={}; inShow(true); show("in_del",ins==="yes"); return;
     }
     if(!osv)have3=ins==="yes";
@@ -993,9 +994,10 @@ html,body{height:100%;margin:0;padding:0;background:#1c1d1f;overflow:hidden;-web
       {t:"iOS 2",s:have2?"iOS "+OS["2"].v:"not installed",chk:slideOs==="2",plain:true,off:!have2},
       {t:"iOS 1",s:have1?"iOS "+OS["1"].v+" (beta)":"not installed",chk:slideOs==="1",plain:true,off:!have1},
       {t:"iPod",s:havep?"a test":"not installed",chk:slideOs==="p",plain:true,off:!havep},
-      {t:"Linux",s:havex?"a test":"not installed",chk:slideOs==="x",plain:true,off:!havex}],function(k){
-      if((k===1&&!have2)||(k===2&&!have1)||(k===3&&!havep)||(k===4&&!havex))return;
-      slideOs=["","2","1","p","x"][k]; osBtn();
+      {t:"Linux",s:havex?"text":"not installed",chk:slideOs==="x",plain:true,off:!havex},
+      {t:"Linux desktop",s:havex?"a mouse, a test":"not installed",chk:slideOs==="xd",plain:true,off:!havex}],function(k){ /* 3.0.9 */
+      if((k===1&&!have2)||(k===2&&!have1)||(k===3&&!havep)||(k>3&&!havex))return;
+      slideOs=["","2","1","p","x","xd"][k]; osBtn();
       try{ window.localStorage.setItem("t0_slide_os",slideOs); }catch(err){}
       sliderBack();
     });
@@ -1244,7 +1246,7 @@ html,body{height:100%;margin:0;padding:0;background:#1c1d1f;overflow:hidden;-web
       }
       if(cmd==="statusx"&&where==="stx"){ /* 3.0.8: and Linux? */
         havex=code===0&&stVal("installed")==="yes";
-        if(!havex&&slideOs==="x"){ slideOs=""; osBtn(); }
+        if(!havex&&slideOs.charAt(0)==="x"){ slideOs=""; osBtn(); }
         return;
       }
       if(cmd==="status"||cmd==="status2"||cmd==="status1"||cmd==="statusp"||cmd==="statusx"){ statusDone(code); if(!busy){ if(have2===null)start("status2","st2"); else if(have1===null)start("status1","st1"); else if(havep===null)start("statusp","stp"); else if(havex===null)start("statusx","stx"); } return; }
@@ -1252,8 +1254,8 @@ html,body{height:100%;margin:0;padding:0;background:#1c1d1f;overflow:hidden;-web
       if(cmd==="move"){ moveDone(code); show("in_close",picked); return; }
       if(cmd==="make"||cmd==="make2"){ makeDone(code); show("in_close",picked); return; }
       if(cmd==="erase2"||cmd==="erase1"||cmd==="erasep"||cmd==="erasex"||(cmd==="erase"&&where==="in")){ delDone(code); return; }
-      if(cmd==="go"||cmd==="go2"||cmd==="go1"||cmd==="gop"||cmd==="gox"){
-        if(code===0&&sawStart){ still("go_title","See you in "+(cmd==="gox"?"Linux":cmd==="gop"?"the iPod":cmd==="go1"?"iOS 1":cmd==="go2"?"iOS 2":"iOS 3")+"!"); return; }
+      if(cmd==="go"||cmd==="go2"||cmd==="go1"||cmd==="gop"||cmd==="gox"||cmd==="goxd"){
+        if(code===0&&sawStart){ still("go_title","See you in "+(cmd==="gox"||cmd==="goxd"?"Linux":cmd==="gop"?"the iPod":cmd==="go1"?"iOS 1":cmd==="go2"?"iOS 2":"iOS 3")+"!"); return; }
         still("go_title","Not started");
         say("go_tips",(why?friendly(why)+"\n\n":"")+"Nothing was changed."+(/ios3_boot prep/.test(why)?"":" Take a photo of this."));
         show("go_ok",true);

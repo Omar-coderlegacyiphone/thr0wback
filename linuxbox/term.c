@@ -3,19 +3,23 @@
 #include "font.h"
 #include <string.h>
 #define BACK 256 /* lines kept to look back */
+#ifdef TERM_DESK
+int term_rows = 10, term_cols = 70;
+#else
 uint32_t fb[W * H];
+#endif
 typedef struct { uint16_t g; uint8_t fg, bg; } cell_t;
 static struct {
-	cell_t scr[2][ROWS][COLS], old[BACK][COLS];
+	cell_t scr[2][ROWSMAX][COLSMAX], old[BACK][COLSMAX];
 	int alt, x, y, wrap, top, bot, sx[2], sy[2], sfg[2], sbg[2], sattr[2];
 	int fg, bg, attr; /* attr: 1 bold, 2 the other way round */
 	int st, n, p[16], q, line[2], cs; uint32_t u; int un;
 	int hide, apps, nowrap, look, oldn, oldat, ins;
-	uint8_t dirty[ROWS]; int cy_was;
+	uint8_t dirty[ROWSMAX]; int cy_was;
 	void (*say)(int);
 } t;
 static const uint32_t pal[16] = {0xff101418, 0xffe0524c, 0xff5cc25a, 0xffd9a63c, 0xff4f8fe8, 0xffc46bd8, 0xff3fbcc4, 0xffd4d8dc, 0xff6b747c, 0xffff7b72, 0xff7ee787, 0xfff2cc60, 0xff79b8ff, 0xffe49bf5, 0xff66dbe0, 0xffffffff};
-static cell_t (*S(void))[COLS] { return t.scr[t.alt]; }
+static cell_t (*S(void))[COLSMAX] { return t.scr[t.alt]; }
 static uint32_t color(int c) {
 	static const uint8_t v[6] = {0, 95, 135, 175, 215, 255}; int g;
 	if (c < 16) return pal[c];
@@ -189,6 +193,18 @@ int term_apps(void) { return t.apps; }
 int term_look(int n) { int w = t.look; if (t.alt) return 0; t.look += n; if (t.look > t.oldn) t.look = t.oldn; if (t.look < 0) t.look = 0; if (w != t.look) mark(0, ROWS - 1); return t.look; }
 static const cell_t *row_of(int y) { if (y < t.look) return t.old[(t.oldat - t.look + y + 2 * BACK) % BACK]; return S()[y - t.look]; }
 char *term_line(int y, char *o) { const cell_t *l = row_of(y); int x, n = 0; for (x = 0; x < COLS; x++) { int c = font_code[l[x].g]; o[x] = c < 127 ? (char)c : '~'; if (c != 32) n = x + 1; } o[n] = 0; return o; }
+void term_all(void) { mark(0, ROWS - 1); }
+#ifdef TERM_DESK
+void term_size(int rows, int cols) {
+	int k, y; if (rows > ROWSMAX) rows = ROWSMAX; if (cols > COLSMAX) cols = COLSMAX; if (rows < 2) rows = 2; if (cols < 8) cols = 8;
+	if (!t.alt && t.y >= rows) up(0, ROWS - 1, t.y - rows + 1), t.y = rows - 1;
+	for (k = 0; k < 2; k++) for (y = 0; y < ROWSMAX; y++) { int x; for (x = y < ROWS ? COLS : 0; x < COLSMAX; x++) t.scr[k][y][x].g = 0, t.scr[k][y][x].fg = 7, t.scr[k][y][x].bg = 0; }
+	term_rows = rows, term_cols = cols, t.top = 0, t.bot = rows - 1, t.look = 0; go(t.x, t.y); mark(0, rows - 1);
+}
+int term_row(int y, uint16_t *g, uint8_t *fg, uint8_t *bg) { const cell_t *l = row_of(y); int x, was = t.dirty[y]; for (x = 0; x < COLS; x++) g[x] = l[x].g, fg[x] = l[x].fg, bg[x] = l[x].bg; t.dirty[y] = 0; return was; }
+int term_cursor(int *x, int *y) { *x = t.x, *y = t.y; return !t.look && !t.hide; }
+uint32_t term_color(int c) { return color(c); }
+#else
 int term_draw(int *y0, int *y1) {
 	int y, x, r, any = 0;
 	if (t.cy_was != t.y) { if (t.cy_was >= 0 && t.cy_was < ROWS) t.dirty[t.cy_was] = 1; t.dirty[t.y] = 1, t.cy_was = t.y; }
@@ -211,3 +227,4 @@ int term_draw(int *y0, int *y1) {
 	}
 	return any;
 }
+#endif

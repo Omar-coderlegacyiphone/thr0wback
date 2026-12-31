@@ -5,7 +5,7 @@
 Apple never made these for the iPhone 4. Thr0wback starts them anyway: pick one, then slide to start. To go back
 to iOS 4, hold Power and Home for 10 seconds.
 
-Made by Omar. Free, and still a beta. This page is about version **3.0.8**
+Made by Omar. Free, and still a beta. This page is about version **3.0.9**
 ([what's new](https://omar-coderlegacyiphone.github.io/Cydia-repo/thr0wback.html)).
 
 ## Warning: the screen can flash
@@ -66,6 +66,10 @@ Tools has a **Buzz & sound test**. On a phone (3.0.5): short buzzes work (iOS 4'
 **Linux** (6.8) is new in 3.0.8, and nobody has started it on a phone yet. It's a real Linux with a text screen and a keyboard on the glass: `ls`, `vi`, `top`, Lua, and a small game (`snake`).
 It runs in a pretend computer, a program on iOS 4. The iPhone's own kernel and how the phone starts aren't changed. It comes with Thr0wback, so there's no download. Your files are on a 32 MB disk in `/private/var/linux`. Type `poweroff` or hold Home for 3 seconds to go back to iOS 4. It has no internet yet.
 
+**Linux desktop** is new in 3.0.9, and nobody has started it on a phone yet. It's the same Linux with windows and a mouse, like on a PC. Hold the phone on its side, with Home on the right.
+Slide a finger to move the arrow, tap to click, hold for the right button, and tap, then slide to drag. It has Files, a Terminal, Notes, Paint, a Calculator, Blocks, Mines, Snake, Eyes and a page that shows how busy it is.
+It uses X.Org's X server and the JWM windows, built from source; the bar, the dock and the programs are our own. The text Linux is still there: you pick one of the two.
+
 ## Styles and Settings
 
 New in 2.89 and not tried on a phone yet. Extras has a **Settings** page: the style (New, OG, Aero, Aqua, Retro, Hacker), the
@@ -92,7 +96,7 @@ iOS 4. Delete a file on one side and it's gone on both. For iOS 3 only.
 Also good to know:
 
 - The iPod: its menus, the click wheel and Brick work. The charging sign without a cable is gone (3.0.2). Sound and music don't work yet.
-- Linux: not started on a phone yet.
+- Linux and its desktop: not started on a phone yet.
 - The screen can flash black in every old iOS (see the warning at the top).
 - The main chip draws the screen, not the graphics chip, so it's slower than iOS 4.
 - The phone doesn't really sleep in the old iOS, so it uses more battery.
@@ -126,7 +130,7 @@ The startup files, the kernel and the baseband aren't changed.
 - `shared/`: Shared, the iOS 3 app that shows the shared folder
 - `podos/`: PodOS, our own small iPod-style system (menu, click wheel, Brick). Not in the app yet, not tested on a phone
 - `realpod/`: a real iPod's software (4th generation, black and white) in a folder, on iOS 4's kernel. `look.c` finds which steps were never done, and what kept them from it. `fast.c` runs its code on the iPhone's own chip: it's copied piece by piece with small changes, and only what asks for a missing part goes to `arm7.c`, a pretend ARM7 chip. That one also takes over if the real chip isn't allowed. Screen, wheel, disk and timers are pretend (`ipod.c`). `direct.c` tests if that kind of code can run straight on the iPhone's chip. It starts a free boot menu (iPodLinux's loader) on a computer. On a phone, Apple's iPod software starts and asks for a restart after 0.1 s `snd.c` (3.0.6): the iPod's buzz and click on the iPhone.
-- `linuxbox/`: Linux in a pretend computer: its chip (RISC-V), its parts, the text screen and the keyboard. `sys/build.sh` builds the Linux from its sources, `sys/NOTICE.txt` says whose they are
+- `linuxbox/`: Linux in a pretend computer: its chip (RISC-V), its parts, the text screen, the keyboard and the desktop (`desk/`: its programs). `sys/build.sh` and `sys/build-gui.sh` build it all from its sources, `sys/NOTICE.txt` says whose they are
 - `hfs_resize/`, `serve_file/`: small extra tools
 
 ## Build

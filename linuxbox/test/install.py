@@ -1,4 +1,4 @@
-# installx, statusx, gox, erasex of a TEST ios3_boot: install.py <ios3_boot> <linuxbox> <its system> <work folder>
+# installx, statusx, gox, goxd, erasex of a TEST ios3_boot: install.py <ios3_boot> <linuxbox> <its system> <work folder>
 import sys,os,subprocess,shutil
 tb,lb,sy,W=map(os.path.abspath,sys.argv[1:5]); shutil.rmtree(W,ignore_errors=True); os.makedirs(W)
 open(W+'/gpuprobe','w').write('#!/bin/sh\n'); os.chmod(W+'/gpuprobe',0o755); bad=0
@@ -22,6 +22,9 @@ r,o=run('statusx'); ok('in',r==0 and 'installed: yes' in o and 'version: 6.8' in
 r,o=run('gox','no\n'); ok('gox, no','Nothing done' in o,o)
 r,o=run('gox',TEST_STOP='-1'); ok('gox, iOS 4 stays','NOT STARTED (log)' in o,o)
 r,o=run('gox',TEST_STOP='0'); ok('gox starts','See you in Linux!' in o and 'REBOOT' in o and 'iPod' not in o,o); t=open(W+'/linux/boot.txt').read(); ok('its log','test: linuxbox run' in t and 'end: Linux' in t and 'iPod' not in t,t); print(t)
+r,o=run('goxd','no\n'); ok('goxd, no','Nothing done' in o and 'goxd' in o,o)
+r,o=run('goxd',TEST_STOP='0'); t=open(W+'/linux/boot.txt').read(); ok('goxd: with its desktop','See you in Linux!' in o and 'Linux 6.8 with its desktop' in t and 'linuxbox run desk,' in t,o+t)
+shutil.copytree(sy,W+'/sy2',ignore=shutil.ignore_patterns('desktop.img')); r,o=run('goxd',TEST_LINUXSYS=W+'/sy2'); ok('goxd: no desktop there',"NOT STARTED: Linux's desktop isn't there" in o and r,o); r,o=run('gox','no\n',TEST_LINUXSYS=W+'/sy2'); ok('gox works without it','Nothing done' in o,o)
 r,o=run('statusp'); ok('the iPod isn\'t in',r==0 and 'installed: no' in o,o)
 r,o=run('erasex','no\n'); ok('erasex, no',os.path.exists(W+'/linux/home.img'),o)
 r,o=run('erasex'); ok('erasex',r==0 and not os.path.exists(W+'/linux') and 'DELETED: Linux' in o,o)

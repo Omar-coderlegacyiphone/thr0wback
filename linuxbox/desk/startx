@@ -1,0 +1,13 @@
+#!/bin/sh
+# the desktop: the X server, then its bar and programs (shell) and its windows (jwm). When jwm ends, back to the text
+export DISPLAY=:0 PATH=/desk/bin:$PATH
+[ -x /desk/bin/Xlinuxbox ] || { echo "The desktop isn't here."; exit 1; }
+[ -S /tmp/.X11-unix/X0 ] && [ -e /proc/$(cat /tmp/.X0-lock 2>/dev/null | tr -d ' ')/stat ] && { echo "The desktop is on already."; exit 1; }
+Xlinuxbox :0 -noreset -br -s 0 > /tmp/desktop.log 2>&1 &
+X=$!
+n=0; while [ ! -S /tmp/.X11-unix/X0 ]; do n=$((n+1)); if [ $n -gt 600 ] || ! kill -0 $X 2>/dev/null; then echo "The desktop didn't start:"; cat /tmp/desktop.log; exit 1; fi; usleep 50000; done
+[ -w /home ] && [ ! -e /home/.desk ] && : > /home/.desk && cp /desk/share/welcome.txt /home/ && : > /tmp/.welcome # (the first time)
+shell >> /tmp/desktop.log 2>&1 &
+jwm -f /desk/share/jwmrc >> /tmp/desktop.log 2>&1
+kill $X 2>/dev/null; wait $X 2>/dev/null
+rm -f /tmp/.X11-unix/X0 /tmp/.X0-lock

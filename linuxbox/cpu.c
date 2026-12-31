@@ -131,7 +131,7 @@ static void sbi(cpu_t *c) {
 	uint32_t e = c->x[17], f = c->x[16], *a = c->x + 10; int32_t err = 0; uint32_t v = 0;
 	switch (e) {
 	case 0: c->due = a[0] | (uint64_t)a[1] << 32; c->sip &= ~32u; clock_look(c); a[0] = 0; return;
-	case 1: c->uart.out((uint8_t)a[0]); a[0] = 0; return;
+	case 1: c->uart[0].out((uint8_t)a[0]); a[0] = 0; return;
 	case 2: a[0] = ~0u; return;
 	case 8: c->off = 1; return;
 	case 0x10:
@@ -385,13 +385,13 @@ out:
 	c->jumps += (uint64_t)(start - (left < 0 ? 0 : left));
 }
 
-int cpu_new(cpu_t *c, uint64_t (*now)(void), void (*out)(uint8_t), int disk, uint64_t size) {
+int cpu_new(cpu_t *c, uint64_t (*now)(void), void (*out)(uint8_t), int disk, uint64_t size, int disk2, uint64_t size2) {
 	int i;
 	memset(c, 0, sizeof *c);
 	c->ram = calloc(1, RAM_SIZE), c->slot = calloc(SLOTS, sizeof(slot_t));
 	if (!c->ram || !c->slot) { cpu_free(c); return 1; }
 	for (i = 0; i < SLOTS; i++) c->slot[i].page = ~0u;
-	c->now = now, c->uart.out = out, c->blk.fd = disk, c->blk.size = size, c->due = ~0ull, c->priv = 1;
+	c->now = now, c->uart[0].out = out, c->blk[0].fd = disk, c->blk[0].size = size, c->blk[1].fd = disk2, c->blk[1].size = size2, c->blk[1].ro = 1, c->glass.x0 = 9999, c->glass.mouse = 1, c->due = ~0ull, c->priv = 1;
 	set_mode(c), flush_all(c);
 	return 0;
 }

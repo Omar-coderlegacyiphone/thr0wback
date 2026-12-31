@@ -13,6 +13,8 @@ typedef struct { const void *h; int32_t imm; union { struct { uint8_t rs1, rs2; 
 typedef struct { uint32_t tag; uintptr_t add; } tlbe_t;
 typedef struct { uint32_t tag; op_t *ops; } itlbe_t;
 typedef struct { uint32_t page, gen; uint8_t *mem; op_t ops[1025]; } slot_t;
+typedef struct { uint16_t in[1024]; unsigned a, b; uint8_t ier, lcr, mcr, scr, dll, dlm, brk; int thri; void (*out)(uint8_t); } uart_t;
+typedef struct { int fd, ro; uint64_t size; uint32_t fsel, dsel, drv[2], status, isr, num, ready, desc, avail, used; uint16_t last; uint32_t reads, writes; } blk_t;
 typedef struct cpu {
 	uint32_t x[33], pc; /* x[32]: what's written to x0 */
 	int priv;           /* 0 user, 1 supervisor */
@@ -30,17 +32,21 @@ typedef struct cpu {
 	int wfi, off;       /* off: 1 switched off, 2 it wants to start again */
 	uint64_t (*now)(void); /* microseconds */
 	/* its parts */
-	struct { uint16_t in[1024]; unsigned a, b; uint8_t ier, lcr, mcr, scr, dll, dlm, brk; int thri; void (*out)(uint8_t); } uart;
+	uart_t uart[2];     /* the text; the finger and the keys (the desktop) */
 	struct { uint32_t prio[32], en[2], thr[2], busy, level; } plic;
-	struct { int fd, ro; uint64_t size; uint32_t fsel, dsel, drv[2], status, isr, num, ready, desc, avail, used; uint16_t last; uint32_t reads, writes; } blk;
+	blk_t blk[2];       /* your files; the desktop (only to read) */
+	struct { int on, keys, mouse, top, end, x0, x1, click; } glass; /* the desktop: is it on, its keyboard, how the finger works, the window that's typed in, the columns that changed */
 	uint32_t rtc_hi; int64_t epoch_us;
 } cpu_t;
-int cpu_new(cpu_t *c, uint64_t (*now)(void), void (*out)(uint8_t), int disk, uint64_t disk_size); /* 0: fine */
+int cpu_new(cpu_t *c, uint64_t (*now)(void), void (*out)(uint8_t), int disk, uint64_t disk_size, int disk2, uint64_t disk2_size); /* 0: fine; disk2: -1, or one that's only read */
 void cpu_free(cpu_t *c);
 const char *cpu_load(cpu_t *c, const char *kernel, const char *initrd, const char *dtb); /* NULL: fine */
 void cpu_run(cpu_t *c, int jumps);  /* a while: till so many jumps, or it waits (c->wfi), or it's off */
 void cpu_key(cpu_t *c, int ch);     /* a byte typed; -1: a break */
 int cpu_keys_left(cpu_t *c);        /* typed, and not read yet */
+int cpu_rec(cpu_t *c, const uint8_t rec[6]); /* for the desktop: a finger or a key (glass.h); 1: full */
+int cpu_recs_left(cpu_t *c);
+#define PIC_AT 0x3e00000u /* the desktop's picture, in ram */
 /* dev.c */
 uint32_t dev_read(cpu_t *c, uint32_t pa, int n);
 void dev_write(cpu_t *c, uint32_t pa, uint32_t v, int n);

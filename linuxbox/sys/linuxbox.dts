@@ -2,7 +2,7 @@
 / {
 	#address-cells = <1>; #size-cells = <1>;
 	compatible = "thr0wback,linuxbox"; model = "Thr0wback linuxbox";
-	chosen { bootargs = "console=ttyS0 quiet TZ=UTC+00:00"; rng-seed = "SEEDSEEDSEEDSEEDSEEDSEEDSEEDSEED"; stdout-path = "/soc/uart@10000000"; linux,initrd-start = <0x83000000>; linux,initrd-end = <0xdeadbe01>; };
+	chosen { bootargs = "console=ttyS0 quiet look=text TZ=UTC+00:00"; rng-seed = "SEEDSEEDSEEDSEEDSEEDSEEDSEEDSEED"; stdout-path = "/soc/uart@10000000"; linux,initrd-start = <0x83000000>; linux,initrd-end = <0xdeadbe01>; };
 	cpus {
 		#address-cells = <1>; #size-cells = <0>; timebase-frequency = <1000000>;
 		cpu@0 {
@@ -12,11 +12,20 @@
 		};
 	};
 	memory@80000000 { device_type = "memory"; reg = <0x80000000 0x4000000>; };
+	/* the desktop's picture: kept out of Linux's own memory (glass.h) */
+	reserved-memory {
+		#address-cells = <1>; #size-cells = <1>; ranges;
+		picture: picture@83e00000 { reg = <0x83e00000 0x96000>; no-map; };
+	};
+	aliases { serial0 = "/soc/uart@10000000"; serial1 = "/soc/uart@10003000"; };
 	soc {
 		#address-cells = <1>; #size-cells = <1>; compatible = "simple-bus"; ranges;
 		plic: plic@c000000 { compatible = "sifive,plic-1.0.0", "riscv,plic0"; reg = <0xc000000 0x600000>; interrupts-extended = <&intc 11>, <&intc 9>; interrupt-controller; #interrupt-cells = <1>; riscv,ndev = <31>; };
 		uart@10000000 { compatible = "ns16550a"; reg = <0x10000000 0x100>; clock-frequency = <3686400>; interrupt-parent = <&plic>; interrupts = <10>; };
+		uart@10003000 { compatible = "ns16550a"; reg = <0x10003000 0x100>; clock-frequency = <3686400>; interrupt-parent = <&plic>; interrupts = <12>; };
+		framebuffer@83e00000 { compatible = "simple-framebuffer"; reg = <0x83e00000 0x96000>; memory-region = <&picture>; width = <480>; height = <320>; stride = <1920>; format = "x8r8g8b8"; };
 		rtc@101000 { compatible = "google,goldfish-rtc"; reg = <0x101000 0x1000>; interrupt-parent = <&plic>; interrupts = <11>; };
 		virtio@10001000 { compatible = "virtio,mmio"; reg = <0x10001000 0x1000>; interrupt-parent = <&plic>; interrupts = <1>; };
+		virtio@10004000 { compatible = "virtio,mmio"; reg = <0x10004000 0x1000>; interrupt-parent = <&plic>; interrupts = <2>; };
 	};
 };
