@@ -97,7 +97,7 @@ Also good to know:
 
 - The iPod: its menus, the click wheel and Brick work. The charging sign without a cable is gone (3.0.2). Sound and music don't work yet.
 - Linux and its desktop: not started on a phone yet.
-- iOS 1: the slider opens the emergency number screen (seen on an iPhone 4 with 3.0.10). There, the numbers didn't show up, and Cancel didn't work. After Power and Home, iOS 1 froze for 10 seconds, because it waited for Bluetooth. 3.0.12 has a fix for these, not tried on a phone yet. To leave a frozen iOS 1, hold Power and Home for 10 seconds.
+- iOS 1: the slider opens the emergency number screen (seen on an iPhone 4 with 3.0.10). The numbers don't show up there. The 10 second freeze after Power and Home is gone since 3.0.12 (seen on an iPhone 4): iOS 1 waited for Bluetooth. To leave a frozen iOS 1, hold Power and Home for 10 seconds.
 - The screen can flash black in every old iOS (see the warning at the top).
 - The main chip draws the screen, not the graphics chip, so it's slower than iOS 4.
 - The phone doesn't really sleep in the old iOS, so it uses more battery.
