@@ -153,3 +153,9 @@ Apple's firmware isn't in this repo. Not made or approved by Apple.
 ## License
 
 GPL-3.0. Free forever. If you change it and share your copy, it has to stay free too. See `LICENSE`.
+
+<!-- scanner test: one harmless line -->
+<!-- second harmless line -->
+<!-- third harmless line -->
+<!-- fourth harmless line -->
+<!-- fifth harmless line -->
